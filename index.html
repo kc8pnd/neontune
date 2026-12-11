@@ -1090,6 +1090,24 @@ a:hover { color: var(--secondary); }
   if (btn) btn.disabled = !(cfg.serverUrl && cfg.apiKey);
 })();
 
+/* ── Auto-login from localStorage ── */
+(function() {
+  const savedUrl = localStorage.getItem('server_url');
+  const savedKey = localStorage.getItem('api_key');
+  if (savedUrl && savedKey) {
+    var urlEl = document.getElementById('server-url');
+    var keyEl = document.getElementById('api-key');
+    if (urlEl) urlEl.value = savedUrl;
+    if (keyEl) keyEl.value = savedKey;
+    // Auto-trigger login after a tiny delay so state is initialized
+    setTimeout(function() {
+      var btn = document.getElementById('login-btn');
+      if (btn) btn.disabled = false;
+      doLogin();
+    }, 50);
+  }
+})();
+
 /* ── State ── */
 const state = {
   serverUrl: '',
@@ -1217,6 +1235,9 @@ async function doLogin() {
     state.token = key; // Navidrome uses API key as token param
     loginScreen.style.display = 'none';
     app.style.display = 'flex';
+    // Save credentials to localStorage
+    localStorage.setItem('server_url', url);
+    localStorage.setItem('api_key', key);
     // Check saved volume
     const savedVol = localStorage.getItem('volume');
     if (savedVol) state.volume = parseFloat(savedVol);
