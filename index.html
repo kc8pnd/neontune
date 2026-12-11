@@ -2052,9 +2052,14 @@ async function doSlskdSearch(query) {
       attempts++;
       try {
         const s = await slskdFetch('searches/' + searchId);
-        if (s.isComplete || attempts > 40) {
+        if (s.isComplete || attempts > 60) {
           clearInterval(poll);
-          renderSlskdResults(s);
+          // Fetch responses from the separate endpoint
+          let responses = [];
+          try {
+            responses = await slskdFetch('searches/' + searchId + '/responses');
+          } catch (e) { /* no responses */ }
+          renderSlskdResults(responses);
         }
       } catch (e) {
         clearInterval(poll);
@@ -2066,20 +2071,20 @@ async function doSlskdSearch(query) {
   }
 }
 
-function renderSlskdResults(search) {
+function renderSlskdResults(responses) {
   const container = $('slskd-results');
-  const responses = search.responses || [];
+  responses = responses || [];
   let files = [];
   responses.forEach(r => {
     (r.files || []).forEach(f => {
       files.push({ ...f, username: r.username });
     });
   });
-  // Filter audio files and dedupe
+  // Filter audio files by extension
   const audioExts = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
   files = files.filter(f => audioExts.some(ext => f.filename.toLowerCase().endsWith(ext)));
-  // Sort by bitrate desc
-  files.sort((a, b) => (b.bitRate || 0) - (a.bitRate || 0));
+  // Sort by size desc (no bitrate in API response)
+  files.sort((a, b) => (b.size || 0) - (a.size || 0));
 
   if (files.length === 0) {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No audio files found.</p>';
@@ -2088,11 +2093,12 @@ function renderSlskdResults(search) {
   let html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + files.length + ' audio files from ' + responses.length + ' users</p>';
   files.forEach((f, i) => {
     const dlDisabled = state.slskdDownloads.some(d => d.filename === f.filename) ? 'disabled' : '';
+    const fname = f.filename.split('\\').pop().split('/').pop();
     html += '<div class="slskd-file-row">';
-    html += '<span class="slskd-fname" title="' + esc(f.filename) + '">' + esc(f.filename) + '</span>';
+    html += '<span class="slskd-fname" title="' + esc(f.filename) + '">' + esc(fname) + '</span>';
     html += '<span class="slskd-fuser" title="' + esc(f.username) + '">' + esc(f.username) + '</span>';
     html += '<span class="slskd-fsize">' + fmtSize(f.size) + '</span>';
-    html += '<span class="slskd-fbitrate">' + (f.bitRate || '?') + '</span>';
+    html += '<span class="slskd-fbitrate">' + (f.extension || '') + '</span>';
     html += '<button class="slskd-dl-btn" data-idx="' + i + '" ' + dlDisabled + '>DL</button>';
     html += '</div>';
   });
@@ -2107,7 +2113,7 @@ function renderSlskdResults(search) {
           method: 'POST',
           body: { username: f.username, filename: f.filename, size: f.size },
         });
-        toast('Download queued: ' + f.filename.split('/').pop(), 'success');
+        toast('Download queued: ' + f.filename.split('\\').pop().split('/').pop(), 'success');
         pollSlskdDownloads();
       } catch (err) {
         btn.disabled = false;
