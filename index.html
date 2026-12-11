@@ -1212,10 +1212,10 @@ function renderAlbumCards(list) {
     const cover = a.coverArt ? coverUrl(a.coverArt) : '';
     const year = a.year || '';
     const albumId = a.id;
-    return '<div class="album-card" data-id="' + albumId + '" onclick="openAlbum(\'' + albumId + '\')">'
+    return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\')">'
       + '<div class="album-card-cover-wrap">'
       + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">◻</div>')
-      + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();playAlbum(\'' + albumId + '\',0)">▶</button></div>'
+      + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0)">▶</button></div>'
       + '</div>'
       + '<div class="album-card-body"><h3>' + title + '</h3><p>' + artist + (year ? ' · ' + year : '') + '</p></div>'
       + '</div>';
@@ -1337,6 +1337,37 @@ async function openAlbum(albumId) {
 }
 
 /* ── Playback ── */
+
+// Find index in array by callback (standard JS doesn't have findIndex)
+function _idx(arr, cb) { for (var _i = 0; _i < arr.length; _i++) { if (cb(arr[_i], _i)) return _i; } return -1; }
+
+function findInList(albumId) {
+  var lists = [
+    { name: 'most-played', data: state.mostPlayed },
+    { name: 'favorites', data: state.favorites },
+  ];
+  for (var li = 0; li < lists.length; li++) {
+    var list = lists[li].data || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === albumId) return { list: list, idx: i };
+    }
+  }
+  return null;
+}
+
+function handlePlayClick(albumId, trackIdx) {
+  trackIdx = trackIdx || 0;
+  var found = findInList(albumId);
+  if (found) { playAlbumList(found.list, found.idx); return; }
+  playAlbum(albumId, trackIdx);
+}
+
+function handleAlbumClick(albumId) {
+  var found = findInList(albumId);
+  if (found) { playAlbumList(found.list, found.idx); return; }
+  openAlbum(albumId);
+}
+
 function playAlbum(albumId, startIndex) {
   if (!state.albums) return;
   const album = state.albums.find(a => a.id === albumId) || state.albums.find(a => a.id === state.albumDetailId);
@@ -1359,6 +1390,44 @@ function playAlbum(albumId, startIndex) {
     } catch (e) { toast('Playback error: ' + e.message, 'error'); }
   })();
 }
+function playAlbumList(list, startIdx) {
+  if (!list || list.length === 0) return;
+  state.albumQueue = [];
+  state.queueIndex = 0;
+  (async () => {
+    // Walk the list from startIdx; songs go direct, albums need detail fetch
+    for (var i = startIdx; i < list.length; i++) {
+      var item = list[i];
+      if (item._type === 'song') {
+        // Individual song — push directly
+        state.albumQueue.push({
+          id: item.id, title: item.title || item.name || 'Unknown',
+          artist: item.artist || '', album: item.album || '',
+          coverArt: item.coverArt || null, duration: item.duration || 0, replayGain: null,
+        });
+      } else {
+        // Album — fetch its tracks
+        try {
+          var data = await navFetch('getAlbum?id=' + item.id);
+          var albumSongs = data['subsonic-response']?.album?.song || [];
+          albumSongs.forEach(function(s) {
+            state.albumQueue.push({
+              id: s.id, title: s.title || 'Unknown',
+              artist: s.artist || '', album: s.album || item.name || '',
+              coverArt: s.coverArt || item.coverArt || null,
+              duration: s.duration || 0, replayGain: null,
+            });
+          });
+        } catch (e) { console.error('playAlbumList item', i, e); }
+      }
+    }
+    if (state.albumQueue.length > 0) {
+      state.queueIndex = 0;
+      playCurrent();
+    }
+  })();
+}
+
 function playSingle(songId) {
   state.albumQueue = [{ id: songId, title: '', artist: '', album: '', coverArt: null, duration: 0, replayGain: null }];
   state.queueIndex = 0;
