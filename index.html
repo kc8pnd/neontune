@@ -384,7 +384,6 @@ a:hover { color: var(--secondary); }
   color: var(--bg);
   box-shadow: 0 0 30px rgba(0,240,255,0.5);
 }
-}
 
 /* ── Artist View ── */
 .artist-index {
@@ -711,20 +710,6 @@ a:hover { color: var(--secondary); }
   padding: 2px 6px; cursor: pointer;
 }
 
-
-/* ── Recently Added ── */
-async function loadRecentlyAdded() {
-  try {
-    const data = await navFetch('getAlbumList2?type=newest&size=200');
-    state.recentlyAdded = data['subsonic-response']?.albumList2?.album || [];
-  } catch (e) { console.error('loadRecentlyAdded', e); }
-}
-function renderRecentlyAddedGrid() {
-  const grid = $('recent-grid');
-  const list = state.recentlyAdded || [];
-  $('recent-count').textContent = list.length + ' albums';
-  grid.innerHTML = renderAlbumCards(list);
-}
 
 /* ── Soulseek / slskd ── */
 .slskd-config-bar { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -1361,7 +1346,7 @@ async function openArtist(artistId) {
     const artist = data['subsonic-response']?.artist;
     if (!artist) throw new Error('No artist');
     $('artist-detail-name').textContent = esc(artist.name || 'Artist');
-    const albums = artist.albumList?.album || [];
+    const albums = artist.album || [];
     $('artist-albums').innerHTML = renderAlbumCards(albums);
     switchView('artist-detail');
   } catch (e) {
@@ -1679,16 +1664,20 @@ $('np-rg-toggle').addEventListener('click', () => {
 /* ── Initial artist index on login ── */
 
 
-/* ── Soulseek / slskd ── */
-
-/* ── Playlists ── */
-async function loadPlaylists() {
+/* ── Recently Added ── */
+async function loadRecentlyAdded() {
   try {
-    const data = await navFetch('getPlaylists');
-    state.playlists = data['subsonic-response']?.playlists?.playlist || [];
-    renderPlaylistGrid();
-  } catch (e) { console.error('loadPlaylists', e); }
+    const data = await navFetch('getAlbumList2?type=newest&size=200');
+    state.recentlyAdded = data['subsonic-response']?.albumList2?.album || [];
+  } catch (e) { console.error('loadRecentlyAdded', e); }
 }
+function renderRecentlyAddedGrid() {
+  const grid = $('recent-grid');
+  const list = state.recentlyAdded || [];
+  $('recent-count').textContent = list.length + ' albums';
+  grid.innerHTML = renderAlbumCards(list);
+}
+
 function renderPlaylistGrid() {
   const grid = $('playlist-grid');
   const list = state.playlists;
@@ -1779,6 +1768,33 @@ function renderFavoritesGrid() {
 /* ── Back link wiring ── */
 $('album-back-link')?.addEventListener('click', e => { e.preventDefault(); if (state.albumDetailId) switchView('albums'); });
 $('playlist-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView('playlists'); });
+/* ── Soulseek / slskd ── */
+
+/* ── Playlists ── */
+async function loadPlaylists() {
+  try {
+    const data = await navFetch('getPlaylists');
+    state.playlists = data['subsonic-response']?.playlists?.playlist || [];
+    renderPlaylistGrid();
+  } catch (e) { console.error('loadPlaylists', e); }
+}
+function renderPlaylistGrid() {
+  const grid = $('playlist-grid');
+  const list = state.playlists;
+  $('playlist-count').textContent = list.length + ' playlists';
+  if (!list || list.length === 0) {
+    grid.innerHTML = '<p style="text-align:center;color:var(--text-dim);">No playlists.</p>';
+    return;
+  }
+  grid.innerHTML = list.map(p => {
+    const cover = p.coverArt ? coverUrl(p.coverArt) : '';
+    return '<div class="playlist-card" onclick="openPlaylist(\'' + p.id + '\')">'
+      + (cover ? '<img class="playlist-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="playlist-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--accent);font-size:2rem;">♫</div>')
+      + '<div class="playlist-card-body"><h3>' + esc(p.name) + '</h3><p>' + p.songCount + ' tracks</p></div>'
+      + '</div>';
+  }).join('');
+}
+
 function slskdUrl(path) {
   return state.slskdServer.replace(/\/+$/, '') + '/api/v0/' + path;
 }
