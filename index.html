@@ -609,10 +609,10 @@ a:hover { color: var(--secondary); }
   gap: 12px;
 }
 #np-viz {
-  width: 120px; height: 56px; border-radius: 6px; flex-shrink: 0;
-  background: rgba(0,0,0,0.3); display: none;
+  width: 200px; height: 60px; border-radius: 6px; flex-shrink: 0;
+  background: rgba(0,0,0,0.4);
+  box-shadow: inset 0 0 20px rgba(0,240,255,0.05);
 }
-#nowplaying.active #np-viz { display: block; }
 /* ── Track Progress Bar ── */
 #np-progress-wrap {
   position: absolute;
@@ -1051,7 +1051,7 @@ a:hover { color: var(--secondary); }
 
 <!-- Now Playing Bar -->
 <div id="nowplaying">
-  <canvas id="np-viz" width="160" height="60"></canvas>
+  <canvas id="np-viz" width="256" height="64"></canvas>
   <img class="np-cover" id="np-cover" src="" alt="cover">
   <div class="np-info">
     <span class="np-title" id="np-title">—</span>
@@ -2166,17 +2166,21 @@ $('slskd-url').addEventListener('input', () => {
 let vizCtx = null;
 let vizAnalyser = null;
 let vizAnimId = null;
+let vizSmooth = new Float32Array(64);
 
 function initViz() {
   const audio = document.getElementById('np-audio');
   if (!audio || vizCtx) return;
   try {
     vizCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (vizCtx.state === 'suspended') vizCtx.resume();
     vizAnalyser = vizCtx.createAnalyser();
     vizAnalyser.fftSize = 128;
+    vizAnalyser.smoothingTimeConstant = 0.8;
     const src = vizCtx.createMediaElementSource(audio);
     src.connect(vizAnalyser);
     vizAnalyser.connect(vizCtx.destination);
+    vizSmooth.fill(0);
     drawViz();
   } catch (e) { /* Web Audio not supported */ }
 }
@@ -2193,18 +2197,48 @@ function drawViz() {
     vizAnimId = requestAnimationFrame(render);
     vizAnalyser.getByteFrequencyData(dataArray);
     ctx.clearRect(0, 0, w, h);
-    const barW = w / bufferLength * 1.5;
+
+    // Background glow
+    const grad = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, w/2);
+    grad.addColorStop(0, 'rgba(0,240,255,0.04)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    const barW = 6;
     const gap = 2;
-    for (let i = 0; i < bufferLength; i++) {
-      const pct = dataArray[i] / 255;
-      const barH = pct * h;
+    const count = Math.min(Math.floor(w / (barW + gap)), bufferLength);
+    const step = Math.floor(bufferLength / count);
+
+    for (let i = 0; i < count; i++) {
+      const idx = Math.min(i * step, bufferLength - 1);
+      const raw = dataArray[idx] / 255;
+      // Smooth
+      vizSmooth[i] = vizSmooth[i] * 0.7 + raw * 0.3;
+      const pct = vizSmooth[i];
+      const barH = Math.max(2, pct * h * 0.9);
       const x = i * (barW + gap);
-      const grad = ctx.createLinearGradient(0, h, 0, h - barH);
-      grad.addColorStop(0, '#00f0ff');
-      grad.addColorStop(0.5, '#ff00aa');
-      grad.addColorStop(1, '#ffaa00');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x, h - barH, barW, barH);
+      const y = h - barH;
+
+      // Glow behind bar
+      ctx.shadowColor = '#00f0ff';
+      ctx.shadowBlur = 8;
+
+      // Gradient bar (cyan → magenta → amber)
+      const bg = ctx.createLinearGradient(0, h, 0, y);
+      bg.addColorStop(0, '#00f0ff');
+      bg.addColorStop(0.4, '#00f0ff');
+      bg.addColorStop(0.7, '#ff00aa');
+      bg.addColorStop(1, '#ffaa00');
+      ctx.fillStyle = bg;
+      ctx.fillRect(x, y, barW, barH);
+
+      // Mirror reflection (bottom half, faded)
+      ctx.globalAlpha = 0.15;
+      ctx.fillRect(x, h, barW, barH * 0.4);
+      ctx.globalAlpha = 1;
+
+      ctx.shadowBlur = 0;
     }
   }
   render();
@@ -2215,7 +2249,7 @@ const _origPlayCurrent = playCurrent;
 playCurrent = function() {
   _origPlayCurrent.call(this);
   if (!vizCtx) {
-    setTimeout(initViz, 100);
+    setTimeout(initViz, 200);
   }
 };
 </script>
