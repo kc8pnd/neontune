@@ -712,6 +712,20 @@ a:hover { color: var(--secondary); }
 }
 
 
+/* ── Recently Added ── */
+async function loadRecentlyAdded() {
+  try {
+    const data = await navFetch('getAlbumList2?type=newest&size=200');
+    state.recentlyAdded = data['subsonic-response']?.albumList2?.album || [];
+  } catch (e) { console.error('loadRecentlyAdded', e); }
+}
+function renderRecentlyAddedGrid() {
+  const grid = $('recent-grid');
+  const list = state.recentlyAdded || [];
+  $('recent-count').textContent = list.length + ' albums';
+  grid.innerHTML = renderAlbumCards(list);
+}
+
 /* ── Soulseek / slskd ── */
 .slskd-config-bar { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .slskd-config-bar input {
@@ -772,6 +786,60 @@ a:hover { color: var(--secondary); }
 .slskd-file-row .slskd-fuser { width: 140px; color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slskd-file-row .slskd-fsize { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
 .slskd-file-row .slskd-fbitrate { width: 50px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
+.slskd-dl-btn {
+  background: none; border: 1px solid var(--primary); border-radius: 4px;
+  color: var(--primary); font-family: var(--font); font-size: 0.65rem;
+  padding: 3px 8px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
+}
+.slskd-dl-btn:hover { background: rgba(0,240,255,0.1); }
+.slskd-dl-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+/* ── Soulseek User Tree ── */
+.slskd-user-node {
+  margin-bottom: 4px;
+  border: 1px solid rgba(0,240,255,0.08);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.slskd-user-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  background: rgba(0,0,0,0.25);
+  transition: background 0.2s;
+  font-size: 0.8rem;
+}
+.slskd-user-header:hover { background: rgba(0,240,255,0.06); }
+.slskd-user-toggle {
+  width: 16px; height: 16px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--primary); font-size: 0.65rem;
+  flex-shrink: 0;
+}
+.slskd-user-toggle.expanded { transform: rotate(90deg); }
+.slskd-user-name { color: var(--primary); font-weight: 500; }
+.slskd-user-meta {
+  color: var(--text-dim); font-size: 0.7rem;
+  margin-left: auto; text-align: right;
+  white-space: nowrap;
+}
+.slskd-user-meta .slot-free { color: #0f0; }
+.slskd-user-meta .slot-busy { color: var(--text-dim); }
+.slskd-user-files {
+  display: none;
+  padding: 0;
+}
+.slskd-user-files.open { display: block; }
+.slskd-file-row {
+  display: flex; align-items: center; gap: 12px; padding: 6px 12px;
+  border-bottom: 1px solid rgba(0,240,255,0.04); font-size: 0.78rem; transition: background 0.2s;
+}
+.slskd-file-row:hover { background: rgba(0,240,255,0.03); }
+.slskd-file-row .slskd-fname { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slskd-file-row .slskd-fsize { width: 65px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
+.slskd-file-row .slskd-fbitrate { width: 40px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
+.slskd-file-row .slskd-flength { width: 45px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
 .slskd-dl-btn {
   background: none; border: 1px solid var(--primary); border-radius: 4px;
   color: var(--primary); font-family: var(--font); font-size: 0.65rem;
@@ -861,6 +929,10 @@ a:hover { color: var(--secondary); }
         <svg viewBox="0 0 24 24"><polygon points="2,2 22,2 22,22 2,22" fill="none" stroke="currentColor" stroke-width="0.5"/><polygon points="12,4 8,10 16,10 6,18 18,18" fill="currentColor"/><line x1="12" y1="22" x2="12" y2="18" stroke="currentColor" stroke-width="1.5"/></svg>
         FAVORITES
       </button>
+      <button class="nav-item" data-view="recent">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="6" x2="20" y2="6" stroke="currentColor" stroke-width="0.5"/><polygon points="4,10 8,10 12,14 16,10 20,10" fill="currentColor" opacity="0.6"/></svg>
+        RECENTLY ADDED
+      </button>
       <button class="nav-item" data-view="albums">
         <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/><rect x="14" y="5" width="6" height="6" fill="currentColor"/><rect x="5" y="14" width="6" height="6" fill="currentColor"/><rect x="14" y="14" width="6" height="6" fill="currentColor"/></svg>
         ALBUMS
@@ -914,6 +986,12 @@ a:hover { color: var(--secondary); }
     <div class="view" id="view-favorites">
       <div class="section-header"><h2>Favorites</h2><span id="fav-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
       <div class="album-grid" id="fav-grid"></div>
+    </div>
+
+    <!-- Recently Added View -->
+    <div class="view" id="view-recent">
+      <div class="section-header"><h2>Recently Added</h2><span id="recent-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div class="album-grid" id="recent-grid"></div>
     </div>
 
     <!-- Album List View -->
@@ -1039,6 +1117,7 @@ const state = {
   playlists: [],
   mostPlayed: [],
   favorites: [],
+  recentlyAdded: [],
   playlistDetailId: null,
   replayGainEnabled: true,
   rgMultiplier: 1,
@@ -1098,6 +1177,7 @@ function switchView(name) {
   // Load data on-demand for special views
   if (name === 'most-played') renderMostPlayedGrid();
   if (name === 'favorites') renderFavoritesGrid();
+  if (name === 'recent') renderRecentlyAddedGrid();
   if (name === 'playlists') renderPlaylistGrid();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
@@ -1154,6 +1234,7 @@ async function doLogin() {
     await loadArtists();
     await loadMostPlayed();
     await loadFavorites();
+    await loadRecentlyAdded();
     await loadPlaylists();
     renderHome();
     renderAlbumGrid();
@@ -1345,6 +1426,7 @@ function findInList(albumId) {
   var lists = [
     { name: 'most-played', data: state.mostPlayed },
     { name: 'favorites', data: state.favorites },
+    { name: 'recent', data: state.recentlyAdded },
   ];
   for (var li = 0; li < lists.length; li++) {
     var list = lists[li].data || [];
@@ -1812,40 +1894,96 @@ function renderSlskdResults(responses) {
   state.slskdSearchResponses = responses;
   const container = $('slskd-results');
   responses = responses || [];
-  let files = [];
-  responses.forEach(r => {
-    (r.files || []).forEach(f => {
-      files.push({ ...f, username: r.username });
+  // Build user map with filtered files
+  var userMap = {};
+  var audioExts = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
+  responses.forEach(function(r) {
+    var user = r.username || 'unknown';
+    var files = (r.files || []).filter(function(f) {
+      var ext = '.' + f.filename.toLowerCase().split('.').pop();
+      return audioExts.indexOf(ext) >= 0 && state.slskdExtFilters[ext] === true;
     });
+    if (files.length === 0) return;
+    // Sort files by size desc
+    files.sort(function(a, b) { return (b.size || 0) - (a.size || 0); });
+    if (!userMap[user]) {
+      userMap[user] = {
+        username: user,
+        uploadSpeed: r.uploadSpeed,
+        hasFreeUploadSlot: r.hasFreeUploadSlot,
+        queueLength: r.queueLength,
+        files: [],
+      };
+    }
+    files.forEach(function(f) { userMap[user].files.push(f); });
   });
-  // Filter audio files by enabled extension filters
-  files = files.filter(f => {
-    const ext = '.' + f.filename.toLowerCase().split('.').pop();
-    return state.slskdExtFilters[ext] === true;
-  });
-  // Sort by size desc (no bitrate in API response)
-  files.sort((a, b) => (b.size || 0) - (a.size || 0));
+  var userList = Object.keys(userMap).map(function(k) { return userMap[k]; });
+  // Sort users by upload speed desc
+  userList.sort(function(a, b) { return (b.uploadSpeed || 0) - (a.uploadSpeed || 0); });
 
-  if (files.length === 0) {
+  var totalFiles = 0;
+  userList.forEach(function(u) { totalFiles += u.files.length; });
+
+  if (totalFiles === 0) {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No audio files match selected filters.</p>';
     return;
   }
-  let html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + files.length + ' audio files from ' + responses.length + ' users</p>';
-  files.forEach((f, i) => {
-    const dlDisabled = state.slskdDownloads.some(d => d.filename === f.filename) ? 'disabled' : '';
-    const fname = f.filename.split('\\').pop().split('/').pop();
-    html += '<div class="slskd-file-row">';
-    html += '<span class="slskd-fname" title="' + esc(f.filename) + '">' + esc(fname) + '</span>';
-    html += '<span class="slskd-fuser" title="' + esc(f.username) + '">' + esc(f.username) + '</span>';
-    html += '<span class="slskd-fsize">' + fmtSize(f.size) + '</span>';
-    html += '<span class="slskd-fbitrate">' + ('.' + f.filename.toLowerCase().split('.').pop()) + '</span>';
-    html += '<button class="slskd-dl-btn" data-idx="' + i + '" ' + dlDisabled + '>DL</button>';
+
+  var idx = 0;
+  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + totalFiles + ' audio files from ' + userList.length + ' users</p>';
+  userList.forEach(function(u) {
+    var speed = '';
+    if (u.uploadSpeed) {
+      var mbps = u.uploadSpeed / 1024 / 1024;
+      speed = mbps.toFixed(2) + ' MB/s';
+    }
+    var slotIcon = u.hasFreeUploadSlot ? '<span class="slot-free">✓FREE</span>' : '<span class="slot-busy">✗BUSY</span>';
+    var queue = u.queueLength != null ? 'Q:' + u.queueLength : '';
+    var metaParts = [];
+    if (speed) metaParts.push(speed);
+    if (queue) metaParts.push(queue);
+    var metaStr = metaParts.join(' | ') + ' | ' + slotIcon;
+
+    html += '<div class="slskd-user-node">';
+    html += '<div class="slskd-user-header" onclick="toggleUser(this)">';
+    html += '<span class="slskd-user-toggle">▶</span>';
+    html += '<span class="slskd-user-name">' + esc(u.username) + '</span>';
+    html += '<span class="slskd-user-meta">' + metaStr + '</span>';
     html += '</div>';
+    html += '<div class="slskd-user-files">';
+    u.files.forEach(function(f) {
+      var dlDisabled = state.slskdDownloads.some(function(d) { return d.filename === f.filename; }) ? 'disabled' : '';
+      var fname = f.filename.split('\\').pop().split('/').pop();
+      var ext = '.' + f.filename.toLowerCase().split('.').pop();
+      var dur = '';
+      if (f.length) {
+        var mins = Math.floor(f.length / 60);
+        var secs = Math.floor(f.length % 60);
+        dur = mins + ':' + (secs < 10 ? '0' : '') + secs;
+      }
+      html += '<div class="slskd-file-row" data-idx="' + idx + '">';
+      html += '<span class="slskd-fname" title="' + esc(f.filename) + '">' + esc(fname) + '</span>';
+      html += '<span class="slskd-flength">' + dur + '</span>';
+      html += '<span class="slskd-fsize">' + fmtSize(f.size) + '</span>';
+      html += '<span class="slskd-fbitrate">' + (f.bitRate ? f.bitRate + 'k' : ext) + '</span>';
+      html += '<button class="slskd-dl-btn" data-idx="' + idx + '" ' + dlDisabled + '>DL</button>';
+      html += '</div>';
+      idx++;
+    });
+    html += '</div></div>';
   });
   container.innerHTML = html;
-  container.querySelectorAll('.slskd-dl-btn:not([disabled])').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const f = files[parseInt(btn.dataset.idx)];
+
+  // Wire DL buttons
+  var allFiles = [];
+  userList.forEach(function(u) {
+    u.files.forEach(function(f) {
+      allFiles.push({ filename: f.filename, size: f.size, username: u.username });
+    });
+  });
+  container.querySelectorAll('.slskd-dl-btn:not([disabled])').forEach(function(btn) {
+    btn.addEventListener('click', async function() {
+      var f = allFiles[parseInt(btn.dataset.idx)];
       btn.disabled = true;
       btn.textContent = '...';
       try {
@@ -1855,6 +1993,8 @@ function renderSlskdResults(responses) {
         });
         toast('Download queued: ' + f.filename.split('\\').pop().split('/').pop(), 'success');
         pollSlskdDownloads();
+        // Trigger Navidrome scan so it picks up new files
+        fetch(navUrl('startScan')).catch(function(){});
       } catch (err) {
         btn.disabled = false;
         btn.textContent = 'DL';
@@ -1864,11 +2004,40 @@ function renderSlskdResults(responses) {
   });
 }
 
+// Toggle user tree collapse/expand
+function toggleUser(el) {
+  var filesDiv = el.nextElementSibling;
+  if (!filesDiv) return;
+  filesDiv.classList.toggle('open');
+  var toggle = el.querySelector('.slskd-user-toggle');
+  if (toggle) toggle.classList.toggle('expanded');
+}
+
 async function pollSlskdDownloads() {
   if (!state.slskdToken) return;
   try {
-    const downloads = await slskdFetch('transfers/downloads');
-    state.slskdDownloads = downloads || [];
+    var raw = await slskdFetch('transfers/downloads');
+    // Flatten nested structure (user → directories → files)
+    var flat = [];
+    (raw || []).forEach(function(u) {
+      (u.directories || []).forEach(function(d) {
+        (d.files || []).forEach(function(f) {
+          flat.push({
+            id: f.id,
+            batchId: f.batchId,
+            username: f.username || u.username,
+            filename: f.filename,
+            size: f.size,
+            state: f.state || 'Queued',
+            progress: f.percentComplete || 0,
+            speed: f.averageSpeed || 0,
+            bytesTransferred: f.bytesTransferred || 0,
+            elapsed: f.elapsedTime || '',
+          });
+        });
+      });
+    });
+    state.slskdDownloads = flat;
     renderSlskdDownloads();
   } catch (e) { /* ignore */ }
 }
@@ -1879,16 +2048,27 @@ function renderSlskdDownloads() {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No active downloads.</p>';
     return;
   }
-  let html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + downloads.length + ' active</p>';
-  downloads.forEach(d => {
-    const fname = (d.filename || '').split('\\').pop().split('/').pop();
-    const progress = d.progress != null ? d.progress + '%' : '—';
-    const stateStr = d.state || 'Queued';
-    const speed = d.speed || '';
-    html += '<div class="slskd-dl-item">';
+  // Count active vs completed
+  var active = downloads.filter(function(d) { return d.state.indexOf('Completed') < 0; });
+  var done = downloads.filter(function(d) { return d.state.indexOf('Completed') >= 0; });
+  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + active.length + ' active, ' + done.length + ' completed</p>';
+  // Show active first
+  active.concat(done).forEach(function(d) {
+    var fname = (d.filename || '').split('\\').pop().split('/').pop();
+    var progress = d.progress != null ? d.progress + '%' : '—';
+    var stateStr = d.state || 'Queued';
+    var speed = '';
+    if (d.speed && d.speed > 0) {
+      var mbps = d.speed / 1024 / 1024;
+      speed = mbps.toFixed(2) + ' MB/s';
+    }
+    var statusClass = '';
+    if (stateStr.indexOf('Completed') >= 0) statusClass = ' style="opacity:0.5;color:var(--text-dim);"';
+    var isComplete = stateStr.indexOf('Completed') >= 0;
+    html += '<div class="slskd-dl-item"' + statusClass + '>';
     html += '<span class="slskd-dl-name">' + esc(fname) + '</span>';
     html += '<span class="slskd-dl-user">' + esc(d.username || '') + '</span>';
-    html += '<span class="slskd-dl-progress">' + progress + '</span>';
+    html += '<span class="slskd-dl-progress">' + (isComplete ? '✓' : progress) + '</span>';
     html += '<span class="slskd-dl-state">' + esc(stateStr) + '</span>';
     html += '<span class="slskd-dl-speed">' + speed + '</span>';
     html += '</div>';
