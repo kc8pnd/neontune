@@ -1849,9 +1849,9 @@ function renderSlskdResults(responses) {
       btn.disabled = true;
       btn.textContent = '...';
       try {
-        await slskdFetch('transfers/downloads', {
+        await slskdFetch('transfers/downloads/batches', {
           method: 'POST',
-          body: { username: f.username, filename: f.filename, size: f.size },
+          body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
         });
         toast('Download queued: ' + f.filename.split('\\').pop().split('/').pop(), 'success');
         pollSlskdDownloads();
