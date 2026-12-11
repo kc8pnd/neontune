@@ -608,6 +608,11 @@ a:hover { color: var(--secondary); }
   z-index: 50;
   gap: 12px;
 }
+#np-viz {
+  width: 120px; height: 56px; border-radius: 6px; flex-shrink: 0;
+  background: rgba(0,0,0,0.3); display: none;
+}
+#nowplaying.active #np-viz { display: block; }
 /* ── Track Progress Bar ── */
 #np-progress-wrap {
   position: absolute;
@@ -1046,6 +1051,7 @@ a:hover { color: var(--secondary); }
 
 <!-- Now Playing Bar -->
 <div id="nowplaying">
+  <canvas id="np-viz" width="160" height="60"></canvas>
   <img class="np-cover" id="np-cover" src="" alt="cover">
   <div class="np-info">
     <span class="np-title" id="np-title">—</span>
@@ -2134,6 +2140,63 @@ $('slskd-url').addEventListener('input', () => {
     }
   }, 1000);
 });
+
+/* ── Audio Visualization ── */
+let vizCtx = null;
+let vizAnalyser = null;
+let vizAnimId = null;
+
+function initViz() {
+  const audio = document.getElementById('np-audio');
+  if (!audio || vizCtx) return;
+  try {
+    vizCtx = new (window.AudioContext || window.webkitAudioContext)();
+    vizAnalyser = vizCtx.createAnalyser();
+    vizAnalyser.fftSize = 128;
+    const src = vizCtx.createMediaElementSource(audio);
+    src.connect(vizAnalyser);
+    vizAnalyser.connect(vizCtx.destination);
+    drawViz();
+  } catch (e) { /* Web Audio not supported */ }
+}
+
+function drawViz() {
+  const canvas = document.getElementById('np-viz');
+  if (!canvas || !vizAnalyser) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  const bufferLength = vizAnalyser.frequencyBinCount;
+  const dataArray = new Uint8Array(bufferLength);
+
+  function render() {
+    vizAnimId = requestAnimationFrame(render);
+    vizAnalyser.getByteFrequencyData(dataArray);
+    ctx.clearRect(0, 0, w, h);
+    const barW = w / bufferLength * 1.5;
+    const gap = 2;
+    for (let i = 0; i < bufferLength; i++) {
+      const pct = dataArray[i] / 255;
+      const barH = pct * h;
+      const x = i * (barW + gap);
+      const grad = ctx.createLinearGradient(0, h, 0, h - barH);
+      grad.addColorStop(0, '#00f0ff');
+      grad.addColorStop(0.5, '#ff00aa');
+      grad.addColorStop(1, '#ffaa00');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, h - barH, barW, barH);
+    }
+  }
+  render();
+}
+
+// Hook into playCurrent to init viz on first play
+const _origPlayCurrent = playCurrent;
+playCurrent = function() {
+  _origPlayCurrent.call(this);
+  if (!vizCtx) {
+    setTimeout(initViz, 100);
+  }
+};
 </script>
 </body>
 </html>
