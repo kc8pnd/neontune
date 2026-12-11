@@ -2175,8 +2175,8 @@ function initViz() {
     vizCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (vizCtx.state === 'suspended') vizCtx.resume();
     vizAnalyser = vizCtx.createAnalyser();
-    vizAnalyser.fftSize = 128;
-    vizAnalyser.smoothingTimeConstant = 0.8;
+    vizAnalyser.fftSize = 256;
+    vizAnalyser.smoothingTimeConstant = 0.2;
     const src = vizCtx.createMediaElementSource(audio);
     src.connect(vizAnalyser);
     vizAnalyser.connect(vizCtx.destination);
@@ -2213,8 +2213,8 @@ function drawViz() {
     for (let i = 0; i < count; i++) {
       const idx = Math.min(i * step, bufferLength - 1);
       const raw = dataArray[idx] / 255;
-      // Smooth
-      vizSmooth[i] = vizSmooth[i] * 0.7 + raw * 0.3;
+      // Smooth (light touch)
+      vizSmooth[i] = vizSmooth[i] * 0.3 + raw * 0.7;
       const pct = vizSmooth[i];
       const barH = Math.max(2, pct * h * 0.9);
       const x = i * (barW + gap);
