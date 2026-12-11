@@ -6,10 +6,10 @@ window.NEONTUNE_CONFIG = {
   // Navidrome server URL
   serverUrl: 'http://your-navidrome-server:4533',
   // Navidrome API key (find in your Navidrome admin panel)
-  apiKey: .your-api-key-here.,
+  apiKey: 'your-api-key-here',
 
   // Soulseek / slskd (optional — can also be set from the UI)
   slskdServer: 'http://your-slskd-server:5030',
-  slskdUser: .your-username.,
-  slskdPass: .your-password.,
+  slskdUser: 'your-username',
+  slskdPass: 'your-password',
 };
