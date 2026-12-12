@@ -1200,7 +1200,7 @@ function switchView(name) {
   // Load data on-demand for special views
   if (name === 'most-played') renderMostPlayedGrid();
   if (name === 'favorites') renderFavoritesGrid();
-  if (name === 'recent') { loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
+  if (name === 'recent') { $('recent-grid').innerHTML = '<div class=\"spinner\"></div>'; loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
   if (name === 'playlists') renderPlaylistGrid();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
@@ -1796,11 +1796,6 @@ function renderRecentlyAddedGrid() {
   $('recent-count').textContent = list.length + ' tracks';
   if (!list || list.length === 0) {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No recent tracks.</p>';
-    return;
-  }
-  // Force load data if list looks like albums (has 'name' not 'title')
-  if (list[0] && list[0].name && !list[0].title) {
-    container.innerHTML = '<p style="text-align:center;color:var(--accent);padding:20px;">Click Refresh to load track data</p>';
     return;
   }
   let html = '<div class="tracklist">';
