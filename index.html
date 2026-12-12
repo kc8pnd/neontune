@@ -1327,7 +1327,7 @@ $('nav-refresh').addEventListener('click', refreshLibrary);
 /* ── Load Data ── */
 async function loadAlbums() {
   try {
-    const data = await navFetch('getAlbumList2?type=newest&size=200');
+    const data = await navFetch('getAlbumList2?type=newest&size=500');
     state.albums = data['subsonic-response']?.albumList2?.album || [];
   } catch (e) { console.error('loadAlbums', e); }
 }
@@ -1773,7 +1773,7 @@ $('np-rg-toggle').addEventListener('click', () => {
 /* ── Recently Added ── */
 async function loadRecentlyAdded() {
   try {
-    const data = await navFetch('getAlbumList2?type=newest&size=200');
+    const data = await navFetch('getAlbumList2?type=newest&size=500');
     state.recentlyAdded = data['subsonic-response']?.albumList2?.album || [];
   } catch (e) { console.error('loadRecentlyAdded', e); }
 }
