@@ -1798,12 +1798,17 @@ function renderRecentlyAddedGrid() {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No recent tracks.</p>';
     return;
   }
+  // Force load data if list looks like albums (has 'name' not 'title')
+  if (list[0] && list[0].name && !list[0].title) {
+    container.innerHTML = '<p style="text-align:center;color:var(--accent);padding:20px;">Click Refresh to load track data</p>';
+    return;
+  }
   let html = '<div class="tracklist">';
   html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-play"></span></div>';
   list.forEach((s, i) => {
     html += '<div class="track-row" data-song-index="' + i + '" data-song-id="' + s.id + '">';
     html += '<span class="col-num">' + (i + 1) + '</span>';
-    html += '<span class="col-title">' + esc(s.title) + '<span style="color:var(--text-dim);font-size:0.7rem;margin-left:8px;">' + esc(s._albumArtist) + ' · ' + esc(s._albumName) + '</span></span>';
+    html += '<span class="col-title">' + esc(s.title) + '<span style="color:var(--text-dim);font-size:0.7rem;margin-left:8px;">' + esc(s._albumArtist || s.artist) + ' · ' + esc(s._albumName || s.album) + '</span></span>';
     html += '<span class="col-dur">' + fmtDuration(s.duration) + '</span>';
     html += '<span class="col-plays">' + (s.playCount || 0) + '</span>';
     html += '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>';
