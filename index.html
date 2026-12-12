@@ -1200,7 +1200,7 @@ function switchView(name) {
   // Load data on-demand for special views
   if (name === 'most-played') renderMostPlayedGrid();
   if (name === 'favorites') renderFavoritesGrid();
-  if (name === 'recent') renderRecentlyAddedGrid();
+  if (name === 'recent') { loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
   if (name === 'playlists') renderPlaylistGrid();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
