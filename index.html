@@ -1787,7 +1787,7 @@ async function loadRecentlyAdded() {
     const songPromises = albums.map(a => {
       const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
       const fetch = navFetch('getAlbum?id=' + encodeURIComponent(a.id))
-        .then(r => (r['subsonic-response']?.album?.song || []).map(s => ({ ...s, _albumName: a.name, _albumArtist: a.artist, _coverArt: a.coverArt })))
+        .then(r => (r['subsonic-response']?.album?.song || []).map(s => ({ ...s, _type: 'song', _albumName: a.name, _albumArtist: a.artist, _coverArt: a.coverArt })))
         .catch(() => []);
       return Promise.race([fetch, timeout]).catch(() => []);
     });
