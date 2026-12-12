@@ -994,7 +994,7 @@ a:hover { color: var(--secondary); }
     <!-- Recently Added View -->
     <div class="view" id="view-recent">
       <div class="section-header"><h2>Recently Added</h2><span id="recent-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
-      <div class="album-grid" id="recent-grid"></div>
+      <div id="recent-grid"></div>
     </div>
 
     <!-- Album List View -->
@@ -1770,18 +1770,54 @@ $('np-rg-toggle').addEventListener('click', () => {
 /* ── Initial artist index on login ── */
 
 
-/* ── Recently Added ── */
+/* ── Recently Added (Tracks) ── */
 async function loadRecentlyAdded() {
   try {
-    const data = await navFetch('getAlbumList2?type=newest&size=500');
-    state.recentlyAdded = data['subsonic-response']?.albumList2?.album || [];
+    // Fetch newest albums, then get their songs
+    const albumData = await navFetch('getAlbumList2?type=newest&size=25');
+    const albums = albumData['subsonic-response']?.albumList2?.album || [];
+    // Fetch songs for each album in parallel
+    const songPromises = albums.map(a =>
+      navFetch('getAlbum?id=' + encodeURIComponent(a.id))
+        .then(r => (r['subsonic-response']?.album?.song || []).map(s => ({ ...s, _albumName: a.name, _albumArtist: a.artist, _coverArt: a.coverArt })))
+        .catch(() => [])
+    );
+    const songNested = await Promise.all(songPromises);
+    const allSongs = songNested.flat();
+    // Sort by created date descending
+    allSongs.sort((a, b) => (b.created || '').localeCompare(a.created || ''));
+    state.recentlyAdded = allSongs.slice(0, 50);
   } catch (e) { console.error('loadRecentlyAdded', e); }
 }
 function renderRecentlyAddedGrid() {
-  const grid = $('recent-grid');
+  const container = $('recent-grid');
   const list = state.recentlyAdded || [];
-  $('recent-count').textContent = list.length + ' albums';
-  grid.innerHTML = renderAlbumCards(list);
+  $('recent-count').textContent = list.length + ' tracks';
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No recent tracks.</p>';
+    return;
+  }
+  let html = '<div class="tracklist">';
+  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-play"></span></div>';
+  list.forEach((s, i) => {
+    html += '<div class="track-row" data-song-index="' + i + '" data-song-id="' + s.id + '">';
+    html += '<span class="col-num">' + (i + 1) + '</span>';
+    html += '<span class="col-title">' + esc(s.title) + '<span style="color:var(--text-dim);font-size:0.7rem;margin-left:8px;">' + esc(s._albumArtist) + ' · ' + esc(s._albumName) + '</span></span>';
+    html += '<span class="col-dur">' + fmtDuration(s.duration) + '</span>';
+    html += '<span class="col-plays">' + (s.playCount || 0) + '</span>';
+    html += '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>';
+    html += '</div>';
+  });
+  html += '</div>';
+  container.innerHTML = html;
+  container.querySelectorAll('.track-row').forEach(row => {
+    row.addEventListener('click', function(e) {
+      if (e.target.closest('.track-play-btn')) {
+        const idx = parseInt(this.dataset.songIndex);
+        playQueue(list, idx);
+      }
+    });
+  });
 }
 
 function renderPlaylistGrid() {
