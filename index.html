@@ -1478,7 +1478,7 @@ async function toggleStar(id) {
     state.favorites = [...(s.album || []), ...(s.song || [])];
     // Update all UI that shows favorites
     renderFavoritesGrid();
-    renderHomeFavorites();
+    renderHome();
     // Update all star buttons for this id
     const allBtns = document.querySelectorAll('.album-card-star[data-id="' + id + '"]');
     allBtns.forEach(b => {
