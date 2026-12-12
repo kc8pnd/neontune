@@ -384,6 +384,15 @@ a:hover { color: var(--secondary); }
   color: var(--bg);
   box-shadow: 0 0 30px rgba(0,240,255,0.5);
 }
+.album-card-star {
+  position: absolute; top: 6px; right: 6px; z-index: 5;
+  background: rgba(0,0,0,0.5); border: none; border-radius: 50%;
+  width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; color: var(--text-dim); font-size: 0.85rem;
+  transition: all 0.2s; backdrop-filter: blur(2px);
+}
+.album-card-star:hover { color: var(--accent); transform: scale(1.15); }
+.album-card-star.starred { color: var(--accent); text-shadow: 0 0 8px rgba(255,170,0,0.5); }
 
 /* ── Artist View ── */
 .artist-index {
@@ -1307,9 +1316,10 @@ function renderAlbumCards(list) {
     const albumId = a.id;
     return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\')">'
       + '<div class="album-card-cover-wrap">'
-      + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">◻</div>')
-      + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0)">▶</button></div>'
-      + '</div>'
+            + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">&#9635;</div>')
+            + '<button class="album-card-star" data-id="' + albumId + '" onclick="event.stopPropagation();toggleStar(\'' + albumId + '\')" title="Add to favorites">&#9734;</button>'
+            + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0)">&#9654;</button></div>'
+            + '</div>'
       + '<div class="album-card-body"><h3>' + title + '</h3><p>' + artist + (year ? ' · ' + year : '') + '</p></div>'
       + '</div>';
   }).join('');
@@ -1454,6 +1464,33 @@ function handlePlayClick(albumId, trackIdx) {
   var found = findInList(albumId);
   if (found) { playAlbumList(found.list, found.idx); return; }
   playAlbum(albumId, trackIdx);
+}
+
+/* ── Star / Favorite Toggle ── */
+async function toggleStar(id, isAlbum) {
+  try {
+    await navFetch('star?id=' + encodeURIComponent(id));
+    // Refresh favorites
+    const data = await navFetch('getStarred2');
+    const s = data['subsonic-response']?.starred2 || {};
+    state.favorites = [...(s.album || []), ...(s.song || [])];
+    // Update UI
+    renderFavoritesGrid();
+    renderHomeFavorites();
+    // Update star buttons
+    document.querySelectorAll('.album-card-star[data-id="' + id + '"]').forEach(b => b.classList.add('starred'));
+  } catch (e) { toast('Star failed: ' + e.message, 'error'); }
+}
+async function toggleUnstar(id) {
+  try {
+    await navFetch('unstar?id=' + encodeURIComponent(id));
+    const data = await navFetch('getStarred2');
+    const s = data['subsonic-response']?.starred2 || {};
+    state.favorites = [...(s.album || []), ...(s.song || [])];
+    renderFavoritesGrid();
+    renderHomeFavorites();
+    document.querySelectorAll('.album-card-star[data-id="' + id + '"]').forEach(b => b.classList.remove('starred'));
+  } catch (e) { toast('Unstar failed: ' + e.message, 'error'); }
 }
 
 function handleAlbumClick(albumId) {
