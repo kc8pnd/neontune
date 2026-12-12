@@ -1558,6 +1558,7 @@ function playCurrent() {
   } else {
     audio = document.createElement('audio');
     audio.id = 'np-audio';
+    audio.crossOrigin = 'anonymous';
     document.body.appendChild(audio);
   }
   // Register ended handler (attribute style avoids duplicate listeners on reuse)
@@ -1667,7 +1668,7 @@ $('np-play').addEventListener('click', () => {
   const audio = $('np-audio');
   if (!audio) return;
   if (state.isPlaying) { audio.pause(); state.isPlaying = false; $('np-play').textContent = '▶'; }
-  else { audio.play(); state.isPlaying = true; $('np-play').textContent = '⏸'; }
+  else { audio.play(); state.isPlaying = true; $('np-play').textContent = '⏸'; initViz(); }
 });
 $('np-prev').addEventListener('click', () => {
   if (state.queueIndex > 0) { state.queueIndex--; playCurrent(); }
@@ -2168,12 +2169,15 @@ let vizAnalyser = null;
 let vizAnimId = null;
 let vizSmooth = new Float32Array(64);
 
-function initViz() {
+async function initViz() {
   const audio = document.getElementById('np-audio');
   if (!audio || vizCtx) return;
   try {
     vizCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (vizCtx.state === 'suspended') vizCtx.resume();
+    // MUST be running before createMediaElementSource or audio goes silent
+    if (vizCtx.state === 'suspended') {
+      await vizCtx.resume();
+    }
     vizAnalyser = vizCtx.createAnalyser();
     vizAnalyser.fftSize = 256;
     vizAnalyser.smoothingTimeConstant = 0.2;
@@ -2182,7 +2186,12 @@ function initViz() {
     vizAnalyser.connect(vizCtx.destination);
     vizSmooth.fill(0);
     drawViz();
-  } catch (e) { /* Web Audio not supported */ }
+  } catch (e) {
+    console.warn('Viz init failed:', e);
+    // Reset so it retries next play
+    if (vizCtx && vizCtx.state === 'closed') vizCtx = null;
+    if (!vizAnalyser) { vizCtx = null; }
+  }
 }
 
 function drawViz() {
