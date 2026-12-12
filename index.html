@@ -618,9 +618,9 @@ a:hover { color: var(--secondary); }
   gap: 12px;
 }
 #np-viz {
-  width: 200px; height: 60px; border-radius: 6px; flex-shrink: 0;
-  background: rgba(0,0,0,0.4);
-  box-shadow: inset 0 0 20px rgba(0,240,255,0.05);
+  width: 320px; height: 72px; border-radius: 8px; flex-shrink: 0;
+  background: rgba(0,0,0,0.5);
+  box-shadow: inset 0 0 30px rgba(0,240,255,0.08), 0 0 20px rgba(0,240,255,0.05);
 }
 /* ── Track Progress Bar ── */
 #np-progress-wrap {
@@ -1060,7 +1060,7 @@ a:hover { color: var(--secondary); }
 
 <!-- Now Playing Bar -->
 <div id="nowplaying">
-  <canvas id="np-viz" width="256" height="64"></canvas>
+  <canvas id="np-viz" width="400" height="80"></canvas>
   <img class="np-cover" id="np-cover" src="" alt="cover">
   <div class="np-info">
     <span class="np-title" id="np-title">—</span>
@@ -2248,7 +2248,7 @@ function drawViz() {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    const barW = 6;
+    const barW = 8;
     const gap = 2;
     const count = Math.min(Math.floor(w / (barW + gap)), bufferLength);
     const step = Math.floor(bufferLength / count);
