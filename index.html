@@ -1788,7 +1788,7 @@ async function loadRecentlyAdded() {
     // Sort by created date descending
     allSongs.sort((a, b) => (b.created || '').localeCompare(a.created || ''));
     state.recentlyAdded = allSongs.slice(0, 50);
-  } catch (e) { console.error('loadRecentlyAdded', e); }
+  } catch (e) { console.error('loadRecentlyAdded', e); toast('Recently Added failed: ' + e.message, 'error'); }
 }
 function renderRecentlyAddedGrid() {
   const container = $('recent-grid');
