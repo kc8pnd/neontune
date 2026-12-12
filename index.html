@@ -1777,12 +1777,14 @@ async function loadRecentlyAdded() {
     // Fetch newest albums, then get their songs
     const albumData = await navFetch('getAlbumList2?type=newest&size=25');
     const albums = albumData['subsonic-response']?.albumList2?.album || [];
-    // Fetch songs for each album in parallel
-    const songPromises = albums.map(a =>
-      navFetch('getAlbum?id=' + encodeURIComponent(a.id))
+    // Fetch songs for each album in parallel (with timeout)
+    const songPromises = albums.map(a => {
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
+      const fetch = navFetch('getAlbum?id=' + encodeURIComponent(a.id))
         .then(r => (r['subsonic-response']?.album?.song || []).map(s => ({ ...s, _albumName: a.name, _albumArtist: a.artist, _coverArt: a.coverArt })))
-        .catch(() => [])
-    );
+        .catch(() => []);
+      return Promise.race([fetch, timeout]).catch(() => []);
+    });
     const songNested = await Promise.all(songPromises);
     const allSongs = songNested.flat();
     // Sort by created date descending
