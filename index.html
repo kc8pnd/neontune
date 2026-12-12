@@ -1290,10 +1290,18 @@ async function refreshLibrary() {
   btn.style.opacity = '0.5';
   btn.style.pointerEvents = 'none';
   try {
-    // Trigger Navidrome scan first, then reload
+    // Trigger Navidrome scan
     await navFetch('startScan').catch(() => {});
-    // Wait a moment for scan to start
-    await new Promise(r => setTimeout(r, 1000));
+    // Poll scan status until it completes (up to 60s)
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        const statusData = await navFetch('getScanStatus');
+        const scan = statusData?.['subsonic-response']?.scanStatus;
+        if (scan && !scan.scanning) break;
+      } catch (e) { /* retry */ }
+    }
+    // Reload all data
     await loadAlbums();
     await loadArtists();
     await loadMostPlayed();
@@ -1307,7 +1315,7 @@ async function refreshLibrary() {
     renderFavoritesGrid();
     renderRecentlyAddedGrid();
     renderPlaylistGrid();
-    toast('Library refreshed', 'success');
+    toast('Library refreshed (' + (state.albums.length) + ' albums)', 'success');
   } catch (e) { toast('Refresh failed: ' + e.message, 'error'); }
   finally {
     btn.style.opacity = '1';
