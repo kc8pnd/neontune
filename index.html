@@ -1823,7 +1823,7 @@ function renderRecentlyAddedGrid() {
     row.addEventListener('click', function(e) {
       if (e.target.closest('.track-play-btn')) {
         const idx = parseInt(this.dataset.songIndex);
-        playQueue(list, idx);
+        playAlbumList(list, idx);
       }
     });
   });
