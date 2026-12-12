@@ -1308,6 +1308,7 @@ function renderHome() {
 }
 function renderAlbumCards(list) {
   if (!list || list.length === 0) return '<p style="text-align:center;color:var(--text-dim);">No albums.</p>';
+  const favIds = new Set((state.favorites || []).map(a => a.id));
   return list.map(a => {
     const title = esc(a.name || a.title || "Unknown");
     const artist = esc(a.artist || 'Unknown');
@@ -1317,7 +1318,7 @@ function renderAlbumCards(list) {
     return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\')">'
       + '<div class="album-card-cover-wrap">'
             + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">&#9635;</div>')
-            + '<button class="album-card-star" data-id="' + albumId + '" onclick="event.stopPropagation();toggleStar(\'' + albumId + '\')" title="Add to favorites">&#9734;</button>'
+            + '<button class="album-card-star' + (favIds.has(albumId) ? ' starred' : '') + '" data-id="' + albumId + '" onclick="event.stopPropagation();toggleStar(\'' + albumId + '\')" title="' + (favIds.has(albumId) ? 'Remove from favorites' : 'Add to favorites') + '">' + (favIds.has(albumId) ? '&#9733;' : '&#9734;') + '</button>'
             + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0)">&#9654;</button></div>'
             + '</div>'
       + '<div class="album-card-body"><h3>' + title + '</h3><p>' + artist + (year ? ' · ' + year : '') + '</p></div>'
@@ -1467,30 +1468,26 @@ function handlePlayClick(albumId, trackIdx) {
 }
 
 /* ── Star / Favorite Toggle ── */
-async function toggleStar(id, isAlbum) {
+async function toggleStar(id) {
+  const isStarred = (state.favorites || []).some(a => a.id === id);
   try {
-    await navFetch('star?id=' + encodeURIComponent(id));
-    // Refresh favorites
+    await navFetch((isStarred ? 'unstar' : 'star') + '?id=' + encodeURIComponent(id));
+    // Refresh favorites from server
     const data = await navFetch('getStarred2');
     const s = data['subsonic-response']?.starred2 || {};
     state.favorites = [...(s.album || []), ...(s.song || [])];
-    // Update UI
+    // Update all UI that shows favorites
     renderFavoritesGrid();
     renderHomeFavorites();
-    // Update star buttons
-    document.querySelectorAll('.album-card-star[data-id="' + id + '"]').forEach(b => b.classList.add('starred'));
-  } catch (e) { toast('Star failed: ' + e.message, 'error'); }
-}
-async function toggleUnstar(id) {
-  try {
-    await navFetch('unstar?id=' + encodeURIComponent(id));
-    const data = await navFetch('getStarred2');
-    const s = data['subsonic-response']?.starred2 || {};
-    state.favorites = [...(s.album || []), ...(s.song || [])];
-    renderFavoritesGrid();
-    renderHomeFavorites();
-    document.querySelectorAll('.album-card-star[data-id="' + id + '"]').forEach(b => b.classList.remove('starred'));
-  } catch (e) { toast('Unstar failed: ' + e.message, 'error'); }
+    // Update all star buttons for this id
+    const allBtns = document.querySelectorAll('.album-card-star[data-id="' + id + '"]');
+    allBtns.forEach(b => {
+      b.classList.toggle('starred');
+      b.innerHTML = b.classList.contains('starred') ? '&#9733;' : '&#9734;';
+      b.title = b.classList.contains('starred') ? 'Remove from favorites' : 'Add to favorites';
+    });
+    toast((isStarred ? 'Unstarred' : 'Starred') + ' on Navidrome', 'success');
+  } catch (e) { toast('Failed: ' + e.message, 'error'); }
 }
 
 function handleAlbumClick(albumId) {
