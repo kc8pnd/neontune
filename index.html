@@ -157,7 +157,7 @@ a:hover { color: var(--secondary); }
   position: fixed;
   left: 0; top: 0;
   width: var(--sidebar-w);
-  height: 100%;
+  height: calc(100% - var(--nowplaying-h));
   background: var(--glass-bg);
   backdrop-filter: blur(20px);
   border-right: 1px solid rgba(0,240,255,0.1);
@@ -177,6 +177,8 @@ a:hover { color: var(--secondary); }
 }
 .sidebar-nav {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 20px 12px;
   display: flex;
   flex-direction: column;
@@ -224,6 +226,21 @@ a:hover { color: var(--secondary); }
   width: 100%;
   text-align: left;
 }
+.nav-user {
+  padding: 4px 16px 10px;
+  color: var(--text-dim);
+  font-size: 0.7rem;
+  letter-spacing: 1px;
+}
+.nav-user strong {
+  display: block;
+  color: var(--primary);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-logout svg { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; }
 .nav-logout:hover { color: var(--secondary); background: rgba(255,0,170,0.08); }
 
 /* ── Content Area ── */
@@ -897,16 +914,18 @@ a:hover { color: var(--secondary); }
 
 <!-- Login Screen -->
 <div id="login-screen">
-  <div class="login-box">
+  <form class="login-box" id="login-form">
     <h1>NEON●TUNE</h1>
     <div class="subtitle">Navidrome Client</div>
     <label for="server-url">Server URL</label>
     <input type="text" id="server-url" placeholder="http://172.16.16.246:4533" value="http://172.16.16.246:4533">
-    <label for="api-key">API Key</label>
-    <input type="password" id="api-key" placeholder="API Key">
-    <button class="btn-primary" id="login-btn" disabled>CONNECT</button>
-    <div class="login-error" id="login-error"></div>
-  </div>
+    <label for="username">Username</label>
+    <input type="text" id="username" placeholder="Navidrome username" autocomplete="username" autocapitalize="none" spellcheck="false">
+    <label for="password">Password</label>
+    <input type="password" id="password" placeholder="Navidrome password" autocomplete="current-password">
+    <button type="submit" class="btn-primary" id="login-btn" disabled>CONNECT</button>
+    <div class="login-error" id="login-error" role="alert"></div>
+  </form>
 </div>
 
 <!-- Main App -->
@@ -951,13 +970,14 @@ a:hover { color: var(--secondary); }
       </button>
     </div>
     <div class="sidebar-footer">
+      <div class="nav-user">Signed in as<strong id="nav-username"></strong></div>
       <div class="nav-logout" id="nav-refresh" title="Refresh library">
         <svg viewBox="0 0 24 24"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
         Refresh
       </div>
       <div class="nav-logout" id="nav-logout">
         <svg viewBox="0 0 24 24"><path d="M4,4 L20,20 M4,20 L20,4" fill="none" stroke="currentColor" stroke-width="1"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor"/></svg>
-        Disconnect
+        Switch user
       </div>
     </div>
   </div>
@@ -1043,7 +1063,7 @@ a:hover { color: var(--secondary); }
       <div class="slskd-config-bar">
         <input type="text" id="slskd-url" placeholder="http://172.16.16.246:5030" value="http://172.16.16.246:5030">
         <input type="password" id="slskd-user" placeholder="Username" value="admin">
-        <input type="password" id="slskd-pass" placeholder="Password" value="slskd2026">
+        <input type="password" id="slskd-pass" placeholder="Password">
         <button class="slskd-connect-btn" id="slskd-connect">● Connect</button>
       </div>
       <div class="slskd-status" id="slskd-status">Disconnected</div>
@@ -1094,44 +1114,22 @@ a:hover { color: var(--secondary); }
   const cfg = window.NEONTUNE_CONFIG;
   if (!cfg) return;
   if (cfg.serverUrl) { var el = document.getElementById('server-url'); if (el) el.value = cfg.serverUrl; }
-  if (cfg.apiKey)   { var el = document.getElementById('api-key');   if (el) el.value = cfg.apiKey; }
   // Soulseek defaults
   if (cfg.slskdServer) { var el = document.getElementById('slskd-url'); if (el) el.value = cfg.slskdServer; }
   if (cfg.slskdUser)   { var el = document.getElementById('slskd-user'); if (el) el.value = cfg.slskdUser; }
   if (cfg.slskdPass)   { var el = document.getElementById('slskd-pass'); if (el) el.value = cfg.slskdPass; }
-  // Enable login button if both filled
-  var btn = document.getElementById('login-btn');
-  if (btn) btn.disabled = !(cfg.serverUrl && cfg.apiKey);
-})();
-
-/* ── Auto-login from localStorage ── */
-(function() {
-  const savedUrl = localStorage.getItem('server_url');
-  const savedKey = localStorage.getItem('api_key');
-  if (savedUrl && savedKey) {
-    var urlEl = document.getElementById('server-url');
-    var keyEl = document.getElementById('api-key');
-    if (urlEl) urlEl.value = savedUrl;
-    if (keyEl) keyEl.value = savedKey;
-    // Auto-trigger login after a tiny delay so state is initialized
-    setTimeout(function() {
-      var btn = document.getElementById('login-btn');
-      if (btn) btn.disabled = false;
-      doLogin();
-    }, 50);
-  }
 })();
 
 /* ── State ── */
 const state = {
   serverUrl: '',
-  apiKey: '',
-  token: '',
+  auth: null, // signed-in user: { username, salt, token }
   currentView: 'home',
   albums: [],
   artists: [],
   albumQueue: [],
   queueIndex: -1,
+  playReported: false,
   isPlaying: false,
   volume: 0.5,
   artistLetter: '#',
@@ -1216,80 +1214,162 @@ document.querySelectorAll('.nav-item').forEach(b => {
 <script>
 /* ── Navidrome API ── */
 
-function navUrl(endpoint) {
-  let sep = endpoint.includes('?') ? '&' : '?';
-  let url = state.serverUrl.replace(/\/+$/, '') + '/rest/' + endpoint + sep + 'v=1.16.1&c=cyberpunk-client&f=json';
-  if (state.token) url += '&u=admin&p=' + encodeURIComponent(state.token);
+// Subsonic token auth needs MD5, which browsers don't provide (crypto.subtle has
+// no MD5, and is unavailable on plain http:// pages).
+function md5(str) {
+  const bytes = new TextEncoder().encode(str);
+  const n = bytes.length;
+  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+  words[n >> 2] |= 0x80 << ((n % 4) * 8);
+  words[words.length - 2] = n * 8;
+  const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (let off = 0; off < words.length; off += 16) {
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      const round = i >> 4;
+      let f, g;
+      if (round === 0)      { f = (b & c) | (~b & d); g = i; }
+      else if (round === 1) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+      else if (round === 2) { f = b ^ c ^ d;          g = (3 * i + 5) % 16; }
+      else                  { f = c ^ (b | ~d);       g = (7 * i) % 16; }
+      const k = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+      const sum = (a + f + k + words[off + g]) | 0;
+      const s = shifts[round][i % 4];
+      a = d; d = c; c = b;
+      b = (b + ((sum << s) | (sum >>> (32 - s)))) | 0;
+    }
+    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+  }
+  return Array.from(new Uint8Array(new Uint32Array([a0, b0, c0, d0]).buffer))
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function makeAuth(username, password) {
+  const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+  return { username: username, salt: salt, token: md5(password + salt) };
+}
+
+// Every request is made as the signed-in user, so Navidrome returns that
+// user's favorites, playlists and play counts.
+function apiUrl(endpoint) {
+  const sep = endpoint.includes('?') ? '&' : '?';
+  let url = state.serverUrl.replace(/\/+$/, '') + '/rest/' + endpoint + sep + 'v=1.16.1&c=cyberpunk-client';
+  if (state.auth) {
+    url += '&u=' + encodeURIComponent(state.auth.username) + '&t=' + state.auth.token + '&s=' + state.auth.salt;
+  }
   return url;
 }
+function navUrl(endpoint) {
+  return apiUrl(endpoint) + '&f=json';
+}
 function coverUrl(coverArtId) {
-  return state.serverUrl.replace(/\/+$/, '') + '/rest/getCoverArt?id=' + encodeURIComponent(coverArtId) + '&v=1.16.1&c=cyberpunk-client&u=admin&p=' + encodeURIComponent(state.token);
+  return apiUrl('getCoverArt?id=' + encodeURIComponent(coverArtId));
 }
 function streamUrl(songId) {
-  return state.serverUrl.replace(/\/+$/, '') + '/rest/stream?id=' + encodeURIComponent(songId) + '&maxBitRate=320&v=1.16.1&c=cyberpunk-client&u=admin&p=' + encodeURIComponent(state.token);
+  return apiUrl('stream?id=' + encodeURIComponent(songId) + '&maxBitRate=320');
 }
+const ERR_BAD_LOGIN = 40; // Subsonic: wrong username or password
 async function navFetch(endpoint) {
   const res = await fetch(navUrl(endpoint));
   if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  const data = await res.json();
+  const body = data['subsonic-response'];
+  if (!body) throw new Error('Not a Navidrome server');
+  // Subsonic reports errors with HTTP 200, so the status has to be checked here
+  if (body.status === 'failed') {
+    const err = new Error(body.error?.message || 'Request failed');
+    err.code = body.error?.code;
+    if (err.code === ERR_BAD_LOGIN && state.signedIn) {
+      signOut('Your sign-in is no longer valid. Please sign in again.');
+    }
+    throw err;
+  }
+  return data;
 }
 
-/* ── Login ── */
-async function doLogin() {
-  const url = $('server-url').value.trim();
-  const key = $('api-key').value.trim();
-  if (!url || !key) { loginError.textContent = 'Enter URL and API Key'; return; }
-  state.serverUrl = url;
-  state.apiKey = key;
-  state.token = key; // Set token before first fetch so navUrl includes it
+/* ── Sign in / switch user ── */
+const SESSION_KEY = 'neontune_session';
+const NOTICE_KEY = 'neontune_notice';
+
+function updateLoginBtn() {
+  loginBtn.disabled = !($('server-url').value.trim() && $('username').value.trim() && $('password').value);
+}
+async function signIn(serverUrl, auth) {
+  state.serverUrl = serverUrl;
+  state.auth = auth;
   loginBtn.disabled = true;
   loginBtn.textContent = 'CONNECTING...';
   loginError.textContent = '';
   try {
-    // Ping & authenticate via getMusicFolders
-    const res = await fetch(navUrl('getMusicFolders'));
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    const folderId = data['subsonic-response']?.musicFolders?.musicFolder?.[0]?.id;
-    if (!folderId) throw new Error('No music folders');
-    state.token = key; // Navidrome uses API key as token param
-    loginScreen.style.display = 'none';
-    app.style.display = 'flex';
-    // Save credentials to localStorage
-    localStorage.setItem('server_url', url);
-    localStorage.setItem('api_key', key);
-    // Check saved volume
-    const savedVol = localStorage.getItem('volume');
-    if (savedVol) state.volume = parseFloat(savedVol);
-    $('np-volume').value = state.volume;
-    await loadAlbums();
-    await loadArtists();
-    await loadMostPlayed();
-    await loadFavorites();
-    await loadRecentlyAdded();
-    await loadPlaylists();
-    renderHome();
-    renderAlbumGrid();
-    setTimeout(renderArtistIndex, 500);
+    await navFetch('ping');
   } catch (err) {
-    loginError.textContent = 'Connection failed: ' + err.message;
-  } finally {
-    loginBtn.disabled = false;
+    state.auth = null;
+    if (err.code === ERR_BAD_LOGIN) {
+      localStorage.removeItem(SESSION_KEY);
+      loginError.textContent = 'Wrong username or password';
+    } else {
+      loginError.textContent = 'Connection failed: ' + err.message;
+    }
     loginBtn.textContent = 'CONNECT';
+    updateLoginBtn();
+    return;
   }
+  state.signedIn = true;
+  // The password itself is never stored, only the salted token
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ serverUrl: serverUrl, auth: auth }));
+  localStorage.setItem('server_url', serverUrl);
+  $('password').value = '';
+  $('nav-username').textContent = auth.username;
+  $('nav-username').title = auth.username;
+  loginScreen.style.display = 'none';
+  app.style.display = 'flex';
+  const savedVol = localStorage.getItem('volume');
+  if (savedVol) state.volume = parseFloat(savedVol);
+  $('np-volume').value = state.volume;
+  await loadAlbums();
+  await loadArtists();
+  await loadMostPlayed();
+  await loadFavorites();
+  await loadRecentlyAdded();
+  await loadPlaylists();
+  renderHome();
+  renderAlbumGrid();
+  setTimeout(renderArtistIndex, 500);
 }
-$('login-btn').addEventListener('click', doLogin);
-$('server-url').addEventListener('keydown', e => { if (e.key === 'Enter') $('api-key').focus(); });
-$('api-key').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-$('server-url').addEventListener('input', () => { loginBtn.disabled = !($('server-url').value.trim() && $('api-key').value.trim()); });
-$('api-key').addEventListener('input', () => { loginBtn.disabled = !($('server-url').value.trim() && $('api-key').value.trim()); });
-$('nav-logout').addEventListener('click', () => {
-  state.token = '';
-  state.albums = [];
-  state.artists = [];
-  loginScreen.style.display = 'flex';
-  app.style.display = 'none';
+// Reloading drops everything belonging to the old user at once: audio, queue,
+// library data, Soulseek session, timers and requests still in flight.
+function signOut(notice) {
+  state.signedIn = false;
+  localStorage.removeItem(SESSION_KEY);
+  if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
+  location.reload();
+}
+
+$('login-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (loginBtn.disabled) return;
+  signIn($('server-url').value.trim(), makeAuth($('username').value.trim(), $('password').value));
 });
+['server-url', 'username', 'password'].forEach(id => $(id).addEventListener('input', updateLoginBtn));
+$('nav-logout').addEventListener('click', () => signOut());
+
+(function restoreSession() {
+  // Older versions saved the admin password here in plain text
+  localStorage.removeItem('api_key');
+  const savedUrl = localStorage.getItem('server_url');
+  if (savedUrl) $('server-url').value = savedUrl;
+  const notice = sessionStorage.getItem(NOTICE_KEY);
+  if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { /* ignore a corrupt entry */ }
+  if (saved && saved.serverUrl && saved.auth) {
+    $('username').value = saved.auth.username;
+    // Wait for the rest of the page's scripts to load
+    setTimeout(() => signIn(saved.serverUrl, saved.auth), 50);
+  }
+})();
 
 /* ── Refresh Library ── */
 async function refreshLibrary() {
@@ -1298,9 +1378,10 @@ async function refreshLibrary() {
   btn.style.pointerEvents = 'none';
   try {
     // Trigger Navidrome scan
-    await navFetch('startScan').catch(() => {});
+    // (admins only; for other users this fails and we just reload their data)
+    const scanStarted = await navFetch('startScan').then(() => true, () => false);
     // Poll scan status until it completes (up to 60s)
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; scanStarted && i < 60; i++) {
       await new Promise(r => setTimeout(r, 1000));
       try {
         const statusData = await navFetch('getScanStatus');
@@ -1654,6 +1735,8 @@ function playCurrent() {
     audio._tuInstalled = true;
   }
   audio.src = streamUrl(track.id);
+  state.playReported = false;
+  reportPlay(track.id, false);
   audio.volume = state.volume * state.rgMultiplier;
   state.isPlaying = true;
   $('np-play').textContent = '⏸';
@@ -1673,6 +1756,23 @@ function playCurrent() {
   // Find artist name
   const album = state.albums.find(a => a.id === state.albumDetailId) || state.albums.find(a => a.id === track.album);
   $('np-artist').textContent = track.artist || (album ? album.artist : '') || '—';
+}
+/* ── Scrobbling ── */
+// submission=false marks "now playing"; submission=true counts as a play.
+function reportPlay(songId, submission) {
+  navFetch('scrobble?id=' + encodeURIComponent(songId) + '&submission=' + submission)
+    .catch(e => console.error('scrobble', e));
+}
+// Count a play once per track, when playback passes 60%
+function checkPlayed(audio) {
+  const track = state.albumQueue[state.queueIndex];
+  if (!track || state.playReported) return;
+  // Transcoded streams may not report a duration, so prefer the library's value
+  const duration = track.duration || audio.duration;
+  if (duration > 0 && audio.currentTime >= duration * 0.6) {
+    state.playReported = true;
+    reportPlay(track.id, true);
+  }
 }
 // Track progress bar — drag to seek
 function setProgress(pct) {
@@ -1732,6 +1832,7 @@ let _timeupdateLastPos = 0;
 function _installTimeupdateCheck(audio) {
   audio.addEventListener('timeupdate', function _tuCheck() {
     if (!state.isPlaying || _autoAdvancing) return;
+    checkPlayed(audio);
     // If playback stalled at the end or currentTime hasn't moved, check if we're done
     if (audio.duration > 0 && audio.currentTime > 0 && audio.duration - audio.currentTime <= 0.5) {
       onTrackEnded();

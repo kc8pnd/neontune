@@ -7,7 +7,7 @@ A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome
 
 ## Features
 
-- **Login** — server URL + API key, saved to localStorage
+- **Multi-user login** — sign in with your Navidrome username and password; favorites, playlists and play counts are your own
 - **Home** — Most Played songs (tracklist), New Releases (album grid), Favorites (starred songs)
 - **Artists** — alphabetical index A–Z with artist cards
 - **Album Detail** — cover art, metadata, tracklist with play counts
@@ -15,7 +15,7 @@ A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome
 - **Playlists** — list + detail with playable tracklists
 - **Now Playing Bar** — cover art, prev/play/next, volume, seekable progress, ReplayGain toggle
 - **Audio Queue** — play from any track, auto-advance through queue
-- **Scrobbling** — auto-submits plays to Navidrome on track end / skip past 60%
+- **Scrobbling** — reports plays to Navidrome as the signed-in user once a track passes 60%
 - **ReplayGain** — volume normalization via track/album gain tags (toggle on/off in player bar)
 
 ## Cyberpunk Theme
@@ -29,8 +29,14 @@ A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome
 ## Usage
 
 1. Open `index.html` in any browser
-2. Enter your Navidrome server URL + API key
-3. Credentials are saved in localStorage for next time
+2. Enter your Navidrome server URL, username and password
+3. You stay signed in on that browser until you choose **Switch user**
+
+### Users
+
+Accounts are managed in Navidrome itself (Settings → Users, as an admin). Each person signs in to NEON●TUNE with their own account.
+
+Your password is never saved. The browser keeps a salted login token in localStorage, which works until you change your Navidrome password, so use **Switch user** to sign out on shared computers. Serve both NEON●TUNE and Navidrome over HTTPS if they are reachable from outside your network.
 
 ### Docker Deployment
 
@@ -41,7 +47,7 @@ docker run -d --name neontune --restart unless-stopped -p 8082:80 neontune
 
 ## API
 
-Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) via Navidrome's `/rest/` endpoint. All calls include `?v=1.16.1&c=cyberpunk-client&f=json&apiKey=KEY`.
+Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) via Navidrome's `/rest/` endpoint. All calls include `?v=1.16.1&c=cyberpunk-client&f=json&u=USER&t=TOKEN&s=SALT`, where `TOKEN` is `md5(password + salt)`.
 
 ## License
 
