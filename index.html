@@ -559,7 +559,16 @@ a:hover { color: var(--secondary); }
 .track-row .col-dur { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.75rem; padding-right: 8px; }
 .track-row .col-plays { width: 52px; text-align: center; color: var(--text-dim); font-size: 0.7rem; padding-right: 4px; }
 .track-row .col-play { width: 44px; text-align: center; }
-#recent-grid { width: 100%; }
+#recent-grid, #mp-grid { width: 100%; }
+.col-fav { width: 40px; display: flex; justify-content: center; }
+.track-star-btn {
+  background: none; border: none; padding: 4px 8px;
+  color: var(--text-dim); font-size: 1rem; line-height: 1;
+  cursor: pointer; transition: all 0.2s;
+}
+.track-star-btn:hover { color: var(--accent); transform: scale(1.15); }
+.track-star-btn.starred { color: var(--accent); text-shadow: 0 0 8px rgba(255,170,0,0.5); }
+.track-star-btn:disabled { opacity: 0.3; cursor: default; transform: none; }
 .track-play-btn {
   background: none;
   border: 1px solid var(--primary);
@@ -622,6 +631,9 @@ a:hover { color: var(--secondary); }
 }
 
 /* ── TV Scribble (Now Playing) ── */
+/* Until a track plays, hide the bar and give its space back to the page */
+body:not(.has-track) { --nowplaying-h: 0px; }
+body:not(.has-track) #nowplaying { display: none; }
 #nowplaying {
   position: fixed;
   bottom: 0; left: 0; right: 0;
@@ -695,6 +707,7 @@ a:hover { color: var(--secondary); }
   object-fit: cover; border: 1px solid var(--card-border);
   background: var(--bg2); flex-shrink: 0;
 }
+.np-cover[hidden] { display: none; }
 .np-info {
   flex: 1;
   min-width: 0;
@@ -1003,7 +1016,7 @@ a:hover { color: var(--secondary); }
     <!-- Most Played View -->
     <div class="view" id="view-most-played">
       <div class="section-header"><h2>Most Played</h2><span id="mp-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
-      <div class="album-grid" id="mp-grid"></div>
+      <div id="mp-grid"></div>
     </div>
 
     <!-- Favorites View -->
@@ -1086,7 +1099,7 @@ a:hover { color: var(--secondary); }
 <!-- Now Playing Bar -->
 <div id="nowplaying">
   <canvas id="np-viz" width="400" height="80"></canvas>
-  <img class="np-cover" id="np-cover" src="" alt="cover">
+  <img class="np-cover" id="np-cover" alt="" hidden>
   <div class="np-info">
     <span class="np-title" id="np-title">—</span>
     <span class="np-artist" id="np-artist">—</span>
@@ -1098,6 +1111,7 @@ a:hover { color: var(--secondary); }
     </div>
   </div>
   <div class="np-controls">
+    <button class="track-star-btn" id="np-star" title="Add to favorites" disabled>&#9734;</button>
     <button class="np-btn" id="np-prev" title="Previous">⏮</button>
     <button class="np-btn" id="np-play" title="Play/Pause">▶</button>
     <button class="np-btn" id="np-next" title="Next">⏭</button>
@@ -1202,7 +1216,7 @@ function switchView(name) {
   const v = $('view-' + name);
   if (v) v.classList.add('active');
   // Load data on-demand for special views
-  if (name === 'most-played') renderMostPlayedGrid();
+  if (name === 'most-played') { $('mp-grid').innerHTML = spinner(); loadMostPlayed().then(() => renderMostPlayedGrid()); }
   if (name === 'favorites') renderFavoritesGrid();
   if (name === 'recent') { $('recent-grid').innerHTML = '<div class=\"spinner\"></div>'; loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
   if (name === 'playlists') renderPlaylistGrid();
@@ -1433,12 +1447,13 @@ function renderHome() {
   const fav = state.favorites || [];
   const recent = state.albums.slice(0, 24);
   const random = [...state.albums].sort(() => Math.random() - 0.5).slice(0, 18);
-  $('home-most-played').innerHTML = mp.length ? renderAlbumCards(mp) : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Play some tracks to see most played.</p>';
-  $('home-favorites').innerHTML = fav.length ? renderAlbumCards(fav) : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Star albums to add favorites.</p>';
+  $('home-most-played').innerHTML = mp.length ? renderAlbumCards(mp.slice(0, 24), 'most-played') : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Play some tracks to see most played.</p>';
+  $('home-favorites').innerHTML = fav.length ? renderAlbumCards(fav, 'favorites') : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Star albums to add favorites.</p>';
   $('home-albums').innerHTML = renderAlbumCards(recent);
   $('home-random').innerHTML = renderAlbumCards(random);
 }
-function renderAlbumCards(list) {
+// source: name of the list being shown (see findInList), so clicking plays from that list
+function renderAlbumCards(list, source) {
   if (!list || list.length === 0) return '<p style="text-align:center;color:var(--text-dim);">No albums.</p>';
   const favIds = new Set((state.favorites || []).map(a => a.id));
   return list.map(a => {
@@ -1447,11 +1462,11 @@ function renderAlbumCards(list) {
     const cover = a.coverArt ? coverUrl(a.coverArt) : '';
     const year = a.year || '';
     const albumId = a.id;
-    return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\')">'
+    return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\',\'' + (source || '') + '\')">'
       + '<div class="album-card-cover-wrap">'
             + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">&#9635;</div>')
             + '<button class="album-card-star' + (favIds.has(albumId) ? ' starred' : '') + '" data-id="' + albumId + '" onclick="event.stopPropagation();toggleStar(\'' + albumId + '\')" title="' + (favIds.has(albumId) ? 'Remove from favorites' : 'Add to favorites') + '">' + (favIds.has(albumId) ? '&#9733;' : '&#9734;') + '</button>'
-            + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0)">&#9654;</button></div>'
+            + '<div class="album-card-play"><button class="album-card-play-btn" onclick="event.stopPropagation();handlePlayClick(\'' + albumId + '\',0,\'' + (source || '') + '\')">&#9654;</button></div>'
             + '</div>'
       + '<div class="album-card-body"><h3>' + title + '</h3><p>' + artist + (year ? ' · ' + year : '') + '</p></div>'
       + '</div>';
@@ -1577,12 +1592,14 @@ async function openAlbum(albumId) {
 // Find index in array by callback (standard JS doesn't have findIndex)
 function _idx(arr, cb) { for (var _i = 0; _i < arr.length; _i++) { if (cb(arr[_i], _i)) return _i; } return -1; }
 
-function findInList(albumId) {
+function findInList(albumId, source) {
   var lists = [
     { name: 'most-played', data: state.mostPlayed },
     { name: 'favorites', data: state.favorites },
     { name: 'recent', data: state.recentlyAdded },
   ];
+  // A track can be in several lists: look in the one that was clicked first
+  lists.sort((a, b) => (b.name === source) - (a.name === source));
   for (var li = 0; li < lists.length; li++) {
     var list = lists[li].data || [];
     for (var i = 0; i < list.length; i++) {
@@ -1592,38 +1609,41 @@ function findInList(albumId) {
   return null;
 }
 
-function handlePlayClick(albumId, trackIdx) {
+function handlePlayClick(albumId, trackIdx, source) {
   trackIdx = trackIdx || 0;
-  var found = findInList(albumId);
+  var found = findInList(albumId, source);
   if (found) { playAlbumList(found.list, found.idx); return; }
   playAlbum(albumId, trackIdx);
 }
 
 /* ── Star / Favorite Toggle ── */
+// Make every star button on the page match state.favorites
+function syncStarButtons() {
+  const favIds = new Set((state.favorites || []).map(a => a.id));
+  document.querySelectorAll('.album-card-star, .track-star-btn').forEach(b => {
+    const starred = favIds.has(b.dataset.id);
+    b.classList.toggle('starred', starred);
+    b.innerHTML = starred ? '&#9733;' : '&#9734;';
+    b.title = starred ? 'Remove from favorites' : 'Add to favorites';
+  });
+}
+const _starPending = new Set(); // ids with a change in flight, so a double-click can't undo itself
 async function toggleStar(id) {
+  if (!id || _starPending.has(id)) return;
+  _starPending.add(id);
   const isStarred = (state.favorites || []).some(a => a.id === id);
   try {
     await navFetch((isStarred ? 'unstar' : 'star') + '?id=' + encodeURIComponent(id));
-    // Refresh favorites from server
-    const data = await navFetch('getStarred2');
-    const s = data['subsonic-response']?.starred2 || {};
-    state.favorites = [...(s.album || []), ...(s.song || [])];
-    // Update all UI that shows favorites
+    await loadFavorites();
     renderFavoritesGrid();
     renderHome();
-    // Update all star buttons for this id
-    const allBtns = document.querySelectorAll('.album-card-star[data-id="' + id + '"]');
-    allBtns.forEach(b => {
-      b.classList.toggle('starred');
-      b.innerHTML = b.classList.contains('starred') ? '&#9733;' : '&#9734;';
-      b.title = b.classList.contains('starred') ? 'Remove from favorites' : 'Add to favorites';
-    });
-    toast((isStarred ? 'Unstarred' : 'Starred') + ' on Navidrome', 'success');
+    toast(isStarred ? 'Removed from favorites' : 'Added to favorites', 'success');
   } catch (e) { toast('Failed: ' + e.message, 'error'); }
+  finally { _starPending.delete(id); }
 }
 
-function handleAlbumClick(albumId) {
-  var found = findInList(albumId);
+function handleAlbumClick(albumId, source) {
+  var found = findInList(albumId, source);
   if (found) { playAlbumList(found.list, found.idx); return; }
   openAlbum(albumId);
 }
@@ -1743,16 +1763,17 @@ function playCurrent() {
   audio.load && audio.load();
   audio.play().catch(() => {});
   // Update now playing display
-  $('np-title').textContent = esc(track.title);
-  // Try to fetch cover
-  (async () => {
-    if (track.coverArt) {
-      $('np-cover').src = coverUrl(track.coverArt);
-    } else {
-      $('np-cover').src = '';
-      $('np-cover').style.display = 'none';
-    }
-  })();
+  $('np-star').dataset.id = track.id;
+  $('np-star').disabled = false;
+  syncStarButtons();
+  document.body.classList.add('has-track');
+  $('np-title').textContent = track.title;
+  // Show the cover only once it has loaded, so a missing one never looks broken
+  const cover = $('np-cover');
+  cover.hidden = true;
+  cover.onload = () => { cover.hidden = false; };
+  if (track.coverArt) cover.src = coverUrl(track.coverArt);
+  else cover.removeAttribute('src');
   // Find artist name
   const album = state.albums.find(a => a.id === state.albumDetailId) || state.albums.find(a => a.id === track.album);
   $('np-artist').textContent = track.artist || (album ? album.artist : '') || '—';
@@ -1856,6 +1877,7 @@ $('np-play').addEventListener('click', () => {
   if (state.isPlaying) { audio.pause(); state.isPlaying = false; $('np-play').textContent = '▶'; }
   else { audio.play(); state.isPlaying = true; $('np-play').textContent = '⏸'; initViz(); }
 });
+$('np-star').addEventListener('click', () => toggleStar($('np-star').dataset.id));
 $('np-prev').addEventListener('click', () => {
   if (state.queueIndex > 0) { state.queueIndex--; playCurrent(); }
 });
@@ -1900,28 +1922,34 @@ async function loadRecentlyAdded() {
   } catch (e) { console.error('loadRecentlyAdded', e); toast('Recently Added failed: ' + e.message, 'error'); }
 }
 function renderRecentlyAddedGrid() {
-  const container = $('recent-grid');
   const list = state.recentlyAdded || [];
   $('recent-count').textContent = list.length + ' tracks';
-  if (!list || list.length === 0) {
-    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No recent tracks.</p>';
+  renderTrackList($('recent-grid'), list, 'No recent tracks.');
+}
+function renderTrackList(container, list, emptyText) {
+  if (list.length === 0) {
+    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + emptyText + '</p>';
     return;
   }
   let html = '<div class="tracklist">';
-  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-play"></span></div>';
+  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-fav"></span><span class="col-play"></span></div>';
   list.forEach((s, i) => {
     html += '<div class="track-row" data-song-index="' + i + '" data-song-id="' + s.id + '">';
     html += '<span class="col-num">' + (i + 1) + '</span>';
     html += '<span class="col-title">' + esc(s.title) + '<span style="color:var(--text-dim);font-size:0.7rem;margin-left:8px;">' + esc(s._albumArtist || s.artist) + ' · ' + esc(s._albumName || s.album) + '</span></span>';
     html += '<span class="col-dur">' + fmtDuration(s.duration) + '</span>';
     html += '<span class="col-plays">' + (s.playCount || 0) + '</span>';
+    html += '<span class="col-fav"><button class="track-star-btn" data-id="' + s.id + '"></button></span>';
     html += '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>';
     html += '</div>';
   });
   html += '</div>';
   container.innerHTML = html;
+  syncStarButtons();
   container.querySelectorAll('.track-row').forEach(row => {
     row.addEventListener('click', function(e) {
+      const star = e.target.closest('.track-star-btn');
+      if (star) { toggleStar(star.dataset.id); return; }
       if (e.target.closest('.track-play-btn')) {
         const idx = parseInt(this.dataset.songIndex);
         playAlbumList(list, idx);
@@ -1988,11 +2016,31 @@ function playPlaylistSong(songs, idx) {
 }
 
 /* ── Most Played & Favorites ── */
+// The Subsonic API can list a user's most played albums but not tracks. Each play
+// counts once for the track and once for its album, so a track never has more plays
+// than its album. That lets us read albums from the most played down, and stop when
+// the remaining ones can't contain a track that makes the list.
+const MOST_PLAYED_LIMIT = 50;
 async function loadMostPlayed() {
+  const batchSize = 10;
   try {
-    const data = await navFetch('getAlbumList2?type=frequent&size=24');
-    state.mostPlayed = data['subsonic-response']?.albumList2?.album || [];
-  } catch (e) { console.error('loadMostPlayed', e); }
+    const data = await navFetch('getAlbumList2?type=frequent&size=500');
+    const albums = data['subsonic-response']?.albumList2?.album || [];
+    let tracks = [];
+    for (let i = 0; i < albums.length; i += batchSize) {
+      const lowest = tracks[MOST_PLAYED_LIMIT - 1];
+      if (lowest && lowest.playCount >= (albums[i].playCount || 0)) break;
+      const details = await Promise.all(albums.slice(i, i + batchSize).map(a =>
+        navFetch('getAlbum?id=' + encodeURIComponent(a.id)).catch(() => null)));
+      details.forEach(d => (d?.['subsonic-response']?.album?.song || []).forEach(s => {
+        if (s.playCount > 0) tracks.push({ ...s, _type: 'song' });
+      }));
+      // Most plays first; ties go to the most recently played
+      tracks.sort((a, b) => b.playCount - a.playCount || (b.played || '').localeCompare(a.played || ''));
+      tracks = tracks.slice(0, MOST_PLAYED_LIMIT);
+    }
+    state.mostPlayed = tracks;
+  } catch (e) { console.error('loadMostPlayed', e); toast('Most Played failed: ' + e.message, 'error'); }
 }
 async function loadFavorites() {
   try {
@@ -2002,19 +2050,19 @@ async function loadFavorites() {
     const albums = (r.album || []).map(a => ({ ...a, _type: 'album' }));
     const songs = (r.song || []).map(s => ({ ...s, _type: 'song', name: s.title }));
     state.favorites = [...albums, ...songs];
+    syncStarButtons();
   } catch (e) { console.error('loadFavorites', e); }
 }
 function renderMostPlayedGrid() {
-  const grid = $('mp-grid');
   const list = state.mostPlayed || [];
-  $('mp-count').textContent = list.length + ' albums';
-  grid.innerHTML = renderAlbumCards(list);
+  $('mp-count').textContent = list.length + (list.length === 1 ? ' track' : ' tracks');
+  renderTrackList($('mp-grid'), list, 'Play some tracks to see most played.');
 }
 function renderFavoritesGrid() {
   const grid = $('fav-grid');
   const list = state.favorites || [];
-  $('fav-count').textContent = list.length + ' albums';
-  grid.innerHTML = renderAlbumCards(list);
+  $('fav-count').textContent = list.length + (list.length === 1 ? ' favorite' : ' favorites');
+  grid.innerHTML = renderAlbumCards(list, 'favorites');
 }
 
 /* ── Back link wiring ── */
