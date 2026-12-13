@@ -1442,12 +1442,15 @@ async function loadArtists() {
 }
 
 /* ── Home ── */
-function renderHome() {
+function renderHomeMostPlayed() {
   const mp = state.mostPlayed || [];
+  $('home-most-played').innerHTML = mp.length ? renderAlbumCards(mp.slice(0, 24), 'most-played') : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Play some tracks to see most played.</p>';
+}
+function renderHome() {
   const fav = state.favorites || [];
   const recent = state.albums.slice(0, 24);
   const random = [...state.albums].sort(() => Math.random() - 0.5).slice(0, 18);
-  $('home-most-played').innerHTML = mp.length ? renderAlbumCards(mp.slice(0, 24), 'most-played') : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Play some tracks to see most played.</p>';
+  renderHomeMostPlayed();
   $('home-favorites').innerHTML = fav.length ? renderAlbumCards(fav, 'favorites') : '<p style="text-align:center;color:var(--text-dim);font-size:0.75rem;">Star albums to add favorites.</p>';
   $('home-albums').innerHTML = renderAlbumCards(recent);
   $('home-random').innerHTML = renderAlbumCards(random);
@@ -1781,8 +1784,19 @@ function playCurrent() {
 /* ── Scrobbling ── */
 // submission=false marks "now playing"; submission=true counts as a play.
 function reportPlay(songId, submission) {
-  navFetch('scrobble?id=' + encodeURIComponent(songId) + '&submission=' + submission)
-    .catch(e => console.error('scrobble', e));
+  return navFetch('scrobble?id=' + encodeURIComponent(songId) + '&submission=' + submission)
+    .then(() => true, e => { console.error('scrobble', e); return false; });
+}
+// Navidrome has counted a play: update the lists that show play counts
+async function onPlayCounted(songId) {
+  const recent = (state.recentlyAdded || []).find(s => s.id === songId);
+  if (recent) {
+    recent.playCount = (recent.playCount || 0) + 1;
+    if (state.currentView === 'recent') renderRecentlyAddedGrid();
+  }
+  await loadMostPlayed();
+  renderMostPlayedGrid();
+  renderHomeMostPlayed();
 }
 // Count a play once per track, when playback passes 60%
 function checkPlayed(audio) {
@@ -1792,7 +1806,7 @@ function checkPlayed(audio) {
   const duration = track.duration || audio.duration;
   if (duration > 0 && audio.currentTime >= duration * 0.6) {
     state.playReported = true;
-    reportPlay(track.id, true);
+    reportPlay(track.id, true).then(counted => { if (counted) onPlayCounted(track.id); });
   }
 }
 // Track progress bar — drag to seek
@@ -2021,8 +2035,10 @@ function playPlaylistSong(songs, idx) {
 // than its album. That lets us read albums from the most played down, and stop when
 // the remaining ones can't contain a track that makes the list.
 const MOST_PLAYED_LIMIT = 50;
+let _mostPlayedLoad = 0; // newest load, so a slower older one can't overwrite it
 async function loadMostPlayed() {
   const batchSize = 10;
+  const load = ++_mostPlayedLoad;
   try {
     const data = await navFetch('getAlbumList2?type=frequent&size=500');
     const albums = data['subsonic-response']?.albumList2?.album || [];
@@ -2039,7 +2055,7 @@ async function loadMostPlayed() {
       tracks.sort((a, b) => b.playCount - a.playCount || (b.played || '').localeCompare(a.played || ''));
       tracks = tracks.slice(0, MOST_PLAYED_LIMIT);
     }
-    state.mostPlayed = tracks;
+    if (load === _mostPlayedLoad) state.mostPlayed = tracks;
   } catch (e) { console.error('loadMostPlayed', e); toast('Most Played failed: ' + e.message, 'error'); }
 }
 async function loadFavorites() {
