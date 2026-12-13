@@ -1,0 +1,7 @@
+services:
+  neontune:
+    build: .
+    container_name: neontune
+    restart: unless-stopped
+    ports:
+      - "8082:80"
