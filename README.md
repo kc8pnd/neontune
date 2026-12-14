@@ -11,8 +11,9 @@ A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome
 - **Home** — your Most Played tracks and Favorites, plus Recent and Random Albums
 - **Search** — finds artists, albums and tracks as you type
 - **Most Played** — your top 50 tracks, updated as you listen
-- **Favorites** — star albums, or tracks from Search, Most Played, Recently Added and the player bar
-- **Recently Added** — the newest tracks in the library
+- **Favorites** — star albums, or tracks from Search, Most Played, Latest Tracks and the player bar
+- **Latest Tracks** — the newest tracks in the library
+- **Latest Artists** — artists with the newest albums in the library
 - **Albums, Artists and Playlists** — browse the library, with an A–Z artist index
 - **Player bar** — cover art, previous/play/next, seek, volume and a favorite button; appears when you play something
 - **ReplayGain** — the RG button evens out volume between tracks, for files that have ReplayGain tags
@@ -36,7 +37,7 @@ NEON●TUNE has no accounts of its own. An admin adds and manages users in Navid
 | Separate for each user | Shared by everyone |
 | --- | --- |
 | Favorites | Music library |
-| Play counts and Most Played | Recently Added |
+| Play counts and Most Played | Latest Tracks and Latest Artists |
 | Playlists (plus any others made public) | slskd server, if you use one |
 
 - **Switching users:** **Switch user** signs you out, stops the music and clears your data from the page. Tabs in the same browser share one login, so use a private window or another browser for two people at once.

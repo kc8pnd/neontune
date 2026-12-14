@@ -424,6 +424,7 @@ a:hover { color: var(--secondary); }
 .search-message { text-align: center; color: var(--text-dim); padding: 20px; }
 
 /* ── Artist View ── */
+.artist-card-album { color: var(--text-dim); font-size: 0.7rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .artist-index {
   display: flex;
   gap: 4px;
@@ -982,7 +983,11 @@ body:not(.has-track) #nowplaying { display: none; }
       </button>
       <button class="nav-item" data-view="recent">
         <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="6" x2="20" y2="6" stroke="currentColor" stroke-width="0.5"/><polygon points="4,10 8,10 12,14 16,10 20,10" fill="currentColor" opacity="0.6"/></svg>
-        RECENTLY ADDED
+        LATEST TRACKS
+      </button>
+      <button class="nav-item" data-view="latest-artists">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="9" r="3" fill="currentColor"/><path d="M6,19 C6,14 18,14 18,19" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        LATEST ARTISTS
       </button>
       <button class="nav-item" data-view="albums">
         <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/><rect x="14" y="5" width="6" height="6" fill="currentColor"/><rect x="5" y="14" width="6" height="6" fill="currentColor"/><rect x="14" y="14" width="6" height="6" fill="currentColor"/></svg>
@@ -1051,10 +1056,16 @@ body:not(.has-track) #nowplaying { display: none; }
       <div class="album-grid" id="fav-grid"></div>
     </div>
 
-    <!-- Recently Added View -->
+    <!-- Latest Tracks View -->
     <div class="view" id="view-recent">
-      <div class="section-header"><h2>Recently Added</h2><span id="recent-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div class="section-header"><h2>Latest Tracks</h2><span id="recent-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
       <div id="recent-grid"></div>
+    </div>
+
+    <!-- Latest Artists View -->
+    <div class="view" id="view-latest-artists">
+      <div class="section-header"><h2>Latest Artists</h2><span id="latest-artists-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div class="artist-grid" id="latest-artists-grid"></div>
     </div>
 
     <!-- Album List View -->
@@ -1249,6 +1260,7 @@ function switchView(name) {
   if (name === 'favorites') renderFavoritesGrid();
   if (name === 'search') $('search-input').focus();
   if (name === 'recent') { $('recent-grid').innerHTML = '<div class=\"spinner\"></div>'; loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
+  if (name === 'latest-artists') { $('latest-artists-grid').innerHTML = spinner(); loadAlbums().then(renderLatestArtists); }
   if (name === 'playlists') renderPlaylistGrid();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
@@ -1446,6 +1458,7 @@ async function refreshLibrary() {
     renderMostPlayedGrid();
     renderFavoritesGrid();
     renderRecentlyAddedGrid();
+    renderLatestArtists();
     renderPlaylistGrid();
     toast('Library refreshed (' + (state.albums.length) + ' albums)', 'success');
   } catch (e) { toast('Refresh failed: ' + e.message, 'error'); }
@@ -1527,8 +1540,21 @@ function renderArtistCards(artists) {
     return '<div class="artist-card" onclick="openArtist(\'' + a.id + '\')">'
       + '<div class="artist-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--primary);font-size:2.5rem;">⊛</div>'
       + '<h3>' + name + '</h3>'
+      + (a.album ? '<p class="artist-card-album">' + esc(a.album.name || '') + '</p>' : '')
       + '</div>';
   }).join('');
+}
+/* ── Latest Artists ── */
+// Artists in order of their newest album in the library (state.albums is newest first)
+function renderLatestArtists() {
+  const artists = new Map();
+  state.albums.forEach(album => {
+    const credited = album.artists?.length ? album.artists : [{ id: album.artistId, name: album.artist }];
+    credited.forEach(a => { if (a.id && !artists.has(a.id)) artists.set(a.id, { ...a, album }); });
+  });
+  const list = [...artists.values()].slice(0, 50);
+  $('latest-artists-count').textContent = list.length + (list.length === 1 ? ' artist' : ' artists');
+  $('latest-artists-grid').innerHTML = list.length ? renderArtistCards(list) : '<p style="text-align:center;color:var(--text-dim);">No artists yet.</p>';
 }
 function renderArtistIndex() {
   const idx = $('artist-index');
@@ -1971,7 +1997,7 @@ $('np-rg-toggle').addEventListener('click', () => {
 /* ── Initial artist index on login ── */
 
 
-/* ── Recently Added (Tracks) ── */
+/* ── Latest Tracks ── */
 async function loadRecentlyAdded() {
   try {
     // Fetch newest albums, then get their songs
@@ -1990,7 +2016,7 @@ async function loadRecentlyAdded() {
     // Sort by created date descending
     allSongs.sort((a, b) => (b.created || '').localeCompare(a.created || ''));
     state.recentlyAdded = allSongs.slice(0, 50);
-  } catch (e) { console.error('loadRecentlyAdded', e); toast('Recently Added failed: ' + e.message, 'error'); }
+  } catch (e) { console.error('loadRecentlyAdded', e); toast('Latest Tracks failed: ' + e.message, 'error'); }
 }
 function renderRecentlyAddedGrid() {
   const list = state.recentlyAdded || [];
