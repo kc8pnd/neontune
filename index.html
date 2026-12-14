@@ -424,7 +424,9 @@ a:hover { color: var(--secondary); }
 .search-message { text-align: center; color: var(--text-dim); padding: 20px; }
 
 /* ── Artist View ── */
-.artist-card-album { color: var(--text-dim); font-size: 0.7rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist-card-cover { position: relative; }
+.artist-card-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.artist-card-album { padding: 0 8px; color: var(--text-dim); font-size: 0.7rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .artist-index {
   display: flex;
   gap: 4px;
@@ -1538,7 +1540,10 @@ function renderArtistCards(artists) {
   return artists.map(a => {
     const name = esc(a.name || a.title || "Unknown");
     return '<div class="artist-card" onclick="openArtist(\'' + a.id + '\')">'
-      + '<div class="artist-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--primary);font-size:2.5rem;">⊛</div>'
+      + '<div class="artist-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--primary);font-size:2.5rem;">⊛'
+      // Latest Artists shows the newest album's cover; without one, the symbol behind it stays visible
+      + (a.album?.coverArt ? '<img src="' + coverUrl(a.album.coverArt) + '" alt="" loading="lazy" onerror="this.remove()">' : '')
+      + '</div>'
       + '<h3>' + name + '</h3>'
       + (a.album ? '<p class="artist-card-album">' + esc(a.album.name || '') + '</p>' : '')
       + '</div>';
