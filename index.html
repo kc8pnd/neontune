@@ -245,6 +245,8 @@ a:hover { color: var(--secondary); }
 
 /* ── Content Area ── */
 .content {
+  flex: 1;
+  min-width: 0;
   margin-left: var(--sidebar-w);
   margin-bottom: var(--nowplaying-h);
   height: calc(100vh - var(--nowplaying-h));
@@ -410,6 +412,16 @@ a:hover { color: var(--secondary); }
 }
 .album-card-star:hover { color: var(--accent); transform: scale(1.15); }
 .album-card-star.starred { color: var(--accent); text-shadow: 0 0 8px rgba(255,170,0,0.5); }
+
+/* ── Search ── */
+#search-input {
+  width: 100%; padding: 12px 16px; margin-bottom: 24px;
+  background: rgba(0,0,0,0.4); border: 1px solid var(--card-border); border-radius: 8px;
+  color: var(--text); font-family: var(--font); font-size: 0.95rem; outline: none;
+}
+#search-input:focus { border-color: var(--primary); box-shadow: 0 0 16px rgba(0,240,255,0.2); }
+#search-results .artist-grid { margin-bottom: 40px; }
+.search-message { text-align: center; color: var(--text-dim); padding: 20px; }
 
 /* ── Artist View ── */
 .artist-index {
@@ -953,6 +965,10 @@ body:not(.has-track) #nowplaying { display: none; }
         <svg viewBox="0 0 24 24"><polygon points="0,0 24,0 24,24 0,24" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
         HOME
       </button>
+      <button class="nav-item" data-view="search">
+        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="15.5" y1="15.5" x2="22" y2="22" stroke="currentColor" stroke-width="1.5"/></svg>
+        SEARCH
+      </button>
       <button class="nav-item" data-view="most-played">
         <svg viewBox="0 0 24 24"><polygon points="2,2 22,2 22,22 2,22" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="6" y1="12" x2="18" y2="12" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="6" r="2" fill="currentColor"/><circle cx="8" cy="16" r="2" fill="currentColor"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>
         MOST PLAYED
@@ -1011,6 +1027,13 @@ body:not(.has-track) #nowplaying { display: none; }
       <div class="album-grid" id="home-albums"></div>
       <div class="section-header"><h2>Random Albums</h2></div>
       <div class="album-grid album-grid-compact" id="home-random"></div>
+    </div>
+
+    <!-- Search View -->
+    <div class="view" id="view-search">
+      <div class="section-header"><h2>Search</h2></div>
+      <input type="search" id="search-input" placeholder="Search artists, albums and tracks..." aria-label="Search your library" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
     </div>
 
     <!-- Most Played View -->
@@ -1153,6 +1176,8 @@ const state = {
   mostPlayed: [],
   favorites: [],
   recentlyAdded: [],
+  searchSongs: [],
+  albumBackView: 'albums',
   playlistDetailId: null,
   replayGainEnabled: true,
   rgMultiplier: 1,
@@ -1218,6 +1243,7 @@ function switchView(name) {
   // Load data on-demand for special views
   if (name === 'most-played') { $('mp-grid').innerHTML = spinner(); loadMostPlayed().then(() => renderMostPlayedGrid()); }
   if (name === 'favorites') renderFavoritesGrid();
+  if (name === 'search') $('search-input').focus();
   if (name === 'recent') { $('recent-grid').innerHTML = '<div class=\"spinner\"></div>'; loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
   if (name === 'playlists') renderPlaylistGrid();
 }
@@ -1489,7 +1515,10 @@ function renderArtistGrid(artists) {
     grid.innerHTML = '<p style="text-align:center;color:var(--text-dim);">No artists.</p>';
     return;
   }
-  grid.innerHTML = artists.map(a => {
+  grid.innerHTML = renderArtistCards(artists);
+}
+function renderArtistCards(artists) {
+  return artists.map(a => {
     const name = esc(a.name || a.title || "Unknown");
     return '<div class="artist-card" onclick="openArtist(\'' + a.id + '\')">'
       + '<div class="artist-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--primary);font-size:2.5rem;">⊛</div>'
@@ -1533,7 +1562,7 @@ async function openArtist(artistId) {
     const data = await navFetch('getArtist?id=' + artistId);
     const artist = data['subsonic-response']?.artist;
     if (!artist) throw new Error('No artist');
-    $('artist-detail-name').textContent = esc(artist.name || 'Artist');
+    $('artist-detail-name').textContent = artist.name || 'Artist';
     const albums = artist.album || [];
     $('artist-albums').innerHTML = renderAlbumCards(albums);
     switchView('artist-detail');
@@ -1584,6 +1613,7 @@ async function openAlbum(albumId) {
     Array.from($('album-tracklist').querySelectorAll('.track-row')).forEach(row => {
       row.addEventListener('click', () => playAlbum(albumId, parseInt(row.dataset.idx)));
     });
+    if (state.currentView !== 'album-detail') state.albumBackView = state.currentView;
     switchView('album-detail');
   } catch (e) {
     toast('Failed to load album: ' + e.message, 'error');
@@ -1614,7 +1644,8 @@ function findInList(albumId, source) {
 
 function handlePlayClick(albumId, trackIdx, source) {
   trackIdx = trackIdx || 0;
-  var found = findInList(albumId, source);
+  // A search result means that album itself, even if it's also in another list
+  var found = source === 'search' ? null : findInList(albumId, source);
   if (found) { playAlbumList(found.list, found.idx); return; }
   playAlbum(albumId, trackIdx);
 }
@@ -1646,7 +1677,7 @@ async function toggleStar(id) {
 }
 
 function handleAlbumClick(albumId, source) {
-  var found = findInList(albumId, source);
+  var found = source === 'search' ? null : findInList(albumId, source);
   if (found) { playAlbumList(found.list, found.idx); return; }
   openAlbum(albumId);
 }
@@ -1793,6 +1824,11 @@ async function onPlayCounted(songId) {
   if (recent) {
     recent.playCount = (recent.playCount || 0) + 1;
     if (state.currentView === 'recent') renderRecentlyAddedGrid();
+  }
+  const result = state.searchSongs.find(s => s.id === songId);
+  if (result) {
+    result.playCount = (result.playCount || 0) + 1;
+    renderTrackList($('search-tracks'), state.searchSongs, '');
   }
   await loadMostPlayed();
   renderMostPlayedGrid();
@@ -2081,8 +2117,55 @@ function renderFavoritesGrid() {
   grid.innerHTML = renderAlbumCards(list, 'favorites');
 }
 
+/* ── Search ── */
+const SEARCH_LIMITS = { artist: 12, album: 24, song: 50 };
+let _searchTimer = null;
+let _searchRun = 0; // newest search, so slower older results can't replace it
+
+function searchMessage(text) {
+  state.searchSongs = [];
+  $('search-results').innerHTML = '<p class="search-message">' + esc(text) + '</p>';
+}
+async function runSearch() {
+  clearTimeout(_searchTimer);
+  const run = ++_searchRun;
+  const query = $('search-input').value.trim();
+  if (!query) { searchMessage('Type to search your library.'); return; }
+  try {
+    const data = await navFetch('search3?query=' + encodeURIComponent(query)
+      + '&artistCount=' + SEARCH_LIMITS.artist + '&albumCount=' + SEARCH_LIMITS.album + '&songCount=' + SEARCH_LIMITS.song);
+    if (run !== _searchRun) return;
+    renderSearchResults(query, data['subsonic-response']?.searchResult3 || {});
+  } catch (e) {
+    if (run === _searchRun) searchMessage('Search failed: ' + e.message);
+  }
+}
+function renderSearchResults(query, result) {
+  const artists = result.artist || [];
+  const albums = result.album || [];
+  const songs = (result.song || []).map(s => ({ ...s, _type: 'song' }));
+  if (!artists.length && !albums.length && !songs.length) {
+    searchMessage('No results for "' + query + '".');
+    return;
+  }
+  state.searchSongs = songs;
+  const heading = (title, count, limit) => '<div class="section-header"><h2>' + title + '</h2>'
+    + '<span style="color:var(--text-dim);font-size:0.75rem;">' + (count >= limit ? 'first ' + limit : count) + '</span></div>';
+  $('search-results').innerHTML =
+    (artists.length ? heading('Artists', artists.length, SEARCH_LIMITS.artist) + '<div class="artist-grid">' + renderArtistCards(artists) + '</div>' : '')
+    + (albums.length ? heading('Albums', albums.length, SEARCH_LIMITS.album) + '<div class="album-grid">' + renderAlbumCards(albums, 'search') + '</div>' : '')
+    + (songs.length ? heading('Tracks', songs.length, SEARCH_LIMITS.song) + '<div id="search-tracks"></div>' : '');
+  if (songs.length) renderTrackList($('search-tracks'), songs, '');
+}
+$('search-input').addEventListener('input', () => {
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(runSearch, 300);
+});
+$('search-input').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
+searchMessage('Type to search your library.');
+
 /* ── Back link wiring ── */
-$('album-back-link')?.addEventListener('click', e => { e.preventDefault(); if (state.albumDetailId) switchView('albums'); });
+$('album-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView(state.albumBackView); });
 $('playlist-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView('playlists'); });
 /* ── Soulseek / slskd ── */
 
