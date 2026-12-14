@@ -841,46 +841,50 @@ body:not(.has-track) #nowplaying { display: none; }
   transition: background 0.2s;
 }
 .slskd-album-header:hover { background: rgba(0,240,255,0.06); }
-.slskd-album-toggle {
+.slskd-toggle {
   width: 16px; height: 16px;
   display: flex; align-items: center; justify-content: center;
   color: var(--primary); font-size: 0.65rem;
   flex-shrink: 0;
 }
-.slskd-album-toggle.expanded { transform: rotate(90deg); }
+.slskd-toggle.expanded { transform: rotate(90deg); }
 .slskd-album-name { flex: 1; min-width: 0; color: var(--primary); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slskd-album-meta { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; }
 .slskd-dim { color: var(--text-dim); font-weight: 400; }
 .slskd-album-tracks { display: none; }
 .slskd-album-tracks.open { display: block; }
-.slskd-file-row {
-  display: flex; align-items: center; gap: 12px; padding: 6px 12px;
-  border-bottom: 1px solid rgba(0,240,255,0.04); font-size: 0.78rem; transition: background 0.2s;
+.slskd-track { border-bottom: 1px solid rgba(0,240,255,0.04); }
+.slskd-track-row { display: flex; align-items: center; padding-right: 12px; transition: background 0.2s; }
+.slskd-track-row:hover { background: rgba(0,240,255,0.04); }
+.slskd-track-header {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  padding: 7px 12px 7px 24px; background: none; border: none; cursor: pointer; text-align: left;
+  color: var(--text); font-family: var(--font); font-size: 0.78rem;
 }
-.slskd-file-row:hover { background: rgba(0,240,255,0.03); }
-.slskd-file-row.alt { background: rgba(0,0,0,0.2); }
-.slskd-file-row span { white-space: nowrap; }
-.slskd-fnum, .slskd-fmore, .slskd-fuser, .slskd-fslot, .slskd-fspeed, .slskd-flength, .slskd-fsize, .slskd-fbitrate {
+.slskd-disc { padding: 8px 12px 4px 24px; color: var(--text-dim); font-size: 0.7rem; letter-spacing: 1px; }
+.slskd-sources { display: none; background: rgba(0,0,0,0.25); padding: 2px 0; }
+.slskd-sources.open { display: block; }
+.slskd-source-row { display: flex; align-items: center; gap: 12px; padding: 5px 12px 5px 84px; }
+.slskd-source-row:hover { background: rgba(0,240,255,0.03); }
+.slskd-track span, .slskd-source-row span { white-space: nowrap; }
+.slskd-fnum, .slskd-fusers, .slskd-fslot, .slskd-fspeed, .slskd-flength, .slskd-fsize, .slskd-fbitrate {
   flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; text-align: right;
 }
-.slskd-fnum { width: 32px; }
+.slskd-fnum { width: 20px; }
 .slskd-fname { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; }
-.slskd-fmore { width: 62px; }
-.slskd-fuser { width: 120px; text-align: left; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.slskd-fusers { width: 66px; }
+.slskd-fuser { flex: 1; min-width: 80px; font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; }
 .slskd-fslot { width: 72px; text-align: left; }
 .slskd-fslot .slot-free { color: #0f0; }
 .slskd-fspeed { width: 66px; }
 .slskd-flength { width: 40px; }
 .slskd-fsize { width: 62px; }
 .slskd-fbitrate { width: 40px; }
-.slskd-more-btn {
-  background: none; border: none; padding: 2px 4px; cursor: pointer;
-  color: var(--primary); font-family: var(--font); font-size: 0.7rem;
+/* Narrow windows: keep the user, availability and the button */
+@media (max-width: 900px) {
+  .slskd-fspeed, .slskd-fsize { display: none; }
+  .slskd-source-row { padding-left: 48px; }
 }
-.slskd-more-btn:hover { text-decoration: underline; }
-/* Narrow windows: keep track, user, availability and the button */
-@media (max-width: 1100px) { .slskd-fspeed, .slskd-flength { display: none; } }
-@media (max-width: 900px) { .slskd-fsize, .slskd-fbitrate { display: none; } }
 .slskd-dl-btn {
   background: none; border: 1px solid var(--primary); border-radius: 4px;
   color: var(--primary); font-family: var(--font); font-size: 0.65rem;
@@ -2333,6 +2337,7 @@ function buildExtFilterBar() {
 // and "Rammstein\2001 - Mutter\CD1\05. Rammstein - Sonne.mp3".
 const SLSKD_AUDIO_EXTS = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
 const SLSKD_GENERIC_FOLDER = /^(@@.*|[a-z]:?|(my |the )?(music|musik|musica|mp3s?|flac|audio|albums?|studio albums?|singles?|eps?|live|compilations?|discography|downloads?|downloaded|complete|completed|shared?|share|shares|soulseek( downloads)?|slskd?|media|library|artists?|various( artists)?|va|unsorted|misc|songs|tracks|bands|files|data|new|temp|lossless|lossy|soundtracks?|ost))$/i;
+const SLSKD_GENRE_FOLDER = /^(genres?|metal|(hard |classic |german |indie )?rock|pop|industrial( metal)?|neue deutsche h(ä|ae)rte|hip[ -]?hop|rap|electronic(a)?|techno|jazz|blues|classical|country|punk|alternative|german|deutsch)$/i;
 const SLSKD_FORMAT_WORDS = /\b(mp3|flac|m4a|aac|ogg|opus|wav|wma|lossless|\d{2,3} ?k(bps|bit|b)?|320|256|192|128|v0|v2|cbr|vbr|web|cd ?rip|vinyl ?rip|eac|16 ?bit|24 ?bit|\d{2}[- ]\d{2}(\.\d)?)\b/i;
 const SLSKD_YEAR = /^(19|20)\d\d$/;
 const SLSKD_DISC = /^(?:cd|disc|disk)[ ._-]*(\d{1,2})\b/i;
@@ -2365,7 +2370,7 @@ function parseSlskdPath(path, query) {
   if (m && folders.length > 1) { disc = parseInt(m[1]); folders.pop(); }
 
   const rawAlbum = (folders.pop() || '').replace(/_/g, ' ');
-  const ancestors = folders.map(f => slskdStripTags(f.replace(/_/g, ' '))).filter(f => f && !SLSKD_GENERIC_FOLDER.test(f));
+  const ancestors = folders.map(f => slskdStripTags(f.replace(/_/g, ' '))).filter(f => f && !SLSKD_GENERIC_FOLDER.test(f) && !SLSKD_GENRE_FOLDER.test(f));
   const isSearched = norm => !!norm && (slskdHasWords(queryNorm, norm.split(' ')) || slskdHasWords(norm, queryWords));
 
   // Album folder → artist, album, year
@@ -2377,7 +2382,13 @@ function parseSlskdPath(path, query) {
     artist = scene[1].trim();
     album = slskdStripTags(scene[2]);
   } else {
-    const all = slskdStripTags(rawAlbum).split(/\s+[-–—]\s+/).map(p => p.trim()).filter(Boolean);
+    // "2001 Mutter", "2001-Mutter" and "05. Mutter" → "Mutter"; "Mutter CD1" → "Mutter", disc 1
+    const folder = slskdStripTags(rawAlbum).replace(/^((19|20)\d\d[\s.\-]+|0\d[\s.\-]+)(?=\S*\p{L})/u, '')
+      .replace(/[\s(,\-]+(?:cd|disc|disk)[ ._-]*(\d{1,2})\)?$/i, (x, d) => { disc = disc || parseInt(d); return ''; });
+    const all = folder.split(/\s+[-–—]\s+/).map(p => p.replace(/^[-\s]+|[-\s]+$/g, '')).filter(Boolean);
+    if (all.length > 1 && /^\d{1,2}$/.test(all[0])) all.shift();
+    const dash = all.length === 1 ? all[0].indexOf('-') : -1; // "Rammstein-Mutter"
+    if (dash > 0 && isSearched(slskdNorm(all[0].slice(0, dash)))) all.splice(0, 1, all[0].slice(0, dash), all[0].slice(dash + 1).trim());
     const parts = all.filter(p => {
       const d = p.match(SLSKD_DISC);
       if (d) { disc = disc || parseInt(d[1]); return false; }
@@ -2400,7 +2411,7 @@ function parseSlskdPath(path, query) {
   const albumNorm = slskdNorm(album);
   // Only tell albums apart by artist when the artist isn't what was searched for
   const artistNorm = slskdNorm(artist);
-  const artistKnown = isSearched(artistNorm) || ancestors.some(a => slskdHasWords(slskdNorm(a), queryWords));
+  let artistKnown = isSearched(artistNorm) || ancestors.some(a => slskdHasWords(slskdNorm(a), queryWords));
 
   // File name → track number and title
   let name = slskdStripTags(file.replace(/\.[^.]+$/, '').replace(/_/g, ' '));
@@ -2420,8 +2431,16 @@ function parseSlskdPath(path, query) {
     const dash = name.indexOf('-'); // "05-rammstein-sonne"
     if (dash > 0 && isLead(name.slice(0, dash))) bits = [name.slice(0, dash), name.slice(dash + 1)];
   }
+  // "Rammstein - Mutter - 05 - Sonne": the title is what follows the number
+  const numberAt = bits.findIndex((b, i) => i > 0 && i < bits.length - 1 && /^\d{1,3}$/.test(b));
+  if (numberAt > 0 && !number) {
+    number = parseInt(bits[numberAt]);
+    if (bits.slice(0, numberAt).some(b => slskdNorm(b) !== albumNorm && isSearched(slskdNorm(b)))) artistKnown = true;
+    bits = bits.slice(numberAt + 1);
+  }
   while (bits.length > 1 && (isLead(bits[0]) || /^\d{1,3}$/.test(bits[0]))) {
     const lead = bits.shift();
+    if (slskdNorm(lead) !== albumNorm && isSearched(slskdNorm(lead))) artistKnown = true;
     if (/^\d{1,3}$/.test(lead)) number = number || parseInt(lead);
   }
   const numbered = !number && bits[0] && bits[0].match(/^(\d{2})[.\s]+(.+)$/);
@@ -2429,14 +2448,50 @@ function parseSlskdPath(path, query) {
   const title = bits.join(' - ') || file;
 
   // Files loose in a "Music" folder, or in the searched artist's own folder, have no album
-  if (SLSKD_GENERIC_FOLDER.test(album) || (albumNorm === queryNorm && !ancestors.length && !/ - /.test(rawAlbum) && !year && !number)) {
+  const afterQuery = albumNorm.startsWith(queryNorm + ' ') ? albumNorm.slice(queryNorm.length + 1) : '';
+  if (SLSKD_GENERIC_FOLDER.test(album) || /^(complete )?(discography|collection)$/.test(afterQuery) || (albumNorm === queryNorm && !ancestors.length && !/ - /.test(rawAlbum) && !year && !number)) {
     album = '';
   }
-  if (artistKnown || !album) artist = '';
+  if (artistKnown) artist = '';
+  // Numbered files in an artist folder look like a self-titled album, but may be from any album
+  const unsure = !!album && albumNorm === queryNorm && !ancestors.length && !year && !/ - /.test(rawAlbum);
 
-  return { artist, album, year, disc, number, title,
-    albumKey: album ? slskdNorm(artist) + '|' + slskdNorm(album) : '',
-    trackKey: slskdNorm(title) || title };
+  return { artist, album, year, disc, number, title, unsure,
+    albumKey: album ? (artist ? slskdKey(artist) : '') + '|' + slskdAlbumKey(album) : '',
+    trackKey: slskdTrackKey(title) };
+}
+// Names as compared between users: no spaces, accents, edition or version notes
+const SLSKD_EDITION = /\b(deluxe|limited|special|expanded|extended|anniversary|collector'?s?|digipa[ck]k?|japan(ese)?|us|uk|eu|international|bonus|remaster(ed)?|re-?issue|standard|edition|ed|version|tour)\b/i;
+const SLSKD_VERSION_NOTE = /\b(remaster(ed)?|album version|lp version|original (mix|version)|explicit|bonus( track)?|feat|ft|featuring)\b/i;
+function slskdKey(s) {
+  return slskdNorm(s.replace(/ß/g, 'ss')).replace(/ /g, '') || s.trim().toLowerCase();
+}
+function slskdAlbumKey(album) {
+  const short = album.replace(/\(([^)]*)\)/g, (m, inner) => SLSKD_EDITION.test(inner) && !/\blive\b/i.test(inner) ? ' ' : m)
+    .replace(/[\s\-–,:]+(deluxe|limited|special|expanded|anniversary|collector'?s?|remaster(ed)?|japan(ese)?|bonus)( (tour|deluxe|bonus|track|remaster(ed)?))*( (edition|version))?\s*$/i, '');
+  return slskdKey(short.trim() || album);
+}
+function slskdTrackKey(title) {
+  const short = title.replace(/\(([^)]*)\)/g, (m, inner) => SLSKD_VERSION_NOTE.test(inner) ? ' ' : m)
+    .replace(/\s+-\s+(\d{4} )?remaster(ed)?( \d{4})?\s*$/i, '').replace(/\s+(feat|ft|featuring)\b.*$/i, '');
+  return slskdKey(short.trim() || title);
+}
+// Same title apart from a typo or a cut-off ending. Different digits mean different tracks ("Part 1", "Part 2")
+function slskdSimilar(a, b) {
+  if (a.replace(/\D/g, '') !== b.replace(/\D/g, '')) return false;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  if (short.length >= 20 && long.startsWith(short)) return true;
+  const allowed = Math.floor(long.length / 6);
+  if (!allowed || long.length - short.length > allowed) return false;
+  let row = Array.from({ length: short.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= long.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= short.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (long[i - 1] === short[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[short.length] <= allowed;
 }
 // The most common value, so one oddly named copy doesn't decide the label
 function slskdMostCommon(values) {
@@ -2445,43 +2500,112 @@ function slskdMostCommon(values) {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 }
 function groupSlskdResults(responses, query) {
-  const albums = new Map();
   const hidden = {}; // audio files left out by the format filter, per format
+  const albums = new Map(); // "artist|album" → [{ info, source }]
+  const loose = []; // files whose folder doesn't name an album
+  const add = (key, entry) => albums.has(key) ? albums.get(key).push(entry) : albums.set(key, [entry]);
   (responses || []).forEach(r => (r.files || []).forEach(f => {
     const ext = slskdFileExt(f.filename);
     if (!SLSKD_AUDIO_EXTS.includes(ext)) return;
     if (!state.slskdExtFilters[ext]) { hidden[ext] = (hidden[ext] || 0) + 1; return; }
     const info = parseSlskdPath(f.filename, query);
-    if (!albums.has(info.albumKey)) albums.set(info.albumKey, { infos: [], users: new Set(), tracks: new Map() });
-    const album = albums.get(info.albumKey);
-    album.infos.push(info);
-    album.users.add(r.username);
-    if (!album.tracks.has(info.trackKey)) album.tracks.set(info.trackKey, { infos: [], sources: [] });
-    const track = album.tracks.get(info.trackKey);
-    track.infos.push(info);
-    track.sources.push({
-      username: r.username || 'unknown', filename: f.filename, size: f.size, length: f.length,
+    const entry = { info, source: {
+      username: r.username || 'unknown', filename: f.filename, size: f.size, length: f.length, ext,
       quality: f.bitRate ? f.bitRate + 'k' : ext.slice(1).toUpperCase(), bitRate: f.bitRate || 0,
       free: !!r.hasFreeUploadSlot, queue: r.queueLength || 0, speed: r.uploadSpeed || 0,
+    } };
+    if (!info.album || info.unsure) loose.push(entry);
+    else add(info.albumKey, entry);
+  }));
+
+  const queryKey = slskdKey(query);
+  const merge = (from, to) => { albums.get(to).push(...albums.get(from)); albums.delete(from); };
+  // "Rammstein Mutter" and "Mutter 2001" are "Mutter" when someone else calls it that
+  [...albums.keys()].forEach(key => {
+    if (!albums.has(key)) return;
+    const [artist, album] = key.split('|');
+    const start = album.startsWith(queryKey) ? album.slice(queryKey.length) : '';
+    const name = [start, album.replace(/(19|20)\d\d$/, ''), start.replace(/(19|20)\d\d$/, '')]
+      .find(n => n && n !== album && albums.has(artist + '|' + n));
+    if (!name) return;
+    // Keep the full name when the rest says too little on its own: "Led Zeppelin II", not "II"
+    if (name.length <= 3) merge(artist + '|' + name, key);
+    else merge(key, artist + '|' + name);
+  });
+  // No artist in the path: use the artist everyone else gives that album, if there's only one
+  [...albums.keys()].filter(k => k.startsWith('|')).forEach(key => {
+    const same = [...albums.keys()].filter(k => k !== key && k.endsWith(key));
+    if (same.length === 1) merge(key, same[0]);
+  });
+
+  // Put loose files with the album that has the same track at the same length
+  const known = new Map();
+  albums.forEach((entries, key) => {
+    const users = new Set(entries.map(e => e.source.username)).size;
+    entries.forEach(e => {
+      if (!e.source.length) return;
+      if (!known.has(e.info.trackKey)) known.set(e.info.trackKey, []);
+      known.get(e.info.trackKey).push({ key, users, length: e.source.length });
     });
-  }));
-  const list = [...albums].map(([key, a]) => ({
-    name: key ? slskdMostCommon(a.infos.map(i => i.album)) : 'Other tracks',
-    artist: slskdMostCommon(a.infos.map(i => i.artist)),
-    year: key ? slskdMostCommon(a.infos.map(i => i.year)) : '',
-    other: !key,
-    users: a.users.size,
-    tracks: [...a.tracks.values()].map(t => ({
-      title: slskdMostCommon(t.infos.map(i => i.title)),
-      disc: parseInt(slskdMostCommon(t.infos.map(i => i.disc))) || 0,
-      number: parseInt(slskdMostCommon(t.infos.map(i => i.number))) || 0,
-      // Best first: can start now, shortest queue, fastest
-      sources: t.sources.sort((x, y) => y.free - x.free || x.queue - y.queue || y.speed - x.speed),
-    })).sort((x, y) => x.disc - y.disc || (x.number || 999) - (y.number || 999) || x.title.localeCompare(y.title)),
-  }));
+  });
+  loose.forEach(e => {
+    const match = (known.get(e.info.trackKey) || [])
+      .filter(k => e.source.length && Math.abs(k.length - e.source.length) <= 3
+        && (!e.info.artist || k.key.startsWith('|') || k.key.startsWith(slskdKey(e.info.artist) + '|')))
+      .reduce((best, k) => !best || k.users > best.users ? k : best, null);
+    add(match ? match.key : e.info.albumKey, e);
+  });
+
+  const list = [...albums].map(([key, entries]) => {
+    const tracks = groupSlskdTracks(entries, [queryKey, key.split('|')[0]]);
+    const named = entries.filter(e => e.info.albumKey === key).map(e => e.info);
+    return {
+      name: key ? slskdMostCommon(named.map(i => i.album)) : 'Other tracks',
+      artist: slskdMostCommon(named.map(i => i.artist)),
+      year: key ? slskdMostCommon(named.map(i => i.year)) : '',
+      other: !key,
+      users: new Set(entries.map(e => e.source.username)).size,
+      tracks,
+    };
+  });
   // Albums the most people share come first; tracks without an album go last
-  list.sort((a, b) => a.other - b.other || b.users - a.users || a.name.localeCompare(b.name));
+  list.sort((a, b) => a.other - b.other || b.users - a.users || b.tracks.length - a.tracks.length || a.name.localeCompare(b.name));
   return { albums: list, hidden };
+}
+function groupSlskdTracks(entries, artists) {
+  // "rammsteinsonne" and "103sonne" are "sonne" with the artist or a track number in front
+  const hasPrefix = (long, short) => long.length > short.length && long.endsWith(short)
+    && (artists.includes(long.slice(0, -short.length)) || /^\d{3}$/.test(long.slice(0, -short.length)));
+  const byTitle = new Map();
+  entries.forEach(e => {
+    if (!byTitle.has(e.info.trackKey)) byTitle.set(e.info.trackKey, []);
+    byTitle.get(e.info.trackKey).push(e);
+  });
+  const tracks = [];
+  [...byTitle].sort((a, b) => b[1].length - a[1].length).forEach(([key, found]) => {
+    const number = parseInt(slskdMostCommon(found.map(e => e.info.number))) || 0;
+    const disc = parseInt(slskdMostCommon(found.map(e => e.info.disc))) || 1;
+    const same = tracks.find(t => hasPrefix(key, t.key) || hasPrefix(t.key, key)
+      || (number && t.number === number && t.disc === disc && slskdSimilar(t.key, key)));
+    if (same) same.entries.push(...found);
+    else tracks.push({ key, number, disc, entries: found });
+  });
+  return tracks.map(t => {
+    // One row per user and format: their best copy
+    const best = new Map();
+    t.entries.forEach(({ source: s }) => {
+      const id = s.username + '\n' + s.ext;
+      if (!best.has(id) || s.bitRate > best.get(id).bitRate) best.set(id, s);
+    });
+    return {
+      title: slskdMostCommon(t.entries.map(e => e.info.title)),
+      disc: t.disc, number: t.number,
+      length: parseInt(slskdMostCommon(t.entries.map(e => e.source.length))) || 0,
+      users: new Set(t.entries.map(e => e.source.username)).size,
+      // Best first: can start now, shortest queue, fastest
+      sources: [...best.values()].sort((x, y) => y.free - x.free || x.queue - y.queue || y.speed - x.speed),
+    };
+  }).sort((x, y) => x.disc - y.disc || (x.number || 999) - (y.number || 999) || x.title.localeCompare(y.title));
 }
 
 const slskdPlural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
@@ -2503,7 +2627,7 @@ function renderSlskdResults(responses) {
     + slskdPlural(albums.filter(a => !a.other).length, 'album') + ' from ' + slskdPlural(users, 'user') + '.' + hiddenNote + '</p>'
     + albums.map((a, i) => '<div class="slskd-album">'
       + '<button class="slskd-album-header" data-album="' + i + '" aria-expanded="false">'
-      + '<span class="slskd-album-toggle">▶</span>'
+      + '<span class="slskd-toggle">▶</span>'
       + '<span class="slskd-album-name">' + esc(a.name) + (a.year && a.year !== a.name ? ' <span class="slskd-dim">(' + a.year + ')</span>' : '')
       + (a.artist ? ' <span class="slskd-dim">· ' + esc(a.artist) + '</span>' : '') + '</span>'
       + '<span class="slskd-album-meta">' + slskdPlural(a.tracks.length, 'track') + ' · ' + slskdPlural(a.users, 'user') + '</span>'
@@ -2513,64 +2637,76 @@ function renderSlskdResults(responses) {
 // Track rows are only built when an album is opened: a search can return thousands of files
 function toggleSlskdAlbum(header) {
   const tracksDiv = header.nextElementSibling;
-  const open = tracksDiv.classList.toggle('open');
-  header.setAttribute('aria-expanded', open);
-  header.querySelector('.slskd-album-toggle').classList.toggle('expanded', open);
+  const open = toggleSlskdRow(header, tracksDiv);
   if (!open || tracksDiv.innerHTML) return;
   const albumIdx = header.dataset.album;
-  tracksDiv.innerHTML = state.slskdAlbums[albumIdx].tracks.map((t, i) =>
-    renderSlskdSource(t, albumIdx, i, 0)).join('');
+  const { tracks } = state.slskdAlbums[albumIdx];
+  const discs = new Set(tracks.map(t => t.disc)).size > 1;
+  tracksDiv.innerHTML = tracks.map((t, i) =>
+    (discs && t.disc !== tracks[i - 1]?.disc ? '<div class="slskd-disc">Disc ' + t.disc + '</div>' : '')
+    + renderSlskdTrack(t, albumIdx, i)).join('');
 }
-function renderSlskdSource(track, albumIdx, trackIdx, sourceIdx) {
-  const s = track.sources[sourceIdx];
-  const first = sourceIdx === 0;
-  const more = track.sources.length - 1;
-  const queued = state.slskdDownloads.some(d => d.filename === s.filename && d.username === s.username);
-  const speed = s.speed ? (s.speed / 1024 / 1024).toFixed(1) + ' MB/s' : '';
-  const ids = 'data-album="' + albumIdx + '" data-track="' + trackIdx + '"';
-  return '<div class="slskd-file-row' + (first ? '' : ' alt') + '" title="' + esc(s.filename) + '">'
-    + '<span class="slskd-fnum">' + (first && track.number ? (track.disc > 1 ? track.disc + '-' : '') + String(track.number).padStart(2, '0') : '') + '</span>'
-    + '<span class="slskd-fname">' + (first ? esc(track.title) : '') + '</span>'
-    + '<span class="slskd-fmore">' + (first && more ? '<button class="slskd-more-btn" ' + ids + ' aria-expanded="false">+' + more + ' more' + '</button>' : '') + '</span>'
+function toggleSlskdRow(btn, panel) {
+  const open = panel.classList.toggle('open');
+  btn.setAttribute('aria-expanded', open);
+  btn.querySelector('.slskd-toggle').classList.toggle('expanded', open);
+  return open;
+}
+function slskdIsQueued(s) {
+  return state.slskdDownloads.some(d => d.filename === s.filename && d.username === s.username);
+}
+function slskdDlButton(albumIdx, trackIdx, sourceIdx, disabled, title) {
+  return '<button class="slskd-dl-btn" data-album="' + albumIdx + '" data-track="' + trackIdx + '" data-source="' + sourceIdx + '"'
+    + ' title="' + esc(title) + '"' + (disabled ? ' disabled' : '') + '>DL</button>';
+}
+function renderSlskdTrack(track, albumIdx, trackIdx) {
+  return '<div class="slskd-track"><div class="slskd-track-row">'
+    + '<button class="slskd-track-header" data-album="' + albumIdx + '" data-track="' + trackIdx + '" aria-expanded="false">'
+    + '<span class="slskd-toggle">▶</span>'
+    + '<span class="slskd-fnum">' + (track.number ? String(track.number).padStart(2, '0') : '') + '</span>'
+    + '<span class="slskd-fname">' + esc(track.title) + '</span>'
+    + '<span class="slskd-flength">' + (track.length ? fmtDuration(track.length) : '') + '</span>'
+    + '<span class="slskd-fusers">' + slskdPlural(track.users, 'user') + '</span>'
+    + '</button>'
+    + slskdDlButton(albumIdx, trackIdx, 0, track.sources.some(slskdIsQueued), 'Download from ' + track.sources[0].username)
+    + '</div><div class="slskd-sources"></div></div>';
+}
+function toggleSlskdTrack(header) {
+  const { album, track } = header.dataset;
+  const panel = header.closest('.slskd-track').querySelector('.slskd-sources');
+  if (!toggleSlskdRow(header, panel) || panel.innerHTML) return;
+  panel.innerHTML = state.slskdAlbums[album].tracks[track].sources.map((s, i) =>
+    '<div class="slskd-source-row" title="' + esc(s.filename) + '">'
     + '<span class="slskd-fuser">' + esc(s.username) + '</span>'
     + '<span class="slskd-fslot">' + (s.free ? '<span class="slot-free">✓ free</span>' : '<span class="slot-busy">queue ' + s.queue + '</span>') + '</span>'
-    + '<span class="slskd-fspeed">' + speed + '</span>'
-    + '<span class="slskd-flength">' + (s.length ? fmtDuration(s.length) : '') + '</span>'
+    + '<span class="slskd-fspeed">' + (s.speed ? (s.speed / 1024 / 1024).toFixed(1) + ' MB/s' : '') + '</span>'
     + '<span class="slskd-fsize">' + fmtSize(s.size) + '</span>'
     + '<span class="slskd-fbitrate">' + s.quality + '</span>'
-    + '<button class="slskd-dl-btn" ' + ids + ' data-source="' + sourceIdx + '"' + (queued ? ' disabled' : '') + '>DL</button>'
-    + '</div>';
-}
-function toggleSlskdSources(btn) {
-  const { album, track } = btn.dataset;
-  const row = btn.closest('.slskd-file-row');
-  const open = btn.getAttribute('aria-expanded') !== 'true';
-  btn.setAttribute('aria-expanded', open);
-  if (!open) {
-    while (row.nextElementSibling?.classList.contains('alt')) row.nextElementSibling.remove();
-    return;
-  }
-  const t = state.slskdAlbums[album].tracks[track];
-  row.insertAdjacentHTML('afterend', t.sources.slice(1).map((s, i) => renderSlskdSource(t, album, track, i + 1)).join(''));
+    + slskdDlButton(album, track, i, slskdIsQueued(s), 'Download from ' + s.username)
+    + '</div>').join('');
 }
 async function downloadSlskdFile(btn) {
   const { album, track, source } = btn.dataset;
   const f = state.slskdAlbums[album].tracks[track].sources[source];
-  btn.disabled = true;
-  btn.textContent = '...';
+  // The track's own button and the chosen user's button stand for the same download
+  const trackEl = btn.closest('.slskd-track');
+  const setButtons = (text, disabled) => [
+    trackEl.querySelector('.slskd-track-row .slskd-dl-btn'),
+    trackEl.querySelector('.slskd-sources .slskd-dl-btn[data-source="' + source + '"]'),
+  ].filter(Boolean).forEach(b => { b.textContent = text; b.disabled = disabled; });
+  setButtons('...', true);
   try {
     await slskdFetch('transfers/downloads/batches', {
       method: 'POST',
       body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
     });
-    btn.textContent = 'DL';
+    setButtons('DL', true);
     toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
     pollSlskdDownloads();
     // Trigger Navidrome scan so it picks up new files
     fetch(navUrl('startScan')).catch(function(){});
   } catch (err) {
-    btn.disabled = false;
-    btn.textContent = 'DL';
+    setButtons('DL', false);
     toast('Download failed: ' + err.message, 'error');
   }
 }
@@ -2578,7 +2714,7 @@ $('slskd-results').addEventListener('click', e => {
   const btn = e.target.closest('button');
   if (!btn || btn.disabled) return;
   if (btn.classList.contains('slskd-album-header')) toggleSlskdAlbum(btn);
-  else if (btn.classList.contains('slskd-more-btn')) toggleSlskdSources(btn);
+  else if (btn.classList.contains('slskd-track-header')) toggleSlskdTrack(btn);
   else if (btn.classList.contains('slskd-dl-btn')) downloadSlskdFile(btn);
 });
 
