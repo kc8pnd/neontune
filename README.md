@@ -1,53 +1,99 @@
 # NEON●TUNE — Cyberpunk Navidrome Client
 
-A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome.org/) (Subsonic API). All CSS + JS embedded in one HTML file — no build tools, no frameworks.
+A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome.org/) (Subsonic API). Everyone signs in with their own Navidrome account and gets their own favorites, playlists and play counts. All CSS + JS is embedded in one HTML file — no build tools, no frameworks.
 
-![Screenshot](https://img.shields.io/badge/theme-cyberpunk-00f0ff)
-![Size](https://img.shields.io/badge/single%20file-~64KB-brightgreen)
+![Theme](https://img.shields.io/badge/theme-cyberpunk-00f0ff)
+![Size](https://img.shields.io/badge/single%20file-~100KB-brightgreen)
 
 ## Features
 
-- **Multi-user login** — sign in with your Navidrome username and password; favorites, playlists and play counts are your own
-- **Home** — Most Played songs (tracklist), New Releases (album grid), Favorites (starred songs)
-- **Artists** — alphabetical index A–Z with artist cards
-- **Album Detail** — cover art, metadata, tracklist with play counts
-- **Search** — debounced input, results grouped by artists/albums/songs
-- **Playlists** — list + detail with playable tracklists
-- **Now Playing Bar** — cover art, prev/play/next, volume, seekable progress, ReplayGain toggle
-- **Audio Queue** — play from any track, auto-advance through queue
-- **Scrobbling** — reports plays to Navidrome as the signed-in user once a track passes 60%
-- **ReplayGain** — volume normalization via track/album gain tags (toggle on/off in player bar)
+- **Per-user login** — sign in with your Navidrome username and password; no API key or shared account
+- **Home** — your Most Played tracks and Favorites, plus Recent and Random Albums
+- **Search** — finds artists, albums and tracks as you type
+- **Most Played** — your top 50 tracks, updated as you listen
+- **Favorites** — star albums, or tracks from Search, Most Played, Recently Added and the player bar
+- **Recently Added** — the newest tracks in the library
+- **Albums, Artists and Playlists** — browse the library, with an A–Z artist index
+- **Player bar** — cover art, previous/play/next, seek, volume and a favorite button; appears when you play something
+- **Play counts** — a track counts as played for the signed-in user once it passes 60%
+- **Soulseek** — search and download through your own [slskd](https://github.com/slskd/slskd) server (optional)
 
-## Cyberpunk Theme
+## Getting Started
 
-- `#0a0a1a` → `#1a1a2e` gradient background
-- JetBrains Mono font (Google Fonts CDN)
-- Neon cyan (`#00f0ff`), magenta (`#ff00aa`), amber (`#ffaa00`)
-- Glassmorphism cards, scanline overlay, custom scrollbar
-- Animated neon glow on hero title
+You need a running Navidrome server and an account on it.
 
-## Usage
-
-1. Open `index.html` in any browser
+1. Open NEON●TUNE in a browser (see [Deployment](#deployment), or just open `index.html`)
 2. Enter your Navidrome server URL, username and password
-3. You stay signed in on that browser until you choose **Switch user**
+3. Select **Connect**
 
-### Users
+You stay signed in on that browser until you select **Switch user**.
 
-Accounts are managed in Navidrome itself (Settings → Users, as an admin). Each person signs in to NEON●TUNE with their own account.
+## Users
 
-Your password is never saved. The browser keeps a salted login token in localStorage, which works until you change your Navidrome password, so use **Switch user** to sign out on shared computers. Serve both NEON●TUNE and Navidrome over HTTPS if they are reachable from outside your network.
+NEON●TUNE has no accounts of its own. An admin adds and manages users in Navidrome, and each person signs in with their own account.
 
-### Docker Deployment
+| Separate for each user | Shared by everyone |
+| --- | --- |
+| Favorites | Music library |
+| Play counts and Most Played | Recently Added |
+| Playlists (plus any others made public) | slskd server, if you use one |
+
+- **Switching users:** **Switch user** signs you out, stops the music and clears your data from the page. Tabs in the same browser share one login, so use a private window or another browser for two people at once.
+- **Refresh:** reloads your library and lists. For admins, it also starts a Navidrome library scan.
+- **Upgrading from the API key version:** everyone signs in again once. The old version did everything as `admin`, so earlier favorites and plays stay on that account. `apiKey` in `config.js` is no longer used, so remove it.
+
+### Security
+
+- Your password is never saved. The browser keeps a salted login token in `localStorage`.
+- That token works as a login until your Navidrome password changes, so use **Switch user** on shared computers.
+- If NEON●TUNE or Navidrome can be reached from outside your network, serve both over HTTPS.
+
+## Deployment
+
+### Docker Compose
+
+```bash
+git clone https://github.com/kc8pnd/neontune.git
+cd neontune
+docker compose up -d --build
+```
+
+Then open `http://your-server:8082`. To update, run `git pull` and the last command again.
+
+### Dockhand
+
+Create a stack **From Git** with this repository, branch `master` and compose file `compose.yaml`. Turn on **Build images on deploy**, otherwise syncing keeps running the old image. After that, **Sync from Git** installs updates.
+
+### Docker
 
 ```bash
 docker build -t neontune .
 docker run -d --name neontune --restart unless-stopped -p 8082:80 neontune
 ```
 
+## Configuration (optional)
+
+To pre-fill the server addresses, copy `config.example.js` to `config.js` and put it next to `index.html`. The Docker image doesn't include it, so mount it at `/usr/share/nginx/html/config.js`.
+
+Anyone who can open the site can read `config.js`, so don't put passwords in it unless you trust everyone who has access.
+
 ## API
 
-Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) via Navidrome's `/rest/` endpoint. All calls include `?v=1.16.1&c=cyberpunk-client&f=json&u=USER&t=TOKEN&s=SALT`, where `TOKEN` is `md5(password + salt)`.
+Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) through Navidrome's `/rest/` endpoint. Every request is made as the signed-in user with token authentication:
+
+```
+?v=1.16.1&c=cyberpunk-client&f=json&u=USER&t=TOKEN&s=SALT
+```
+
+`TOKEN` is `md5(password + salt)`, with a random salt created at each sign-in.
+
+## Theme
+
+- `#0a0a1a` → `#1a1a2e` gradient background
+- JetBrains Mono font (Google Fonts CDN)
+- Neon cyan (`#00f0ff`), magenta (`#ff00aa`), amber (`#ffaa00`)
+- Glassmorphism cards, scanline overlay, custom scrollbar
+- Animated neon glow on hero title
 
 ## License
 
