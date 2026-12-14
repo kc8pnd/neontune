@@ -763,9 +763,10 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .np-rg-toggle {
   background: none; border: 1px solid var(--card-border);
-  border-radius: 4px; color: var(--accent); font-size: 0.6rem;
+  border-radius: 4px; color: var(--text-dim); font-size: 0.6rem;
   padding: 2px 6px; cursor: pointer;
 }
+.np-rg-toggle.on { color: var(--accent); border-color: var(--accent); }
 
 
 /* ── Soulseek / slskd ── */
@@ -1179,8 +1180,7 @@ const state = {
   searchSongs: [],
   albumBackView: 'albums',
   playlistDetailId: null,
-  replayGainEnabled: true,
-  rgMultiplier: 1,
+  replayGainEnabled: localStorage.getItem('replaygain') !== 'off',
   slskdToken: null,
   slskdServer: 'http://172.16.16.246:5030',
   slskdSearches: [],
@@ -1717,7 +1717,7 @@ function playAlbumList(list, startIdx) {
         state.albumQueue.push({
           id: item.id, title: item.title || item.name || 'Unknown',
           artist: item.artist || '', album: item.album || '',
-          coverArt: item.coverArt || null, duration: item.duration || 0, replayGain: null,
+          coverArt: item.coverArt || null, duration: item.duration || 0, replayGain: item.replayGain || null,
         });
       } else {
         // Album — fetch its tracks
@@ -1729,7 +1729,7 @@ function playAlbumList(list, startIdx) {
               id: s.id, title: s.title || 'Unknown',
               artist: s.artist || '', album: s.album || item.name || '',
               coverArt: s.coverArt || item.coverArt || null,
-              duration: s.duration || 0, replayGain: null,
+              duration: s.duration || 0, replayGain: s.replayGain || null,
             });
           });
         } catch (e) { console.error('playAlbumList item', i, e); }
@@ -1766,6 +1766,25 @@ function onTrackEnded() {
   _autoAdvancing = false;
 }
 
+/* ── Volume & ReplayGain ── */
+// The current track's ReplayGain adjustment in dB, or null if its file has no tag
+function trackGainDb() {
+  const rg = state.albumQueue[state.queueIndex]?.replayGain;
+  return rg?.trackGain ?? rg?.albumGain ?? null;
+}
+function applyVolume() {
+  const gain = trackGainDb();
+  const factor = state.replayGainEnabled && gain !== null ? Math.pow(10, gain / 20) : 1;
+  const audio = $('np-audio');
+  // An audio element can't go above 1, so quiet tracks are only boosted up to full volume
+  if (audio) audio.volume = Math.min(1, state.volume * factor);
+  const btn = $('np-rg-toggle');
+  btn.classList.toggle('on', state.replayGainEnabled);
+  btn.setAttribute('aria-pressed', state.replayGainEnabled);
+  btn.title = !state.replayGainEnabled ? 'ReplayGain: off'
+    : gain === null ? 'ReplayGain: on (this track has no ReplayGain tag)'
+    : 'ReplayGain: on (' + (gain > 0 ? '+' : '') + gain.toFixed(1) + ' dB)';
+}
 function playCurrent() {
   if (state.queueIndex < 0 || state.queueIndex >= state.albumQueue.length) return;
   const track = state.albumQueue[state.queueIndex];
@@ -1791,7 +1810,7 @@ function playCurrent() {
   audio.src = streamUrl(track.id);
   state.playReported = false;
   reportPlay(track.id, false);
-  audio.volume = state.volume * state.rgMultiplier;
+  applyVolume();
   state.isPlaying = true;
   $('np-play').textContent = '⏸';
   audio.load && audio.load();
@@ -1936,15 +1955,13 @@ $('np-next').addEventListener('click', () => {
 });
 $('np-volume').addEventListener('input', () => {
   state.volume = parseFloat($('np-volume').value);
-  const audio = $('np-audio');
-  if (audio) audio.volume = state.volume * state.rgMultiplier;
+  applyVolume();
   localStorage.setItem('volume', state.volume);
 });
 $('np-rg-toggle').addEventListener('click', () => {
   state.replayGainEnabled = !state.replayGainEnabled;
-  $('np-rg-toggle').style.borderColor = state.replayGainEnabled ? 'var(--accent)' : 'var(--card-border)';
-  const audio = $('np-audio');
-  if (audio) audio.volume = state.volume * state.rgMultiplier;
+  localStorage.setItem('replaygain', state.replayGainEnabled ? 'on' : 'off');
+  applyVolume();
 });
 
 /* ── Initial artist index on login ── */
@@ -2059,7 +2076,7 @@ async function openPlaylist(playlistId) {
 function playPlaylistSong(songs, idx) {
   state.albumQueue = songs.map(s => ({
     id: s.id, title: s.title || 'Unknown', artist: s.artist || '',
-    album: '', coverArt: s.coverArt || null, duration: s.duration || 0, replayGain: null,
+    album: '', coverArt: s.coverArt || null, duration: s.duration || 0, replayGain: s.replayGain || null,
   }));
   state.queueIndex = idx >= 0 && idx < songs.length ? idx : 0;
   playCurrent();
