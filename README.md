@@ -17,7 +17,7 @@ A single-file, cyberpunk-themed web client for [Navidrome](https://www.navidrome
 - **Player bar** — cover art, previous/play/next, seek, volume and a favorite button; appears when you play something
 - **ReplayGain** — the RG button evens out volume between tracks, for files that have ReplayGain tags
 - **Play counts** — a track counts as played for the signed-in user once it passes 60%
-- **Soulseek** — search and download through your own [slskd](https://github.com/slskd/slskd) server (optional)
+- **Soulseek** — search and download through your own [slskd](https://github.com/slskd/slskd) server (optional); results are grouped by album and track, with the users who have each one, and show MP3s by default
 
 ## Getting Started
 

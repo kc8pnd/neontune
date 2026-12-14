@@ -820,15 +820,6 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .slskd-tab:hover { color: var(--text); }
 .slskd-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
-.slskd-file-row {
-  display: flex; align-items: center; gap: 12px; padding: 8px 12px;
-  border-bottom: 1px solid rgba(0,240,255,0.04); font-size: 0.8rem; transition: background 0.2s;
-}
-.slskd-file-row:hover { background: rgba(0,240,255,0.03); }
-.slskd-file-row .slskd-fname { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.slskd-file-row .slskd-fuser { width: 140px; color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.slskd-file-row .slskd-fsize { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
-.slskd-file-row .slskd-fbitrate { width: 50px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
 .slskd-dl-btn {
   background: none; border: 1px solid var(--primary); border-radius: 4px;
   color: var(--primary); font-family: var(--font); font-size: 0.65rem;
@@ -836,53 +827,60 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .slskd-dl-btn:hover { background: rgba(0,240,255,0.1); }
 .slskd-dl-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-/* ── Soulseek User Tree ── */
-.slskd-user-node {
+/* ── Soulseek Album Tree ── */
+.slskd-album {
   margin-bottom: 4px;
   border: 1px solid rgba(0,240,255,0.08);
   border-radius: 8px;
   overflow: hidden;
 }
-.slskd-user-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
-  background: rgba(0,0,0,0.25);
+.slskd-album-header {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 12px; border: none; cursor: pointer; text-align: left;
+  background: rgba(0,0,0,0.25); font-family: var(--font); font-size: 0.8rem;
   transition: background 0.2s;
-  font-size: 0.8rem;
 }
-.slskd-user-header:hover { background: rgba(0,240,255,0.06); }
-.slskd-user-toggle {
+.slskd-album-header:hover { background: rgba(0,240,255,0.06); }
+.slskd-album-toggle {
   width: 16px; height: 16px;
   display: flex; align-items: center; justify-content: center;
   color: var(--primary); font-size: 0.65rem;
   flex-shrink: 0;
 }
-.slskd-user-toggle.expanded { transform: rotate(90deg); }
-.slskd-user-name { color: var(--primary); font-weight: 500; }
-.slskd-user-meta {
-  color: var(--text-dim); font-size: 0.7rem;
-  margin-left: auto; text-align: right;
-  white-space: nowrap;
-}
-.slskd-user-meta .slot-free { color: #0f0; }
-.slskd-user-meta .slot-busy { color: var(--text-dim); }
-.slskd-user-files {
-  display: none;
-  padding: 0;
-}
-.slskd-user-files.open { display: block; }
+.slskd-album-toggle.expanded { transform: rotate(90deg); }
+.slskd-album-name { flex: 1; min-width: 0; color: var(--primary); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slskd-album-meta { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; }
+.slskd-dim { color: var(--text-dim); font-weight: 400; }
+.slskd-album-tracks { display: none; }
+.slskd-album-tracks.open { display: block; }
 .slskd-file-row {
   display: flex; align-items: center; gap: 12px; padding: 6px 12px;
   border-bottom: 1px solid rgba(0,240,255,0.04); font-size: 0.78rem; transition: background 0.2s;
 }
 .slskd-file-row:hover { background: rgba(0,240,255,0.03); }
-.slskd-file-row .slskd-fname { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.slskd-file-row .slskd-fsize { width: 65px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
-.slskd-file-row .slskd-fbitrate { width: 40px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
-.slskd-file-row .slskd-flength { width: 45px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
+.slskd-file-row.alt { background: rgba(0,0,0,0.2); }
+.slskd-file-row span { white-space: nowrap; }
+.slskd-fnum, .slskd-fmore, .slskd-fuser, .slskd-fslot, .slskd-fspeed, .slskd-flength, .slskd-fsize, .slskd-fbitrate {
+  flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; text-align: right;
+}
+.slskd-fnum { width: 32px; }
+.slskd-fname { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; }
+.slskd-fmore { width: 62px; }
+.slskd-fuser { width: 120px; text-align: left; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.slskd-fslot { width: 72px; text-align: left; }
+.slskd-fslot .slot-free { color: #0f0; }
+.slskd-fspeed { width: 66px; }
+.slskd-flength { width: 40px; }
+.slskd-fsize { width: 62px; }
+.slskd-fbitrate { width: 40px; }
+.slskd-more-btn {
+  background: none; border: none; padding: 2px 4px; cursor: pointer;
+  color: var(--primary); font-family: var(--font); font-size: 0.7rem;
+}
+.slskd-more-btn:hover { text-decoration: underline; }
+/* Narrow windows: keep track, user, availability and the button */
+@media (max-width: 1100px) { .slskd-fspeed, .slskd-flength { display: none; } }
+@media (max-width: 900px) { .slskd-fsize, .slskd-fbitrate { display: none; } }
 .slskd-dl-btn {
   background: none; border: 1px solid var(--primary); border-radius: 4px;
   color: var(--primary); font-family: var(--font); font-size: 0.65rem;
@@ -1187,10 +1185,12 @@ const state = {
   slskdDownloads: [],
   slskdPollTimer: null,
   slskdExtFilters: {
-    '.mp3':true, '.flac':true, '.m4a':true, '.ogg':true,
-    '.opus':true, '.wav':true, '.aac':true, '.wma':true,
+    '.mp3':true, '.flac':false, '.m4a':false, '.ogg':false,
+    '.opus':false, '.wav':false, '.aac':false, '.wma':false,
   },
   slskdSearchResponses: null,
+  slskdQuery: '',
+  slskdAlbums: [],
 };
 
 /* ── DOM refs ── */
@@ -2265,7 +2265,10 @@ async function slskdFetch(path, opts) {
   return text ? JSON.parse(text) : null;
 }
 
+let _slskdRun = 0; // newest search, so an older one still running can't replace its results
 async function doSlskdSearch(query) {
+  const run = ++_slskdRun;
+  state.slskdSearchResponses = null;
   const resultsDiv = $('slskd-results');
   resultsDiv.innerHTML = spinner();
   try {
@@ -2277,6 +2280,7 @@ async function doSlskdSearch(query) {
     // Poll for results
     let attempts = 0;
     const poll = setInterval(async () => {
+      if (run !== _slskdRun) { clearInterval(poll); return; }
       attempts++;
       try {
         const s = await slskdFetch('searches/' + searchId);
@@ -2287,7 +2291,8 @@ async function doSlskdSearch(query) {
           try {
             responses = await slskdFetch('searches/' + searchId + '/responses');
           } catch (e) { /* no responses */ }
-          state.slskdSearchResponses = responses;
+          if (run !== _slskdRun) return;
+          state.slskdQuery = query;
           renderSlskdResults(responses);
         }
       } catch (e) {
@@ -2303,8 +2308,7 @@ async function doSlskdSearch(query) {
 /* ── Extension Filter Pill Builder ── */
 function buildExtFilterBar() {
   const bar = $('slskd-ext-filterbar');
-  const exts = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
-  bar.innerHTML = exts.map(ext => {
+  bar.innerHTML = SLSKD_AUDIO_EXTS.map(ext => {
     const active = state.slskdExtFilters[ext];
     return '<span class="slskd-ext-pill' + (active ? ' active' : '') + '" data-ext="' + ext + '">' + ext.replace('.','').toUpperCase() + '</span>';
   }).join('');
@@ -2322,128 +2326,261 @@ function buildExtFilterBar() {
   });
 }
 
+/* ── Soulseek results: album → track → who has it ── */
+// Soulseek only returns file paths, and everyone names folders differently. These
+// helpers work out album and track names well enough to merge the same album and
+// track from different users, e.g. "Rammstein - Mutter (2001) [320]\05 - Sonne.mp3"
+// and "Rammstein\2001 - Mutter\CD1\05. Rammstein - Sonne.mp3".
+const SLSKD_AUDIO_EXTS = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
+const SLSKD_GENERIC_FOLDER = /^(@@.*|[a-z]:?|(my |the )?(music|musik|musica|mp3s?|flac|audio|albums?|studio albums?|singles?|eps?|live|compilations?|discography|downloads?|downloaded|complete|completed|shared?|share|shares|soulseek( downloads)?|slskd?|media|library|artists?|various( artists)?|va|unsorted|misc|songs|tracks|bands|files|data|new|temp|lossless|lossy|soundtracks?|ost))$/i;
+const SLSKD_FORMAT_WORDS = /\b(mp3|flac|m4a|aac|ogg|opus|wav|wma|lossless|\d{2,3} ?k(bps|bit|b)?|320|256|192|128|v0|v2|cbr|vbr|web|cd ?rip|vinyl ?rip|eac|16 ?bit|24 ?bit|\d{2}[- ]\d{2}(\.\d)?)\b/i;
+const SLSKD_YEAR = /^(19|20)\d\d$/;
+const SLSKD_DISC = /^(?:cd|disc|disk)[ ._-]*(\d{1,2})\b/i;
+
+function slskdNorm(s) {
+  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+function slskdHasWords(text, words) {
+  const have = new Set(text.split(' '));
+  return words.length > 0 && words.every(w => have.has(w));
+}
+function slskdFileExt(filename) {
+  return '.' + filename.toLowerCase().split('.').pop();
+}
+// Remove [..], {..} and (..) that only hold a year or format; keep "(Live)", "(Deluxe Edition)"
+function slskdStripTags(s) {
+  return s.replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ')
+    .replace(/\(([^)]*)\)/g, (m, inner) => SLSKD_YEAR.test(inner.trim()) || SLSKD_FORMAT_WORDS.test(inner) ? ' ' : m)
+    .replace(/\s+/g, ' ').trim();
+}
+function parseSlskdPath(path, query) {
+  const queryNorm = slskdNorm(query);
+  const queryWords = queryNorm.split(' ').filter(Boolean);
+  const folders = path.split(/[\\/]+/).filter(Boolean);
+  const file = folders.pop() || path;
+
+  // Disc folders ("CD1") belong to the album folder above them
+  let disc = 0;
+  let m = (folders[folders.length - 1] || '').match(SLSKD_DISC);
+  if (m && folders.length > 1) { disc = parseInt(m[1]); folders.pop(); }
+
+  const rawAlbum = (folders.pop() || '').replace(/_/g, ' ');
+  const ancestors = folders.map(f => slskdStripTags(f.replace(/_/g, ' '))).filter(f => f && !SLSKD_GENERIC_FOLDER.test(f));
+  const isSearched = norm => !!norm && (slskdHasWords(queryNorm, norm.split(' ')) || slskdHasWords(norm, queryWords));
+
+  // Album folder → artist, album, year
+  const year = (rawAlbum.match(/(?:^|[^\d])((?:19|20)\d\d)(?!\d)/) || [])[1] || '';
+  let artist = ancestors[ancestors.length - 1] || '';
+  let album = '';
+  const scene = rawAlbum.match(/^([^-]+)-([^-]+)-(?:.*-)?(?:19|20)\d\d(?:-\w+)?$/);
+  if (scene && !/ - /.test(rawAlbum)) {
+    artist = scene[1].trim();
+    album = slskdStripTags(scene[2]);
+  } else {
+    const all = slskdStripTags(rawAlbum).split(/\s+[-–—]\s+/).map(p => p.trim()).filter(Boolean);
+    const parts = all.filter(p => {
+      const d = p.match(SLSKD_DISC);
+      if (d) { disc = disc || parseInt(d[1]); return false; }
+      return !SLSKD_YEAR.test(p) && !(SLSKD_FORMAT_WORDS.test(p) && slskdNorm(p.replace(new RegExp(SLSKD_FORMAT_WORDS, 'gi'), '')) === '');
+    });
+    const years = all.filter(p => SLSKD_YEAR.test(p));
+    const endsInYear = SLSKD_YEAR.test(all[all.length - 1]);
+    const isArtist = p => isSearched(slskdNorm(p)) || slskdNorm(p) === slskdNorm(artist);
+    if (parts.length > 1) {
+      artist = parts[0];
+      album = parts.slice(1).join(' - ');
+    } else if (parts.length === 1 && endsInYear && isArtist(parts[0])) {
+      // "Taylor Swift - 1989": here the year is the album's name
+      artist = parts[0];
+      album = years[years.length - 1];
+    } else {
+      album = parts[0] || years[years.length - 1] || '';
+    }
+  }
+  const albumNorm = slskdNorm(album);
+  // Only tell albums apart by artist when the artist isn't what was searched for
+  const artistNorm = slskdNorm(artist);
+  const artistKnown = isSearched(artistNorm) || ancestors.some(a => slskdHasWords(slskdNorm(a), queryWords));
+
+  // File name → track number and title
+  let name = slskdStripTags(file.replace(/\.[^.]+$/, '').replace(/_/g, ' '));
+  let number = 0;
+  if ((m = name.match(/^(\d{1,2})[-.](\d{2})(?=[\s.\-])[\s.\-]*(.+)$/))) {
+    disc = disc || parseInt(m[1]); number = parseInt(m[2]); name = m[3];
+  } else if ((m = name.match(/^(\d{1,3})\s*[.)\-–]+\s*(.+)$/)) || (m = name.match(/^([0-2]\d)\s+(.+)$/))) {
+    number = parseInt(m[1]); name = m[2];
+    if (number > 100) { disc = disc || Math.floor(number / 100); number %= 100; }
+  }
+  const isLead = p => {
+    const n = slskdNorm(p);
+    return slskdHasWords(queryNorm, n.split(' ')) || n === artistNorm || (albumNorm && n === albumNorm);
+  };
+  let bits = name.split(/\s+[-–—]\s+/).map(p => p.trim()).filter(Boolean);
+  if (bits.length === 1 && !/\s-|-\s/.test(name)) {
+    const dash = name.indexOf('-'); // "05-rammstein-sonne"
+    if (dash > 0 && isLead(name.slice(0, dash))) bits = [name.slice(0, dash), name.slice(dash + 1)];
+  }
+  while (bits.length > 1 && (isLead(bits[0]) || /^\d{1,3}$/.test(bits[0]))) {
+    const lead = bits.shift();
+    if (/^\d{1,3}$/.test(lead)) number = number || parseInt(lead);
+  }
+  const numbered = !number && bits[0] && bits[0].match(/^(\d{2})[.\s]+(.+)$/);
+  if (numbered && parseInt(numbered[1]) <= 30) { number = parseInt(numbered[1]); bits[0] = numbered[2]; }
+  const title = bits.join(' - ') || file;
+
+  // Files loose in a "Music" folder, or in the searched artist's own folder, have no album
+  if (SLSKD_GENERIC_FOLDER.test(album) || (albumNorm === queryNorm && !ancestors.length && !/ - /.test(rawAlbum) && !year && !number)) {
+    album = '';
+  }
+  if (artistKnown || !album) artist = '';
+
+  return { artist, album, year, disc, number, title,
+    albumKey: album ? slskdNorm(artist) + '|' + slskdNorm(album) : '',
+    trackKey: slskdNorm(title) || title };
+}
+// The most common value, so one oddly named copy doesn't decide the label
+function slskdMostCommon(values) {
+  const counts = new Map();
+  values.filter(Boolean).forEach(v => counts.set(v, (counts.get(v) || 0) + 1));
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+function groupSlskdResults(responses, query) {
+  const albums = new Map();
+  const hidden = {}; // audio files left out by the format filter, per format
+  (responses || []).forEach(r => (r.files || []).forEach(f => {
+    const ext = slskdFileExt(f.filename);
+    if (!SLSKD_AUDIO_EXTS.includes(ext)) return;
+    if (!state.slskdExtFilters[ext]) { hidden[ext] = (hidden[ext] || 0) + 1; return; }
+    const info = parseSlskdPath(f.filename, query);
+    if (!albums.has(info.albumKey)) albums.set(info.albumKey, { infos: [], users: new Set(), tracks: new Map() });
+    const album = albums.get(info.albumKey);
+    album.infos.push(info);
+    album.users.add(r.username);
+    if (!album.tracks.has(info.trackKey)) album.tracks.set(info.trackKey, { infos: [], sources: [] });
+    const track = album.tracks.get(info.trackKey);
+    track.infos.push(info);
+    track.sources.push({
+      username: r.username || 'unknown', filename: f.filename, size: f.size, length: f.length,
+      quality: f.bitRate ? f.bitRate + 'k' : ext.slice(1).toUpperCase(), bitRate: f.bitRate || 0,
+      free: !!r.hasFreeUploadSlot, queue: r.queueLength || 0, speed: r.uploadSpeed || 0,
+    });
+  }));
+  const list = [...albums].map(([key, a]) => ({
+    name: key ? slskdMostCommon(a.infos.map(i => i.album)) : 'Other tracks',
+    artist: slskdMostCommon(a.infos.map(i => i.artist)),
+    year: key ? slskdMostCommon(a.infos.map(i => i.year)) : '',
+    other: !key,
+    users: a.users.size,
+    tracks: [...a.tracks.values()].map(t => ({
+      title: slskdMostCommon(t.infos.map(i => i.title)),
+      disc: parseInt(slskdMostCommon(t.infos.map(i => i.disc))) || 0,
+      number: parseInt(slskdMostCommon(t.infos.map(i => i.number))) || 0,
+      // Best first: can start now, shortest queue, fastest
+      sources: t.sources.sort((x, y) => y.free - x.free || x.queue - y.queue || y.speed - x.speed),
+    })).sort((x, y) => x.disc - y.disc || (x.number || 999) - (y.number || 999) || x.title.localeCompare(y.title)),
+  }));
+  // Albums the most people share come first; tracks without an album go last
+  list.sort((a, b) => a.other - b.other || b.users - a.users || a.name.localeCompare(b.name));
+  return { albums: list, hidden };
+}
+
+const slskdPlural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 function renderSlskdResults(responses) {
   state.slskdSearchResponses = responses;
   const container = $('slskd-results');
-  responses = responses || [];
-  // Build user map with filtered files
-  var userMap = {};
-  var audioExts = ['.mp3','.flac','.m4a','.ogg','.opus','.wav','.aac','.wma'];
-  responses.forEach(function(r) {
-    var user = r.username || 'unknown';
-    var files = (r.files || []).filter(function(f) {
-      var ext = '.' + f.filename.toLowerCase().split('.').pop();
-      return audioExts.indexOf(ext) >= 0 && state.slskdExtFilters[ext] === true;
-    });
-    if (files.length === 0) return;
-    // Sort files by size desc
-    files.sort(function(a, b) { return (b.size || 0) - (a.size || 0); });
-    if (!userMap[user]) {
-      userMap[user] = {
-        username: user,
-        uploadSpeed: r.uploadSpeed,
-        hasFreeUploadSlot: r.hasFreeUploadSlot,
-        queueLength: r.queueLength,
-        files: [],
-      };
-    }
-    files.forEach(function(f) { userMap[user].files.push(f); });
-  });
-  var userList = Object.keys(userMap).map(function(k) { return userMap[k]; });
-  // Sort users by upload speed desc
-  userList.sort(function(a, b) { return (b.uploadSpeed || 0) - (a.uploadSpeed || 0); });
-
-  var totalFiles = 0;
-  userList.forEach(function(u) { totalFiles += u.files.length; });
-
-  if (totalFiles === 0) {
-    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No audio files match selected filters.</p>';
+  const { albums, hidden } = groupSlskdResults(responses, state.slskdQuery);
+  state.slskdAlbums = albums;
+  const hiddenText = Object.entries(hidden).sort((a, b) => b[1] - a[1])
+    .map(([ext, n]) => n + ' ' + ext.slice(1).toUpperCase()).join(', ');
+  const hiddenNote = hiddenText ? ' Hidden by the format filter: ' + hiddenText + '.' : '';
+  if (albums.length === 0) {
+    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">'
+      + (hiddenText ? 'No files in the selected formats.' : 'No audio files found.') + hiddenNote + '</p>';
     return;
   }
-
-  var idx = 0;
-  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + totalFiles + ' audio files from ' + userList.length + ' users</p>';
-  userList.forEach(function(u) {
-    var speed = '';
-    if (u.uploadSpeed) {
-      var mbps = u.uploadSpeed / 1024 / 1024;
-      speed = mbps.toFixed(2) + ' MB/s';
-    }
-    var slotIcon = u.hasFreeUploadSlot ? '<span class="slot-free">✓FREE</span>' : '<span class="slot-busy">✗BUSY</span>';
-    var queue = u.queueLength != null ? 'Q:' + u.queueLength : '';
-    var metaParts = [];
-    if (speed) metaParts.push(speed);
-    if (queue) metaParts.push(queue);
-    var metaStr = metaParts.join(' | ') + ' | ' + slotIcon;
-
-    html += '<div class="slskd-user-node">';
-    html += '<div class="slskd-user-header" onclick="toggleUser(this)">';
-    html += '<span class="slskd-user-toggle">▶</span>';
-    html += '<span class="slskd-user-name">' + esc(u.username) + '</span>';
-    html += '<span class="slskd-user-meta">' + metaStr + '</span>';
-    html += '</div>';
-    html += '<div class="slskd-user-files">';
-    u.files.forEach(function(f) {
-      var dlDisabled = state.slskdDownloads.some(function(d) { return d.filename === f.filename; }) ? 'disabled' : '';
-      var fname = f.filename.split('\\').pop().split('/').pop();
-      var ext = '.' + f.filename.toLowerCase().split('.').pop();
-      var dur = '';
-      if (f.length) {
-        var mins = Math.floor(f.length / 60);
-        var secs = Math.floor(f.length % 60);
-        dur = mins + ':' + (secs < 10 ? '0' : '') + secs;
-      }
-      html += '<div class="slskd-file-row" data-idx="' + idx + '">';
-      html += '<span class="slskd-fname" title="' + esc(f.filename) + '">' + esc(fname) + '</span>';
-      html += '<span class="slskd-flength">' + dur + '</span>';
-      html += '<span class="slskd-fsize">' + fmtSize(f.size) + '</span>';
-      html += '<span class="slskd-fbitrate">' + (f.bitRate ? f.bitRate + 'k' : ext) + '</span>';
-      html += '<button class="slskd-dl-btn" data-idx="' + idx + '" ' + dlDisabled + '>DL</button>';
-      html += '</div>';
-      idx++;
-    });
-    html += '</div></div>';
-  });
-  container.innerHTML = html;
-
-  // Wire DL buttons
-  var allFiles = [];
-  userList.forEach(function(u) {
-    u.files.forEach(function(f) {
-      allFiles.push({ filename: f.filename, size: f.size, username: u.username });
-    });
-  });
-  container.querySelectorAll('.slskd-dl-btn:not([disabled])').forEach(function(btn) {
-    btn.addEventListener('click', async function() {
-      var f = allFiles[parseInt(btn.dataset.idx)];
-      btn.disabled = true;
-      btn.textContent = '...';
-      try {
-        await slskdFetch('transfers/downloads/batches', {
-          method: 'POST',
-          body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
-        });
-        toast('Download queued: ' + f.filename.split('\\').pop().split('/').pop(), 'success');
-        pollSlskdDownloads();
-        // Trigger Navidrome scan so it picks up new files
-        fetch(navUrl('startScan')).catch(function(){});
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = 'DL';
-        toast('Download failed: ' + err.message, 'error');
-      }
-    });
-  });
+  const users = new Set(albums.flatMap(a => a.tracks.flatMap(t => t.sources.map(s => s.username)))).size;
+  container.innerHTML = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">'
+    + slskdPlural(albums.filter(a => !a.other).length, 'album') + ' from ' + slskdPlural(users, 'user') + '.' + hiddenNote + '</p>'
+    + albums.map((a, i) => '<div class="slskd-album">'
+      + '<button class="slskd-album-header" data-album="' + i + '" aria-expanded="false">'
+      + '<span class="slskd-album-toggle">▶</span>'
+      + '<span class="slskd-album-name">' + esc(a.name) + (a.year && a.year !== a.name ? ' <span class="slskd-dim">(' + a.year + ')</span>' : '')
+      + (a.artist ? ' <span class="slskd-dim">· ' + esc(a.artist) + '</span>' : '') + '</span>'
+      + '<span class="slskd-album-meta">' + slskdPlural(a.tracks.length, 'track') + ' · ' + slskdPlural(a.users, 'user') + '</span>'
+      + '</button><div class="slskd-album-tracks"></div></div>').join('');
+  if (albums.length === 1) toggleSlskdAlbum(container.querySelector('.slskd-album-header'));
 }
-
-// Toggle user tree collapse/expand
-function toggleUser(el) {
-  var filesDiv = el.nextElementSibling;
-  if (!filesDiv) return;
-  filesDiv.classList.toggle('open');
-  var toggle = el.querySelector('.slskd-user-toggle');
-  if (toggle) toggle.classList.toggle('expanded');
+// Track rows are only built when an album is opened: a search can return thousands of files
+function toggleSlskdAlbum(header) {
+  const tracksDiv = header.nextElementSibling;
+  const open = tracksDiv.classList.toggle('open');
+  header.setAttribute('aria-expanded', open);
+  header.querySelector('.slskd-album-toggle').classList.toggle('expanded', open);
+  if (!open || tracksDiv.innerHTML) return;
+  const albumIdx = header.dataset.album;
+  tracksDiv.innerHTML = state.slskdAlbums[albumIdx].tracks.map((t, i) =>
+    renderSlskdSource(t, albumIdx, i, 0)).join('');
 }
+function renderSlskdSource(track, albumIdx, trackIdx, sourceIdx) {
+  const s = track.sources[sourceIdx];
+  const first = sourceIdx === 0;
+  const more = track.sources.length - 1;
+  const queued = state.slskdDownloads.some(d => d.filename === s.filename && d.username === s.username);
+  const speed = s.speed ? (s.speed / 1024 / 1024).toFixed(1) + ' MB/s' : '';
+  const ids = 'data-album="' + albumIdx + '" data-track="' + trackIdx + '"';
+  return '<div class="slskd-file-row' + (first ? '' : ' alt') + '" title="' + esc(s.filename) + '">'
+    + '<span class="slskd-fnum">' + (first && track.number ? (track.disc > 1 ? track.disc + '-' : '') + String(track.number).padStart(2, '0') : '') + '</span>'
+    + '<span class="slskd-fname">' + (first ? esc(track.title) : '') + '</span>'
+    + '<span class="slskd-fmore">' + (first && more ? '<button class="slskd-more-btn" ' + ids + ' aria-expanded="false">+' + more + ' more' + '</button>' : '') + '</span>'
+    + '<span class="slskd-fuser">' + esc(s.username) + '</span>'
+    + '<span class="slskd-fslot">' + (s.free ? '<span class="slot-free">✓ free</span>' : '<span class="slot-busy">queue ' + s.queue + '</span>') + '</span>'
+    + '<span class="slskd-fspeed">' + speed + '</span>'
+    + '<span class="slskd-flength">' + (s.length ? fmtDuration(s.length) : '') + '</span>'
+    + '<span class="slskd-fsize">' + fmtSize(s.size) + '</span>'
+    + '<span class="slskd-fbitrate">' + s.quality + '</span>'
+    + '<button class="slskd-dl-btn" ' + ids + ' data-source="' + sourceIdx + '"' + (queued ? ' disabled' : '') + '>DL</button>'
+    + '</div>';
+}
+function toggleSlskdSources(btn) {
+  const { album, track } = btn.dataset;
+  const row = btn.closest('.slskd-file-row');
+  const open = btn.getAttribute('aria-expanded') !== 'true';
+  btn.setAttribute('aria-expanded', open);
+  if (!open) {
+    while (row.nextElementSibling?.classList.contains('alt')) row.nextElementSibling.remove();
+    return;
+  }
+  const t = state.slskdAlbums[album].tracks[track];
+  row.insertAdjacentHTML('afterend', t.sources.slice(1).map((s, i) => renderSlskdSource(t, album, track, i + 1)).join(''));
+}
+async function downloadSlskdFile(btn) {
+  const { album, track, source } = btn.dataset;
+  const f = state.slskdAlbums[album].tracks[track].sources[source];
+  btn.disabled = true;
+  btn.textContent = '...';
+  try {
+    await slskdFetch('transfers/downloads/batches', {
+      method: 'POST',
+      body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
+    });
+    btn.textContent = 'DL';
+    toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
+    pollSlskdDownloads();
+    // Trigger Navidrome scan so it picks up new files
+    fetch(navUrl('startScan')).catch(function(){});
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = 'DL';
+    toast('Download failed: ' + err.message, 'error');
+  }
+}
+$('slskd-results').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn || btn.disabled) return;
+  if (btn.classList.contains('slskd-album-header')) toggleSlskdAlbum(btn);
+  else if (btn.classList.contains('slskd-more-btn')) toggleSlskdSources(btn);
+  else if (btn.classList.contains('slskd-dl-btn')) downloadSlskdFile(btn);
+});
 
 async function pollSlskdDownloads() {
   if (!state.slskdToken) return;
