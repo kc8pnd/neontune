@@ -1156,6 +1156,9 @@ body:not(.has-track) #nowplaying { display: none; }
 
 /* ── Mobile Responsive ── */
 @media (max-width: 768px) {
+  /* Unlock body scrolling on mobile */
+  html, body { overflow: auto; }
+
   /* Sidebar becomes a slide-out drawer */
   .sidebar {
     position: fixed;
