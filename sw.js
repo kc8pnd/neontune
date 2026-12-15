@@ -1,0 +1,71 @@
+// NEON●TUNE Service Worker — cache-first for app shell, network-first for API
+const CACHE = 'neontune-v1';
+const SHELL = [
+  '/',
+  '/index.html',
+  '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
+];
+
+// Install: pre-cache the app shell
+self.addEventListener('install', e => {
+  e.waitUntil(
+    caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())
+  );
+});
+
+// Activate: clean old caches, take control
+self.addEventListener('activate', e => {
+  e.waitUntil(
+    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+// Fetch: cache-first for shell + assets, network-first for API/images, network-only for streams
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+
+  // Stream URLs — never cache, always fetch
+  if (url.pathname.includes('/rest/stream')) {
+    e.respondWith(fetch(e.request));
+    return;
+  }
+
+  // Navidrome API — stale-while-revalidate (serve cached, update in bg)
+  if (url.pathname.includes('/rest/')) {
+    e.respondWith(
+      caches.open(CACHE).then(cache =>
+        cache.match(e.request).then(cached =>
+          fetch(e.request).then(net => {
+            if (net.ok) cache.put(e.request, net.clone());
+            return net;
+          }).catch(() => cached || fetch(e.request))
+        )
+      )
+    );
+    return;
+  }
+
+  // Cover art — cache-first (they rarely change)
+  if (url.pathname.includes('/rest/getCoverArt')) {
+    e.respondWith(
+      caches.open(CACHE).then(cache =>
+        cache.match(e.request).then(cached => {
+          const fetched = fetch(e.request).then(net => {
+            if (net.ok) cache.put(e.request, net.clone());
+            return net;
+          });
+          return cached || fetched;
+        })
+      )
+    );
+    return;
+  }
+
+  // App shell & static assets — cache-first
+  e.respondWith(
+    caches.match(e.request).then(cached => cached || fetch(e.request))
+  );
+});
