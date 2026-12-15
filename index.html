@@ -971,6 +971,74 @@ body:not(.has-track) #nowplaying { display: none; }
 .deemix-q-item .deemix-q-status.failed { color: var(--secondary); }
 .deemix-q-item .deemix-q-status.downloading { color: var(--accent); }
 
+/* ── Deezer Artist > Album > Tracks ── */
+.deemix-artist-node {
+  margin-bottom: 4px;
+  border: 1px solid rgba(255,170,0,0.08);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.deemix-artist-header {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 10px 12px; cursor: pointer;
+  background: rgba(255,170,0,0.04);
+  border: none; color: var(--text);
+  font-family: var(--font); font-size: 0.85rem;
+  transition: background 0.2s;
+}
+.deemix-artist-header:hover { background: rgba(255,170,0,0.08); }
+.deemix-artist-toggle {
+  width: 16px; height: 16px; display: flex; align-items: center;
+  justify-content: center; color: var(--accent); font-size: 0.65rem;
+  flex-shrink: 0; transition: transform 0.2s;
+}
+.deemix-artist-toggle.expanded { transform: rotate(90deg); }
+.deemix-artist-name { color: var(--accent); font-weight: 500; }
+.deemix-artist-meta { color: var(--text-dim); font-size: 0.7rem; margin-left: auto; white-space: nowrap; }
+.deemix-artist-albums { display: none; }
+.deemix-artist-albums.open { display: block; }
+.deemix-album-node { border-top: 1px solid rgba(255,170,0,0.04); }
+.deemix-album-header {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 12px 8px 28px; cursor: pointer;
+  background: rgba(0,0,0,0.15);
+  border: none; color: var(--text);
+  font-family: var(--font); font-size: 0.8rem;
+  transition: background 0.2s;
+}
+.deemix-album-header:hover { background: rgba(255,170,0,0.04); }
+.deemix-album-toggle {
+  width: 14px; height: 14px; display: flex; align-items: center;
+  justify-content: center; color: var(--text-dim); font-size: 0.6rem;
+  flex-shrink: 0; transition: transform 0.2s;
+}
+.deemix-album-toggle.expanded { transform: rotate(90deg); }
+.deemix-album-cover { width: 28px; height: 28px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
+.deemix-album-cover-placeholder { display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.3); color: var(--text-dim); font-size: 0.8rem; }
+.deemix-album-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deemix-album-name .deemix-dim { color: var(--text-dim); font-size: 0.7rem; }
+.deemix-album-meta { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; }
+.deemix-album-tracks { display: none; }
+.deemix-album-tracks.open { display: block; }
+.deemix-track-inline {
+  padding: 6px 12px 6px 40px; gap: 8px;
+}
+.deemix-track-num {
+  width: 24px; text-align: right; color: var(--text-dim);
+  font-size: 0.7rem; flex-shrink: 0;
+}
+.deemix-track-title {
+  flex: 1; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; color: #eee; font-size: 0.78rem;
+}
+.deemix-explicit {
+  display: inline-block; margin-left: 4px; color: var(--accent);
+  font-size: 0.6rem; border: 1px solid var(--accent);
+  border-radius: 2px; padding: 0 3px; line-height: 1.2;
+  vertical-align: middle;
+}
+.deemix-dim { color: var(--text-dim); font-size: 0.7rem; }
+
 /* ── Loading Spinner ── */
 .spinner {
   display: inline-block; width: 20px; height: 20px;
@@ -3015,6 +3083,27 @@ async function doDeemixSearch(query) {
   }
 }
 
+function groupDeemixResults(tracks) {
+  var artists = {};
+  tracks.forEach(function(t) {
+    var artistName = t.artist?.name || 'Unknown Artist';
+    var albumTitle = t.album?.title || 'Unknown Album';
+    var albumCover = t.album?.cover_small || t.album?.cover || '';
+    var albumYear = t.album?.release_date ? t.album.release_date.split('-')[0] : '';
+    if (!artists[artistName]) artists[artistName] = { name: artistName, albums: {} };
+    if (!artists[artistName].albums[albumTitle]) {
+      artists[artistName].albums[albumTitle] = {
+        title: albumTitle,
+        cover: albumCover,
+        year: albumYear,
+        tracks: [],
+      };
+    }
+    artists[artistName].albums[albumTitle].tracks.push(t);
+  });
+  return artists;
+}
+
 function renderDeemixResults() {
   const container = $('deemix-results');
   const tracks = state.deemixSearchResults || [];
@@ -3022,30 +3111,75 @@ function renderDeemixResults() {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No results found.</p>';
     return;
   }
-  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + tracks.length + ' tracks from Deezer</p>';
-  tracks.forEach(function(t, idx) {
-    var cover = t.album?.cover_small || t.album?.cover || '';
-    var title = esc(t.title || 'Unknown');
-    var artist = esc(t.artist?.name || 'Unknown');
-    var album = esc(t.album?.title || '');
-    var dur = '';
-    if (t.duration) {
-      var mins = Math.floor(t.duration / 60);
-      var secs = Math.floor(t.duration % 60);
-      dur = mins + ':' + (secs < 10 ? '0' : '') + secs;
-    }
-    var explicit = t.explicit ? '<span style="color:var(--accent);font-size:0.65rem;margin-left:4px;">E</span>' : '';
-    html += '<div class="deemix-track-row">';
-    html += cover ? '<img class="deemix-cover" src="' + cover + '" alt="" loading="lazy">' : '<div class="deemix-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:1rem;">♫</div>';
-    html += '<div class="deemix-info">';
-    html += '<span class="deemix-title">' + title + explicit + '</span>';
-    html += '<span class="deemix-artist">' + artist + (album ? ' · ' + album : '') + '</span>';
-    html += '</div>';
-    html += '<span class="deemix-dur">' + dur + '</span>';
-    html += '<button class="deemix-dl-btn" data-idx="' + idx + '">DL</button>';
-    html += '</div>';
+  var artists = groupDeemixResults(tracks);
+  var artistNames = Object.keys(artists).sort();
+  var totalAlbums = 0;
+  artistNames.forEach(function(an) { totalAlbums += Object.keys(artists[an].albums).length; });
+  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">'
+    + tracks.length + ' tracks from ' + artistNames.length + ' artists, ' + totalAlbums + ' albums</p>';
+  var flatIdx = 0;
+  artistNames.forEach(function(artistName, ai) {
+    var artist = artists[artistName];
+    var albumTitles = Object.keys(artist.albums).sort();
+    html += '<div class="deemix-artist-node">';
+    html += '<button class="deemix-artist-header" data-artist="' + ai + '" aria-expanded="false">';
+    html += '<span class="deemix-artist-toggle">▶</span>';
+    html += '<span class="deemix-artist-name">' + esc(artistName) + '</span>';
+    html += '<span class="deemix-artist-meta">' + albumTitles.length + ' album' + (albumTitles.length !== 1 ? 's' : '') + ' · ' + Object.values(artist.albums).reduce(function(s, a) { return s + a.tracks.length; }, 0) + ' tracks</span>';
+    html += '</button>';
+    html += '<div class="deemix-artist-albums">';
+    albumTitles.forEach(function(albumTitle, bi) {
+      var album = artist.albums[albumTitle];
+      html += '<div class="deemix-album-node">';
+      html += '<button class="deemix-album-header" data-artist="' + ai + '" data-album="' + bi + '" aria-expanded="false">';
+      html += '<span class="deemix-album-toggle">▶</span>';
+      if (album.cover) html += '<img class="deemix-album-cover" src="' + album.cover + '" alt="" loading="lazy">';
+      else html += '<div class="deemix-album-cover deemix-album-cover-placeholder">♫</div>';
+      html += '<span class="deemix-album-name">' + esc(albumTitle) + (album.year ? ' <span class="deemix-dim">(' + album.year + ')</span>' : '') + '</span>';
+      html += '<span class="deemix-album-meta">' + album.tracks.length + ' track' + (album.tracks.length !== 1 ? 's' : '') + '</span>';
+      html += '</button>';
+      html += '<div class="deemix-album-tracks">';
+      album.tracks.forEach(function(t, ti) {
+        var dur = '';
+        if (t.duration) {
+          var mins = Math.floor(t.duration / 60);
+          var secs = Math.floor(t.duration % 60);
+          dur = mins + ':' + (secs < 10 ? '0' : '') + secs;
+        }
+        var explicit = t.explicit_lyrics ? '<span class="deemix-explicit">E</span>' : '';
+        html += '<div class="deemix-track-row deemix-track-inline" data-idx="' + flatIdx + '">';
+        html += '<span class="deemix-track-num">' + (t.track_position ? String(t.track_position).padStart(2, '0') : '') + '</span>';
+        html += '<span class="deemix-track-title">' + esc(t.title || 'Unknown') + explicit + '</span>';
+        html += '<span class="deemix-dur">' + dur + '</span>';
+        html += '<button class="deemix-dl-btn" data-idx="' + flatIdx + '">DL</button>';
+        html += '</div>';
+        flatIdx++;
+      });
+      html += '</div></div>';
+    });
+    html += '</div></div>';
   });
   container.innerHTML = html;
+
+  // Wire artist toggles
+  container.querySelectorAll('.deemix-artist-header').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var panel = btn.nextElementSibling;
+      var open = panel.classList.toggle('open');
+      btn.setAttribute('aria-expanded', open);
+      btn.querySelector('.deemix-artist-toggle').classList.toggle('expanded', open);
+    });
+  });
+
+  // Wire album toggles
+  container.querySelectorAll('.deemix-album-header').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var panel = btn.nextElementSibling;
+      var open = panel.classList.toggle('open');
+      btn.setAttribute('aria-expanded', open);
+      btn.querySelector('.deemix-album-toggle').classList.toggle('expanded', open);
+    });
+  });
 
   // Wire DL buttons
   container.querySelectorAll('.deemix-dl-btn').forEach(function(btn) {
@@ -3053,17 +3187,15 @@ function renderDeemixResults() {
       var idx = parseInt(btn.dataset.idx);
       var track = tracks[idx];
       if (!track) return;
-      var deezerUrl = track.link || 'https://www.deezer.com/track/' + track.id;
       btn.disabled = true;
       btn.textContent = '...';
       try {
         await deemixFetch('api/addToQueue', {
           method: 'POST',
-          body: { url: deezerUrl, bitrate: 1 },
+          body: { url: track.link || 'https://www.deezer.com/track/' + track.id, bitrate: 1 },
         });
         toast('Queued: ' + (track.title || 'track'), 'success');
         pollDeemixQueue();
-        // Trigger Navidrome scan
         fetch(navUrl('startScan')).catch(function(){});
       } catch (err) {
         btn.disabled = false;
