@@ -38,6 +38,15 @@ server {
         proxy_http_version 1.1;
     }
 
+    location /deezer-api/ {
+        proxy_pass https://api.deezer.com/;
+        proxy_set_header Host api.deezer.com;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_ssl_name api.deezer.com;
+        proxy_ssl_server_name on;
+    }
+
     location = /index.html {
         add_header Cache-Control "no-cache, no-store, must-revalidate";
     }
