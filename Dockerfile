@@ -6,7 +6,7 @@ COPY index.html /usr/share/nginx/html/index.html
 # Fix permissions so nginx can serve it
 RUN chmod 644 /usr/share/nginx/html/index.html
 
-# Custom nginx config — single-page app, no directory listing, gzip
+# Custom nginx config — single-page app, no directory listing, gzip, Deemix proxy
 RUN rm -f /etc/nginx/conf.d/default.conf
 COPY <<'EOF' /etc/nginx/conf.d/cyberpunk.conf
 server {
@@ -26,6 +26,16 @@ server {
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
+    }
+
+    location /deemix-api/ {
+        proxy_pass http://172.16.16.246:6595/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cookie_path / /;
+        proxy_http_version 1.1;
     }
 
     location = /index.html {
