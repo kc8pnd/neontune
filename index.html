@@ -1156,8 +1156,9 @@ body:not(.has-track) #nowplaying { display: none; }
 
 /* ── Mobile Responsive ── */
 @media (max-width: 768px) {
-  /* Unlock body scrolling on mobile */
-  html, body { overflow: auto; }
+  /* Unlock body scrolling on mobile — let the page flow naturally */
+  html, body { overflow: auto; height: auto; min-height: 100vh; }
+  #app { height: auto; min-height: 100vh; }
 
   /* Sidebar becomes a slide-out drawer */
   .sidebar {
@@ -1175,15 +1176,15 @@ body:not(.has-track) #nowplaying { display: none; }
   .sidebar-overlay.open { display: block; }
   #hamburger { display: flex; }
 
-  /* Content full width */
+  /* Content full width — natural flow, body handles scrolling */
   .content {
     margin-left: 0;
     padding: 16px;
     padding-top: 60px;
     padding-bottom: calc(var(--nowplaying-h) + 56px + env(safe-area-inset-bottom, 0px));
-    height: 100vh;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
+    height: auto;
+    min-height: auto;
+    overflow: visible;
   }
 
   /* Bottom nav */
