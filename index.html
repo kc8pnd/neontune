@@ -1694,7 +1694,25 @@ const state = {
   deemixQueue: {},
   deemixQueueOrder: [],
   deemixPollTimer: null,
+  _audioPrimed: false, // iOS audio priming
 };
+
+/* ── Prime audio on first user tap (iOS workaround) ── */
+function primeAudio() {
+  if (state._audioPrimed) return;
+  state._audioPrimed = true;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === 'suspended') ctx.resume();
+    // Play a silent buffer to unlock audio
+    const buf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    setTimeout(() => ctx.close(), 500);
+  } catch (e) { /* audio not available */ }
+}
 
 /* ── DOM refs ── */
 const $ = id => document.getElementById(id);
@@ -1802,6 +1820,10 @@ if ('serviceWorker' in navigator) {
     });
   });
 }
+
+/* ── Global audio primer — any tap primes iOS audio ── */
+document.addEventListener('click', () => primeAudio(), { once: true });
+document.addEventListener('touchstart', () => primeAudio(), { once: true });
 </script>
 <script>
 /* ── Navidrome API ── */
@@ -2252,6 +2274,7 @@ function handleAlbumClick(albumId, source) {
 }
 
 function playAlbum(albumId, startIndex) {
+  primeAudio(); // iOS: must be called synchronously from user gesture
   if (!state.albums) return;
   const album = state.albums.find(a => a.id === albumId) || state.albums.find(a => a.id === state.albumDetailId);
   // Fetch full album for songs
@@ -2274,6 +2297,7 @@ function playAlbum(albumId, startIndex) {
   })();
 }
 function playAlbumList(list, startIdx) {
+  primeAudio(); // iOS: must be called synchronously from user gesture
   if (!list || list.length === 0) return;
   state.albumQueue = [];
   state.queueIndex = 0;
@@ -2312,6 +2336,7 @@ function playAlbumList(list, startIdx) {
 }
 
 function playSingle(songId) {
+  primeAudio(); // iOS: must be called synchronously from user gesture
   state.albumQueue = [{ id: songId, title: '', artist: '', album: '', coverArt: null, duration: 0, replayGain: null }];
   state.queueIndex = 0;
   playCurrent();
@@ -2383,7 +2408,10 @@ function playCurrent() {
   state.isPlaying = true;
   $('np-play').textContent = '⏸';
   audio.load && audio.load();
-  audio.play().catch(() => {});
+  audio.play().catch(function(err) {
+    // iOS often rejects if not in a user gesture — primeAudio() should fix this
+    console.warn('playback error:', err.message);
+  });
   // Update now playing display
   $('np-star').dataset.id = track.id;
   $('np-star').disabled = false;
@@ -2510,6 +2538,7 @@ setInterval(() => {
 }, 750);
 
 $('np-play').addEventListener('click', () => {
+  primeAudio();
   const audio = $('np-audio');
   if (!audio) return;
   if (state.isPlaying) { audio.pause(); state.isPlaying = false; $('np-play').textContent = '▶'; }
@@ -3772,7 +3801,8 @@ function drawViz() {
 const _origPlayCurrent = playCurrent;
 playCurrent = function() {
   _origPlayCurrent.call(this);
-  if (!vizCtx) {
+  // Skip viz on mobile — the canvas is hidden and AudioContext interferes with playback
+  if (!vizCtx && window.innerWidth > 768) {
     setTimeout(initViz, 200);
   }
 };
