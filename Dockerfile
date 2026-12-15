@@ -1,10 +1,10 @@
 FROM nginx:alpine
 
-# Copy the HTML client
-COPY index.html /usr/share/nginx/html/index.html
+# Copy the PWA client files
+COPY index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
 
-# Fix permissions so nginx can serve it
-RUN chmod 644 /usr/share/nginx/html/index.html
+# Fix permissions so nginx can serve them
+RUN chmod 644 /usr/share/nginx/html/*
 
 # Custom nginx config — single-page app, no directory listing, gzip, Deemix proxy
 RUN rm -f /etc/nginx/conf.d/default.conf

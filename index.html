@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0a0a1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NEONTUNE">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>NEON●TUNE</title>
 <style>
 /* ── Google Fonts ── */
@@ -1080,10 +1086,281 @@ body:not(.has-track) #nowplaying { display: none; }
 .toast.success { border-color: var(--primary); }
 @keyframes toastIn { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
 @keyframes toastOut { to { opacity: 0; transform: translateX(40px); } }
+
+/* ── Mobile Hamburger ── */
+#hamburger {
+  display: none;
+  position: fixed; top: 12px; left: 12px; z-index: 60;
+  width: 40px; height: 40px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  color: var(--primary);
+  font-size: 1.2rem;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s;
+  padding: 0;
+  font-family: var(--font);
+}
+#hamburger:hover { border-color: var(--primary); box-shadow: 0 0 16px rgba(0,240,255,0.2); }
+#hamburger svg { width: 22px; height: 22px; fill: currentColor; }
+
+/* ── Sidebar Overlay (mobile) ── */
+.sidebar-overlay {
+  display: none;
+  position: fixed; inset: 0; z-index: 49;
+  background: rgba(0,0,0,0.6);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.sidebar-overlay.open { opacity: 1; }
+
+/* ── Mobile Bottom Nav ── */
+#mobile-bottom-nav {
+  display: none;
+  position: fixed; bottom: 0; left: 0; right: 0;
+  z-index: 55;
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
+  border-top: 1px solid rgba(0,240,255,0.1);
+  padding: 4px 0 env(safe-area-inset-bottom, 4px);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.mbn-items {
+  display: flex;
+  gap: 0;
+  justify-content: space-around;
+  min-width: max-content;
+}
+.mbn-item {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 6px 10px;
+  background: none; border: none;
+  color: var(--text-dim); font-family: var(--font);
+  font-size: 0.55rem; letter-spacing: 1px;
+  cursor: pointer; transition: color 0.2s;
+  text-transform: uppercase;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  min-width: 56px;
+}
+.mbn-item svg { width: 18px; height: 18px; fill: currentColor; }
+.mbn-item.active { color: var(--primary); }
+.mbn-item:hover { color: var(--text); }
+
+/* ── Mobile Responsive ── */
+@media (max-width: 768px) {
+  /* Sidebar becomes a slide-out drawer */
+  .sidebar {
+    position: fixed;
+    left: -280px; top: 0;
+    width: 280px;
+    height: 100%;
+    z-index: 51;
+    transition: left 0.3s ease;
+    border-right: 1px solid rgba(0,240,255,0.2);
+    box-shadow: 4px 0 40px rgba(0,0,0,0.5);
+  }
+  .sidebar.open { left: 0; }
+  .sidebar-overlay { display: block; }
+  .sidebar-overlay.open { display: block; }
+  #hamburger { display: flex; }
+
+  /* Content full width */
+  .content {
+    margin-left: 0;
+    padding: 16px;
+    padding-top: 60px;
+    padding-bottom: calc(var(--nowplaying-h) + 56px + env(safe-area-inset-bottom, 0px));
+    height: 100vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Bottom nav */
+  #mobile-bottom-nav { display: block; }
+  body.has-track #mobile-bottom-nav {
+    padding-bottom: 4px;
+  }
+
+  /* Now Playing bar — compact mobile */
+  #nowplaying {
+    height: auto;
+    padding: 8px 12px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  #np-viz { display: none; }
+  .np-cover { width: 40px; height: 40px; }
+  .np-info .np-title { font-size: 0.75rem; }
+  .np-info .np-artist { font-size: 0.6rem; }
+  .np-btn { font-size: 0.8rem; padding: 5px 10px; }
+  #np-progress-wrap {
+    position: relative;
+    top: 0; left: 0; right: 0;
+    height: 10px;
+    order: -1;
+    width: 100%;
+    margin-bottom: 4px;
+  }
+  .np-vol-wrap { display: none; }
+  #np-rg-toggle { display: none; }
+
+  /* Login box full-width */
+  .login-box {
+    padding: 32px 20px;
+    width: 100%;
+    max-width: 100%;
+    margin: 0 16px;
+    border-radius: 12px;
+  }
+  .login-box h1 { font-size: 1.8rem; }
+
+  /* Album grids — 2 columns */
+  .album-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .album-grid-compact {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .album-card-body { padding: 8px; }
+  .album-card-body h3 { font-size: 0.7rem; }
+  .album-card-body p { font-size: 0.6rem; }
+  .album-card-play-btn { width: 36px; height: 36px; font-size: 0.9rem; }
+
+  /* Artist grid — 2 columns */
+  .artist-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .artist-card h3 { font-size: 0.7rem; }
+
+  /* Playlist grid — 2 columns */
+  .playlist-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .playlist-card-body { padding: 8px; }
+  .playlist-card-body h3 { font-size: 0.75rem; }
+
+  /* Album detail — stack layout */
+  .album-detail {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 16px;
+  }
+  .album-detail-cover { width: 200px; }
+  .album-detail-info h2 { font-size: 1.2rem; }
+  .album-detail-meta { justify-content: center; }
+
+  /* Tracklist — compact */
+  .tracklist-header { font-size: 0.6rem; padding: 8px 8px; }
+  .track-row { font-size: 0.75rem; padding: 8px 8px; }
+  .track-row .col-dur { width: 50px; }
+  .track-row .col-plays { display: none; }
+  .tracklist-header .col-plays { display: none; }
+  .track-row .col-num { width: 28px; font-size: 0.65rem; }
+  .tracklist-header .col-num { width: 28px; }
+
+  /* Search */
+  #search-input { font-size: 0.85rem; padding: 10px 12px; }
+
+  /* Hero */
+  .hero h1 { font-size: 2rem; letter-spacing: 8px; }
+  .hero { padding: 20px 0 24px; }
+  .section-header h2 { font-size: 0.9rem; }
+
+  /* Artist index — scrollable */
+  .artist-index { gap: 3px; }
+  .artist-index-btn { padding: 5px 10px; font-size: 0.7rem; }
+
+  /* Soulseek mobile */
+  .slskd-config-bar { flex-direction: column; }
+  .slskd-config-bar input { min-width: auto; }
+  .slskd-search-bar { flex-direction: column; }
+  .slskd-album-header { padding: 8px 10px; font-size: 0.7rem; }
+  .slskd-track-header { padding: 6px 10px 6px 16px; font-size: 0.7rem; }
+  .slskd-source-row { padding: 4px 8px 4px 20px; flex-wrap: wrap; gap: 6px; }
+  .slskd-fspeed, .slskd-fsize { display: none; }
+  .slskd-fuser { min-width: 60px; }
+  .slskd-fbitrate { display: none; }
+
+  /* Deemix mobile */
+  .deemix-config-bar { flex-direction: column; }
+  .deemix-search-bar { flex-direction: column; }
+  .deemix-album-cover { width: 48px; height: 48px; }
+  .deemix-album-cover-placeholder { width: 48px; height: 48px; font-size: 1rem; }
+  .deemix-album-header { padding: 8px 10px; font-size: 0.75rem; }
+  .deemix-track-inline { padding: 6px 8px 6px 20px; }
+  .deemix-track-title { font-size: 0.7rem; }
+  .deemix-track-row .deemix-album { display: none; }
+
+  /* Toast — centered */
+  #toast-container { top: auto; bottom: 100px; right: 16px; left: 16px; }
+  .toast { max-width: 100%; text-align: center; font-size: 0.8rem; }
+
+  /* Larger touch targets */
+  .nav-item { padding: 14px 16px; min-height: 48px; }
+  .nav-logout { padding: 12px 16px; min-height: 44px; }
+  .track-play-btn { width: 32px; height: 32px; }
+  .track-star-btn { padding: 6px 10px; }
+  .slskd-dl-btn, .deemix-dl-btn { padding: 6px 12px; min-height: 36px; }
+  .np-btn { min-height: 36px; }
+  #np-play { min-width: 44px; }
+  .sidebar-logo { padding: 20px 16px 16px; }
+  .sidebar-logo h1 { font-size: 1.3rem; }
+}
+
+/* ── Very small screens ── */
+@media (max-width: 400px) {
+  .album-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .album-grid-compact { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .artist-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .playlist-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .content { padding: 12px; padding-top: 56px; }
+  .login-box { margin: 0 8px; padding: 24px 16px; }
+  .login-box h1 { font-size: 1.5rem; }
+  .hero h1 { font-size: 1.6rem; letter-spacing: 4px; }
+  .mbn-item { padding: 4px 6px; min-width: 44px; font-size: 0.5rem; }
+  .mbn-item svg { width: 16px; height: 16px; }
+}
+
+/* ── Tablet adjustments ── */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .album-grid { grid-template-columns: repeat(3, 1fr); }
+  .artist-grid { grid-template-columns: repeat(3, 1fr); }
+  .playlist-grid { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* ── Safe area for notched phones (PWA standalone) ── */
+@supports (padding: env(safe-area-inset-top)) {
+  @media (display-mode: standalone) {
+    .content { padding-top: calc(16px + env(safe-area-inset-top)); }
+    #hamburger { top: calc(12px + env(safe-area-inset-top)); }
+  }
+}
 </style>
 </head>
 <body>
 <div id="toast-container"></div>
+
+<!-- Hamburger Button (mobile) -->
+<button id="hamburger" aria-label="Toggle menu" aria-expanded="false">
+  <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="2" rx="1"/><rect x="3" y="11" width="18" height="2" rx="1"/><rect x="3" y="17" width="18" height="2" rx="1"/></svg>
+</button>
+
+<!-- Sidebar Overlay (mobile) -->
+<div class="sidebar-overlay" id="sidebar-overlay"></div>
 
 <!-- Login Screen -->
 <div id="login-screen">
@@ -1301,6 +1578,36 @@ body:not(.has-track) #nowplaying { display: none; }
   </div>
 </div>
 
+<!-- Mobile Bottom Nav -->
+<div id="mobile-bottom-nav">
+  <div class="mbn-items" id="mbn-items">
+    <button class="mbn-item active" data-view="home">
+      <svg viewBox="0 0 24 24"><polygon points="0,0 24,0 24,24 0,24" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
+      <span>Home</span>
+    </button>
+    <button class="mbn-item" data-view="search">
+      <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="15.5" y1="15.5" x2="22" y2="22" stroke="currentColor" stroke-width="1.5"/></svg>
+      <span>Search</span>
+    </button>
+    <button class="mbn-item" data-view="albums">
+      <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/><rect x="14" y="5" width="6" height="6" fill="currentColor"/><rect x="5" y="14" width="6" height="6" fill="currentColor"/><rect x="14" y="14" width="6" height="6" fill="currentColor"/></svg>
+      <span>Albums</span>
+    </button>
+    <button class="mbn-item" data-view="playlists">
+      <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="8" x2="20" y2="8" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="16" x2="20" y2="16" stroke="currentColor" stroke-width="0.5"/></svg>
+      <span>Playlists</span>
+    </button>
+    <button class="mbn-item" data-view="most-played">
+      <svg viewBox="0 0 24 24"><polygon points="2,2 22,2 22,22 2,22" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="6" y1="12" x2="18" y2="12" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="6" r="2" fill="currentColor"/><circle cx="8" cy="16" r="2" fill="currentColor"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>
+      <span>Top</span>
+    </button>
+    <button class="mbn-item" data-view="favorites">
+      <svg viewBox="0 0 24 24"><polygon points="2,2 22,2 22,22 2,22" fill="none" stroke="currentColor" stroke-width="0.5"/><polygon points="12,4 8,10 16,10 6,18 18,18" fill="currentColor"/><line x1="12" y1="22" x2="12" y2="18" stroke="currentColor" stroke-width="1.5"/></svg>
+      <span>Favs</span>
+    </button>
+  </div>
+</div>
+
 <!-- Now Playing Bar -->
 <div id="nowplaying">
   <canvas id="np-viz" width="400" height="80"></canvas>
@@ -1443,6 +1750,54 @@ function switchView(name) {
 document.querySelectorAll('.nav-item').forEach(b => {
   b.addEventListener('click', () => switchView(b.dataset.view));
 });
+
+/* ── Mobile: Hamburger Toggle ── */
+const hamburger = document.getElementById('hamburger');
+const sidebar = document.querySelector('.sidebar');
+const sidebarOverlay = document.getElementById('sidebar-overlay');
+
+function toggleSidebar(open) {
+  const isOpen = open !== undefined ? open : !sidebar.classList.contains('open');
+  sidebar.classList.toggle('open', isOpen);
+  sidebarOverlay.classList.toggle('open', isOpen);
+  hamburger.setAttribute('aria-expanded', isOpen);
+}
+hamburger.addEventListener('click', () => toggleSidebar());
+sidebarOverlay.addEventListener('click', () => toggleSidebar(false));
+// Close sidebar when a nav item is clicked (mobile)
+document.querySelectorAll('.nav-item').forEach(item => {
+  item.addEventListener('click', () => toggleSidebar(false));
+});
+
+/* ── Mobile: Bottom Nav ── */
+document.querySelectorAll('.mbn-item').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const view = btn.dataset.view;
+    switchView(view);
+    // Update active state
+    document.querySelectorAll('.mbn-item').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+});
+// Sync bottom nav active state when switching views from sidebar
+const _origSwitchView = switchView;
+switchView = function(name) {
+  _origSwitchView(name);
+  document.querySelectorAll('.mbn-item').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === name);
+  });
+};
+
+/* ── Service Worker Registration (PWA) ── */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').then(reg => {
+      console.log('SW registered:', reg.scope);
+    }).catch(err => {
+      console.warn('SW registration failed:', err);
+    });
+  });
+}
 </script>
 <script>
 /* ── Navidrome API ── */
