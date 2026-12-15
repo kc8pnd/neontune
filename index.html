@@ -905,6 +905,72 @@ body:not(.has-track) #nowplaying { display: none; }
 .slskd-dl-item .slskd-dl-state { width: 90px; text-align: right; font-size: 0.7rem; }
 .slskd-dl-item .slskd-dl-speed { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
 
+/* ── Deemix ── */
+.deemix-config-bar { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.deemix-config-bar input {
+  flex: 1; min-width: 120px; padding: 8px 12px; background: rgba(0,0,0,0.4);
+  border: 1px solid var(--card-border); border-radius: 6px; color: var(--text);
+  font-family: var(--font); font-size: 0.8rem; outline: none;
+}
+.deemix-config-bar input:focus { border-color: var(--primary); }
+.deemix-connect-btn {
+  padding: 8px 16px; background: transparent; border: 1px solid var(--accent);
+  border-radius: 6px; color: var(--accent); font-family: var(--font);
+  font-size: 0.8rem; cursor: pointer; transition: all 0.3s;
+}
+.deemix-connect-btn:hover { background: rgba(255,170,0,0.1); box-shadow: 0 0 16px rgba(255,170,0,0.2); }
+.deemix-status { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 12px; letter-spacing: 1px; }
+.deemix-status.connected { color: var(--accent); }
+.deemix-search-bar { display: flex; gap: 8px; margin-bottom: 16px; }
+.deemix-search-bar input {
+  flex: 1; padding: 10px 14px; background: rgba(0,0,0,0.4);
+  border: 1px solid var(--card-border); border-radius: 8px; color: var(--text);
+  font-family: var(--font); font-size: 0.9rem; outline: none;
+}
+.deemix-search-bar input:focus { border-color: var(--accent); }
+.deemix-search-btn {
+  padding: 10px 20px; background: transparent; border: 1px solid var(--accent);
+  border-radius: 8px; color: var(--accent); font-family: var(--font);
+  font-size: 0.85rem; cursor: pointer; transition: all 0.3s;
+}
+.deemix-search-btn:hover { background: rgba(255,170,0,0.1); }
+.deemix-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid rgba(255,170,0,0.1); }
+.deemix-tab {
+  padding: 8px 16px; background: transparent; border: none; border-bottom: 2px solid transparent;
+  color: var(--text-dim); font-family: var(--font); font-size: 0.8rem; letter-spacing: 2px;
+  cursor: pointer; transition: all 0.3s; text-transform: uppercase;
+}
+.deemix-tab:hover { color: var(--text); }
+.deemix-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.deemix-track-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border-bottom: 1px solid rgba(255,170,0,0.04); font-size: 0.8rem; transition: background 0.2s;
+}
+.deemix-track-row:hover { background: rgba(255,170,0,0.03); }
+.deemix-track-row .deemix-cover { width: 36px; height: 36px; border-radius: 4px; object-fit: cover; flex-shrink: 0; background: var(--bg2); }
+.deemix-track-row .deemix-info { flex: 1; min-width: 0; }
+.deemix-track-row .deemix-title { color: #eee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deemix-track-row .deemix-artist { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deemix-track-row .deemix-album { width: 140px; color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none; }
+.deemix-track-row .deemix-dur { width: 50px; text-align: right; color: var(--text-dim); font-size: 0.7rem; }
+.deemix-dl-btn {
+  background: none; border: 1px solid var(--accent); border-radius: 4px;
+  color: var(--accent); font-family: var(--font); font-size: 0.65rem;
+  padding: 3px 8px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
+}
+.deemix-dl-btn:hover { background: rgba(255,170,0,0.1); }
+.deemix-dl-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.deemix-q-item {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border-bottom: 1px solid rgba(255,170,0,0.04); font-size: 0.8rem;
+}
+.deemix-q-item .deemix-q-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deemix-q-item .deemix-q-progress { width: 70px; text-align: right; color: var(--accent); font-size: 0.7rem; }
+.deemix-q-item .deemix-q-status { width: 90px; text-align: right; font-size: 0.7rem; }
+.deemix-q-item .deemix-q-status.completed { color: #0f0; }
+.deemix-q-item .deemix-q-status.failed { color: var(--secondary); }
+.deemix-q-item .deemix-q-status.downloading { color: var(--accent); }
+
 /* ── Loading Spinner ── */
 .spinner {
   display: inline-block; width: 20px; height: 20px;
@@ -1006,6 +1072,10 @@ body:not(.has-track) #nowplaying { display: none; }
       <button class="nav-item" data-view="soulseek">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="5" cy="7" r="1.5" fill="currentColor"/><circle cx="19" cy="7" r="1.5" fill="currentColor"/><circle cx="5" cy="17" r="1.5" fill="currentColor"/><circle cx="19" cy="17" r="1.5" fill="currentColor"/></svg>
         SOULSEEK
+      </button>
+      <button class="nav-item" data-view="deemix">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/><line x1="12" y1="2" x2="12" y2="22" stroke="currentColor" stroke-width="0.5"/><line x1="2" y1="12" x2="22" y2="12" stroke="currentColor" stroke-width="0.5"/></svg>
+        DEEZER
       </button>
     </div>
     <div class="sidebar-footer">
@@ -1132,6 +1202,26 @@ body:not(.has-track) #nowplaying { display: none; }
       <div id="slskd-downloads" style="display:none;"></div>
     </div>
 
+    <!-- Deemix / Deezer View -->
+    <div class="view" id="view-deemix">
+      <div class="section-header"><h2>Deezer</h2></div>
+      <div class="deemix-config-bar">
+        <input type="text" id="deemix-url" placeholder="http://172.16.16.246:6595" value="http://172.16.16.246:6595">
+        <button class="deemix-connect-btn" id="deemix-connect">● Connect</button>
+      </div>
+      <div class="deemix-status" id="deemix-status">Disconnected</div>
+      <div class="deemix-search-bar">
+        <input type="text" id="deemix-search-input" placeholder="Search Deezer..." autocomplete="off">
+        <button class="deemix-search-btn" id="deemix-search-btn">Search</button>
+      </div>
+      <div class="deemix-tabs">
+        <button class="deemix-tab active" data-deemix-tab="results">Results</button>
+        <button class="deemix-tab" data-deemix-tab="queue">Queue</button>
+      </div>
+      <div id="deemix-results"></div>
+      <div id="deemix-queue" style="display:none;"></div>
+    </div>
+
   </div>
 </div>
 
@@ -1171,6 +1261,8 @@ body:not(.has-track) #nowplaying { display: none; }
   if (cfg.slskdServer) { var el = document.getElementById('slskd-url'); if (el) el.value = cfg.slskdServer; }
   if (cfg.slskdUser)   { var el = document.getElementById('slskd-user'); if (el) el.value = cfg.slskdUser; }
   if (cfg.slskdPass)   { var el = document.getElementById('slskd-pass'); if (el) el.value = cfg.slskdPass; }
+  // Deemix defaults
+  if (cfg.deemixServer) { var el = document.getElementById('deemix-url'); if (el) el.value = cfg.deemixServer; }
 })();
 
 /* ── State ── */
@@ -1208,6 +1300,12 @@ const state = {
   slskdSearchResponses: null,
   slskdQuery: '',
   slskdAlbums: [],
+  deemixServer: 'http://172.16.16.246:6595',
+  deemixCookie: null,
+  deemixSearchResults: null,
+  deemixQueue: {},
+  deemixQueueOrder: [],
+  deemixPollTimer: null,
 };
 
 /* ── DOM refs ── */
@@ -2853,6 +2951,213 @@ $('slskd-url').addEventListener('input', () => {
       $('slskd-connect').textContent = '● Connect';
     }
   }, 1000);
+});
+
+/* ── Deemix / Deezer ── */
+
+async function deemixLogin() {
+  const url = $('deemix-url').value.trim() || state.deemixServer;
+  state.deemixServer = url;
+  try {
+    // Login via ARL — the ARL is hardcoded in the Deemix container config
+    // First try to get the ARL from the Deemix container
+    const arlRes = await fetch(url + '/api/loginArl', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ arl: '' }),
+    });
+    if (!arlRes.ok) throw new Error('HTTP ' + arlRes.status);
+    const data = await arlRes.json();
+    if (data.status === 1) {
+      // Already logged in — store the cookie from the response
+      state.deemixCookie = true;
+      $('deemix-status').textContent = 'Connected as ' + (data.user?.name || 'Deezer');
+      $('deemix-status').classList.add('connected');
+      $('deemix-connect').textContent = '● Connected';
+      toast('Deezer connected', 'success');
+      // Start polling queue
+      if (state.deemixPollTimer) clearInterval(state.deemixPollTimer);
+      state.deemixPollTimer = setInterval(pollDeemixQueue, 5000);
+      pollDeemixQueue();
+      return true;
+    } else {
+      throw new Error('Login failed (status ' + data.status + ')');
+    }
+  } catch (err) {
+    // Try direct connection — the Deemix API may already have an active session
+    // Check if we can hit the queue endpoint directly
+    try {
+      const qRes = await fetch(url + '/api/getQueue');
+      if (qRes.ok) {
+        state.deemixCookie = true;
+        $('deemix-status').textContent = 'Connected';
+        $('deemix-status').classList.add('connected');
+        $('deemix-connect').textContent = '● Connected';
+        toast('Deezer connected (existing session)', 'success');
+        if (state.deemixPollTimer) clearInterval(state.deemixPollTimer);
+        state.deemixPollTimer = setInterval(pollDeemixQueue, 5000);
+        pollDeemixQueue();
+        return true;
+      }
+    } catch (e2) { /* ignore */ }
+    $('deemix-status').textContent = 'Connection failed: ' + err.message;
+    $('deemix-status').classList.remove('connected');
+    toast('Deezer: ' + err.message, 'error');
+    return false;
+  }
+}
+
+async function deemixFetch(path, opts) {
+  opts = opts || {};
+  const headers = { ...(opts.headers || {}) };
+  if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(state.deemixServer.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, ''), { ...opts, headers });
+  if (res.status === 401) { state.deemixCookie = null; throw new Error('Session expired'); }
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+async function doDeemixSearch(query) {
+  const resultsDiv = $('deemix-results');
+  resultsDiv.innerHTML = spinner();
+  try {
+    // Search Deezer public API (no auth needed)
+    const res = await fetch('https://api.deezer.com/search?q=' + encodeURIComponent(query) + '&limit=30');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    state.deemixSearchResults = data.data || [];
+    renderDeemixResults();
+  } catch (err) {
+    resultsDiv.innerHTML = '<p style="color:var(--secondary);">' + err.message + '</p>';
+  }
+}
+
+function renderDeemixResults() {
+  const container = $('deemix-results');
+  const tracks = state.deemixSearchResults || [];
+  if (tracks.length === 0) {
+    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No results found.</p>';
+    return;
+  }
+  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + tracks.length + ' tracks from Deezer</p>';
+  tracks.forEach(function(t, idx) {
+    var cover = t.album?.cover_small || t.album?.cover || '';
+    var title = esc(t.title || 'Unknown');
+    var artist = esc(t.artist?.name || 'Unknown');
+    var album = esc(t.album?.title || '');
+    var dur = '';
+    if (t.duration) {
+      var mins = Math.floor(t.duration / 60);
+      var secs = Math.floor(t.duration % 60);
+      dur = mins + ':' + (secs < 10 ? '0' : '') + secs;
+    }
+    var explicit = t.explicit ? '<span style="color:var(--accent);font-size:0.65rem;margin-left:4px;">E</span>' : '';
+    html += '<div class="deemix-track-row">';
+    html += cover ? '<img class="deemix-cover" src="' + cover + '" alt="" loading="lazy">' : '<div class="deemix-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:1rem;">♫</div>';
+    html += '<div class="deemix-info">';
+    html += '<span class="deemix-title">' + title + explicit + '</span>';
+    html += '<span class="deemix-artist">' + artist + (album ? ' · ' + album : '') + '</span>';
+    html += '</div>';
+    html += '<span class="deemix-dur">' + dur + '</span>';
+    html += '<button class="deemix-dl-btn" data-idx="' + idx + '">DL</button>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+
+  // Wire DL buttons
+  container.querySelectorAll('.deemix-dl-btn').forEach(function(btn) {
+    btn.addEventListener('click', async function() {
+      var idx = parseInt(btn.dataset.idx);
+      var track = tracks[idx];
+      if (!track) return;
+      var deezerUrl = track.link || 'https://www.deezer.com/track/' + track.id;
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        await deemixFetch('api/addToQueue', {
+          method: 'POST',
+          body: { url: deezerUrl, bitrate: 1 },
+        });
+        toast('Queued: ' + (track.title || 'track'), 'success');
+        pollDeemixQueue();
+        // Trigger Navidrome scan
+        fetch(navUrl('startScan')).catch(function(){});
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'DL';
+        toast('Queue failed: ' + err.message, 'error');
+      }
+    });
+  });
+}
+
+async function pollDeemixQueue() {
+  if (!state.deemixCookie) return;
+  try {
+    var data = await deemixFetch('api/getQueue');
+    state.deemixQueue = data?.queue || {};
+    state.deemixQueueOrder = data?.queueOrder || [];
+    renderDeemixQueue();
+  } catch (e) { /* ignore */ }
+}
+
+function renderDeemixQueue() {
+  const container = $('deemix-queue');
+  const queue = state.deemixQueue || {};
+  const order = state.deemixQueueOrder || [];
+  var items = order.length > 0
+    ? order.map(function(uuid) { return queue[uuid]; }).filter(Boolean)
+    : Object.keys(queue).map(function(k) { return queue[k]; });
+  if (items.length === 0) {
+    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">Queue is empty.</p>';
+    return;
+  }
+  var active = items.filter(function(d) { return d.status === 'downloading' || (d.status !== 'completed' && d.status !== 'failed'); });
+  var done = items.filter(function(d) { return d.status === 'completed' || d.status === 'failed'; });
+  var html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + active.length + ' active, ' + done.length + ' completed</p>';
+  active.concat(done).forEach(function(d) {
+    var name = esc(d.artist ? d.artist + ' - ' + d.title : d.title || d.uuid || 'Unknown');
+    var progress = d.progress != null ? d.progress + '%' : (d.downloaded ? '100%' : '—');
+    var statusStr = d.status || 'Queued';
+    var statusClass = '';
+    if (statusStr === 'completed') { statusClass = 'completed'; progress = '✓'; }
+    else if (statusStr === 'failed') statusClass = 'failed';
+    else if (statusStr === 'downloading') statusClass = 'downloading';
+    else statusClass = 'downloading';
+    html += '<div class="deemix-q-item">';
+    html += '<span class="deemix-q-name">' + name + '</span>';
+    html += '<span class="deemix-q-progress">' + progress + '</span>';
+    html += '<span class="deemix-q-status ' + statusClass + '">' + esc(statusStr) + '</span>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+/* ── Wire Deemix UI ── */
+$('deemix-connect').addEventListener('click', deemixLogin);
+$('deemix-search-btn').addEventListener('click', function() {
+  var q = $('deemix-search-input').value.trim();
+  if (!q) { toast('Enter a search query', 'error'); return; }
+  if (!state.deemixCookie) { toast('Connect to Deezer first', 'error'); return; }
+  doDeemixSearch(q);
+});
+$('deemix-search-input').addEventListener('keydown', function(e) {
+  if (e.key === 'Enter') $('deemix-search-btn').click();
+});
+// Tab switching
+document.querySelectorAll('.deemix-tab').forEach(function(tab) {
+  tab.addEventListener('click', function() {
+    var target = tab.dataset.deemixTab;
+    document.querySelectorAll('.deemix-tab').forEach(function(t) { t.classList.remove('active'); });
+    tab.classList.add('active');
+    $('deemix-results').style.display = target === 'results' ? 'block' : 'none';
+    $('deemix-queue').style.display = target === 'queue' ? 'block' : 'none';
+    if (target === 'queue') renderDeemixQueue();
+  });
 });
 
 /* ── Audio Visualization ── */

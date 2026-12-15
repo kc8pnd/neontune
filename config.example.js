@@ -11,4 +11,7 @@ window.NEONTUNE_CONFIG = {
   slskdServer: 'http://your-slskd-server:5030',
   slskdUser: 'your-username',
   slskdPass: 'your-password',
+
+  // Deemix / Deezer (optional — can also be set from the UI)
+  deemixServer: 'http://your-deemix-server:6595',
 };
