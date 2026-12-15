@@ -1013,11 +1013,11 @@ body:not(.has-track) #nowplaying { display: none; }
   flex-shrink: 0; transition: transform 0.2s;
 }
 .deemix-album-toggle.expanded { transform: rotate(90deg); }
-.deemix-album-cover { width: 28px; height: 28px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
-.deemix-album-cover-placeholder { display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.3); color: var(--text-dim); font-size: 0.8rem; }
+.deemix-album-cover { width: 64px; height: 64px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
+.deemix-album-cover-placeholder { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; border-radius: 6px; background: rgba(0,0,0,0.3); color: var(--text-dim); font-size: 1.2rem; flex-shrink: 0; }
 .deemix-album-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .deemix-album-name .deemix-dim { color: var(--text-dim); font-size: 0.7rem; }
-.deemix-album-meta { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; }
+.deemix-album-meta { color: var(--text-dim); font-size: 0.7rem; white-space: nowrap; margin-right: 8px; }
 .deemix-album-tracks { display: none; }
 .deemix-album-tracks.open { display: block; }
 .deemix-track-inline {
@@ -1041,8 +1041,8 @@ body:not(.has-track) #nowplaying { display: none; }
 .deemix-dl-album-btn {
   background: none; border: 1px solid var(--primary); border-radius: 4px;
   color: var(--primary); font-family: var(--font); font-size: 0.6rem;
-  padding: 2px 8px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
-  flex-shrink: 0; margin-left: 8px;
+  padding: 4px 10px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
+  flex-shrink: 0; margin-left: auto;
 }
 .deemix-dl-album-btn:hover { background: rgba(0,240,255,0.1); }
 .deemix-dl-album-btn:disabled { opacity: 0.3; cursor: not-allowed; }
