@@ -3004,8 +3004,8 @@ async function doDeemixSearch(query) {
   const resultsDiv = $('deemix-results');
   resultsDiv.innerHTML = spinner();
   try {
-    // Search Deezer public API (no auth needed)
-    const res = await fetch('https://api.deezer.com/search?q=' + encodeURIComponent(query) + '&limit=30');
+    // Search Deezer via nginx proxy (avoid CORS)
+    const res = await fetch('/deezer-api/search?q=' + encodeURIComponent(query) + '&limit=30');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     state.deemixSearchResults = data.data || [];
