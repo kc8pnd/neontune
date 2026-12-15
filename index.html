@@ -2956,26 +2956,21 @@ $('slskd-url').addEventListener('input', () => {
 /* ── Deemix / Deezer ── */
 
 async function deemixLogin() {
-  const url = $('deemix-url').value.trim() || state.deemixServer;
-  state.deemixServer = url;
   try {
-    // Login via ARL — the ARL is hardcoded in the Deemix container config
-    // First try to get the ARL from the Deemix container
-    const arlRes = await fetch(url + '/api/loginArl', {
+    // Login via proxied Deemix API (same origin — no CORS issues)
+    const arlRes = await fetch('/deemix-api/api/loginArl', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ arl: '' }),
+      body: JSON.stringify({ arl: 'REMOVED_ARL_SET_FROM_CONFIG' }),
     });
     if (!arlRes.ok) throw new Error('HTTP ' + arlRes.status);
     const data = await arlRes.json();
     if (data.status === 1) {
-      // Already logged in — store the cookie from the response
       state.deemixCookie = true;
       $('deemix-status').textContent = 'Connected as ' + (data.user?.name || 'Deezer');
       $('deemix-status').classList.add('connected');
       $('deemix-connect').textContent = '● Connected';
       toast('Deezer connected', 'success');
-      // Start polling queue
       if (state.deemixPollTimer) clearInterval(state.deemixPollTimer);
       state.deemixPollTimer = setInterval(pollDeemixQueue, 5000);
       pollDeemixQueue();
@@ -2984,22 +2979,6 @@ async function deemixLogin() {
       throw new Error('Login failed (status ' + data.status + ')');
     }
   } catch (err) {
-    // Try direct connection — the Deemix API may already have an active session
-    // Check if we can hit the queue endpoint directly
-    try {
-      const qRes = await fetch(url + '/api/getQueue');
-      if (qRes.ok) {
-        state.deemixCookie = true;
-        $('deemix-status').textContent = 'Connected';
-        $('deemix-status').classList.add('connected');
-        $('deemix-connect').textContent = '● Connected';
-        toast('Deezer connected (existing session)', 'success');
-        if (state.deemixPollTimer) clearInterval(state.deemixPollTimer);
-        state.deemixPollTimer = setInterval(pollDeemixQueue, 5000);
-        pollDeemixQueue();
-        return true;
-      }
-    } catch (e2) { /* ignore */ }
     $('deemix-status').textContent = 'Connection failed: ' + err.message;
     $('deemix-status').classList.remove('connected');
     toast('Deezer: ' + err.message, 'error');
@@ -3014,7 +2993,7 @@ async function deemixFetch(path, opts) {
     headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.body);
   }
-  const res = await fetch(state.deemixServer.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, ''), { ...opts, headers });
+  const res = await fetch('/deemix-api/' + path.replace(/^\/+/, ''), { ...opts, headers });
   if (res.status === 401) { state.deemixCookie = null; throw new Error('Session expired'); }
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const text = await res.text();
