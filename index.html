@@ -2965,7 +2965,7 @@ async function deemixLogin() {
     });
     if (!arlRes.ok) throw new Error('HTTP ' + arlRes.status);
     const data = await arlRes.json();
-    if (data.status === 1) {
+    if (data.status === 1 || data.status === 2) {
       state.deemixCookie = true;
       $('deemix-status').textContent = 'Connected as ' + (data.user?.name || 'Deezer');
       $('deemix-status').classList.add('connected');
