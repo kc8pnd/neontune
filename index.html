@@ -1038,6 +1038,14 @@ body:not(.has-track) #nowplaying { display: none; }
   vertical-align: middle;
 }
 .deemix-dim { color: var(--text-dim); font-size: 0.7rem; }
+.deemix-dl-album-btn {
+  background: none; border: 1px solid var(--primary); border-radius: 4px;
+  color: var(--primary); font-family: var(--font); font-size: 0.6rem;
+  padding: 2px 8px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
+  flex-shrink: 0; margin-left: 8px;
+}
+.deemix-dl-album-btn:hover { background: rgba(0,240,255,0.1); }
+.deemix-dl-album-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 
 /* ── Loading Spinner ── */
 .spinner {
@@ -1371,6 +1379,7 @@ const state = {
   deemixServer: 'http://172.16.16.246:6595',
   deemixCookie: null,
   deemixSearchResults: null,
+  deemixGroupedResults: null,
   deemixQueue: {},
   deemixQueueOrder: [],
   deemixPollTimer: null,
@@ -3112,6 +3121,7 @@ function renderDeemixResults() {
     return;
   }
   var artists = groupDeemixResults(tracks);
+  state.deemixGroupedResults = artists;
   var artistNames = Object.keys(artists).sort();
   var totalAlbums = 0;
   artistNames.forEach(function(an) { totalAlbums += Object.keys(artists[an].albums).length; });
@@ -3130,6 +3140,8 @@ function renderDeemixResults() {
     html += '<div class="deemix-artist-albums">';
     albumTitles.forEach(function(albumTitle, bi) {
       var album = artist.albums[albumTitle];
+      var encArtist = encodeURIComponent(artistName);
+      var encAlbum = encodeURIComponent(albumTitle);
       html += '<div class="deemix-album-node">';
       html += '<button class="deemix-album-header" data-artist="' + ai + '" data-album="' + bi + '" aria-expanded="false">';
       html += '<span class="deemix-album-toggle">▶</span>';
@@ -3137,6 +3149,7 @@ function renderDeemixResults() {
       else html += '<div class="deemix-album-cover deemix-album-cover-placeholder">♫</div>';
       html += '<span class="deemix-album-name">' + esc(albumTitle) + (album.year ? ' <span class="deemix-dim">(' + album.year + ')</span>' : '') + '</span>';
       html += '<span class="deemix-album-meta">' + album.tracks.length + ' track' + (album.tracks.length !== 1 ? 's' : '') + '</span>';
+      html += '<button class="deemix-dl-album-btn" data-artist="' + encArtist + '" data-album="' + encAlbum + '">DL ALBUM</button>';
       html += '</button>';
       html += '<div class="deemix-album-tracks">';
       album.tracks.forEach(function(t, ti) {
@@ -3178,6 +3191,41 @@ function renderDeemixResults() {
       var open = panel.classList.toggle('open');
       btn.setAttribute('aria-expanded', open);
       btn.querySelector('.deemix-album-toggle').classList.toggle('expanded', open);
+    });
+  });
+
+  // Wire DL Album buttons
+  container.querySelectorAll('.deemix-dl-album-btn').forEach(function(btn) {
+    btn.addEventListener('click', async function() {
+      var artistName = decodeURIComponent(btn.dataset.artist);
+      var albumTitle = decodeURIComponent(btn.dataset.album);
+      var artists = state.deemixGroupedResults;
+      if (!artists || !artists[artistName] || !artists[artistName].albums[albumTitle]) return;
+      var albumTracks = artists[artistName].albums[albumTitle].tracks;
+      btn.disabled = true;
+      var queued = 0, failed = 0;
+      for (var i = 0; i < albumTracks.length; i++) {
+        var t = albumTracks[i];
+        btn.textContent = '... ' + (i + 1) + '/' + albumTracks.length;
+        try {
+          await deemixFetch('api/addToQueue', {
+            method: 'POST',
+            body: { url: t.link || 'https://www.deezer.com/track/' + t.id, bitrate: 1 },
+          });
+          queued++;
+        } catch (e) {
+          failed++;
+        }
+      }
+      btn.textContent = 'DL ALBUM';
+      btn.disabled = false;
+      if (failed === 0) {
+        toast('Album queued: ' + queued + ' tracks', 'success');
+      } else {
+        toast('Album: ' + queued + ' queued, ' + failed + ' failed', failed > 0 ? 'error' : 'success');
+      }
+      pollDeemixQueue();
+      fetch(navUrl('startScan')).catch(function(){});
     });
   });
 
