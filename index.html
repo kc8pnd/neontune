@@ -1837,13 +1837,12 @@ switchView = function(name) {
 };
 
 /* ── Service Worker Registration (PWA) ── */
+// Register immediately — don't wait for window.load, Chrome checks installability early
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then(reg => {
-      console.log('SW registered:', reg.scope);
-    }).catch(err => {
-      console.warn('SW registration failed:', err);
-    });
+  navigator.serviceWorker.register('/sw.js').then(reg => {
+    console.log('SW registered:', reg.scope);
+  }).catch(err => {
+    console.warn('SW registration failed:', err);
   });
 }
 
