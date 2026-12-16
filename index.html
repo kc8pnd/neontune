@@ -1236,9 +1236,11 @@ body:not(.has-track) #nowplaying { display: none; }
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
   }
-  /* Show play overlay always on mobile (no hover) */
-  .album-card-play { opacity: 1; background: rgba(0,0,0,0.25); }
-  .album-card-play-btn { width: 40px; height: 40px; font-size: 1rem; }
+  /* Hide play overlay on mobile — tap album art to play directly */
+  .album-card-play { display: none; }
+  /* Press/tap feedback — indent on tap */
+  .album-card { transition: transform 0.1s ease, box-shadow 0.1s ease; }
+  .album-card:active { transform: scale(0.96); box-shadow: 0 2px 12px rgba(0,240,255,0.3); }
   .album-card-body { padding: 8px; }
   .album-card-body h3 { font-size: 0.7rem; }
   .album-card-body p { font-size: 0.6rem; }
@@ -2263,6 +2265,8 @@ async function toggleStar(id) {
 function handleAlbumClick(albumId, source) {
   var found = source === 'search' ? null : findInList(albumId, source);
   if (found) { playAlbumList(found.list, found.idx); return; }
+  // On mobile (< 768px), tap album art to play directly
+  if (window.innerWidth <= 768) { playAlbum(albumId, 0); return; }
   openAlbum(albumId);
 }
 
