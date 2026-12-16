@@ -1705,8 +1705,28 @@ const state = {
 function primeAudio() {
   if (state._audioPrimed) return;
   state._audioPrimed = true;
-  // Android doesn't need priming — the gesture context persists through async ops.
-  // This is a no-op placeholder for iOS if needed later.
+  // Create the audio element synchronously within the user gesture so it
+  // receives autoplay permission.  On mobile Android Chrome the gesture
+  // context does NOT survive async/await, so if we defer element creation
+  // until after the fetch in playAlbum / playAlbumList the browser blocks
+  // audio.play().  Playing a silent WAV here "blesses" this element and
+  // the permission persists across subsequent src changes.
+  var el = $('np-audio');
+  if (!el) {
+    el = document.createElement('audio');
+    el.id = 'np-audio';
+    el.crossOrigin = 'anonymous';
+    document.body.appendChild(el);
+    el.onended = onTrackEnded;
+    if (!el._tuInstalled) {
+      _installTimeupdateCheck(el);
+      el._tuInstalled = true;
+    }
+  }
+  // Silent WAV – grants autoplay permission to this element
+  el.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+  el.load();
+  el.play().catch(function(){});
 }
 
 /* ── DOM refs ── */
@@ -2406,8 +2426,10 @@ function playCurrent() {
   $('np-play').textContent = '⏸';
   audio.load && audio.load();
   audio.play().catch(function(err) {
-    // iOS often rejects if not in a user gesture — primeAudio() should fix this
     console.warn('playback error:', err.message);
+    if (err.name === 'NotAllowedError') {
+      toast('Tap ▶ to start playback (browser autoplay policy)', 'error');
+    }
   });
   // Update now playing display
   $('np-star').dataset.id = track.id;
