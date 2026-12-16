@@ -1172,8 +1172,8 @@ body:not(.has-track) #nowplaying { display: none; }
     box-shadow: 4px 0 40px rgba(0,0,0,0.5);
   }
   .sidebar.open { left: 0; }
-  .sidebar-overlay { display: block; }
-  .sidebar-overlay.open { display: block; }
+  .sidebar-overlay { display: block; pointer-events: none; }
+  .sidebar-overlay.open { display: block; pointer-events: auto; }
   #hamburger { display: flex; }
 
   /* Content full width — natural flow, body handles scrolling */
