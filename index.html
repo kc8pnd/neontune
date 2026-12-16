@@ -2035,10 +2035,12 @@ $('nav-logout').addEventListener('click', () => signOut());
   if (savedUrl) {
     $('server-url').value = savedUrl;
   } else if (!$('server-url').value) {
-    // No saved URL and no config.js override — default to the Navidrome
-    // subdomain so HTTPS-origin browsers can reach the Subsonic API
-    // without mixed-content blocks.
-    $('server-url').value = 'https://nd.kcsmc.io';
+    // Default to same origin when served over HTTPS (works through the
+    // Cloudflare tunnel where nginx proxies /rest/ → Navidrome).
+    // Falls back to the public Navidrome subdomain otherwise.
+    $('server-url').value = window.location.protocol === 'https:'
+      ? window.location.origin
+      : 'https://nd.kcsmc.io';
   }
   const notice = sessionStorage.getItem(NOTICE_KEY);
   if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
