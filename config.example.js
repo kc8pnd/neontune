@@ -4,8 +4,8 @@
 // anyone who can open the site can read what you put here.
 
 window.NEONTUNE_CONFIG = {
-  // Navidrome server URL
-  serverUrl: 'http://your-navidrome-server:4533',
+  // Navidrome server URL (must use HTTPS when the app is served over HTTPS)
+  serverUrl: 'https://nd.kcsmc.io',
 
   // Soulseek / slskd (optional — can also be set from the UI)
   slskdServer: 'http://your-slskd-server:5030',
