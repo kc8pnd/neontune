@@ -2032,7 +2032,14 @@ $('nav-logout').addEventListener('click', () => signOut());
   // Older versions saved the admin password here in plain text
   localStorage.removeItem('api_key');
   const savedUrl = localStorage.getItem('server_url');
-  if (savedUrl) $('server-url').value = savedUrl;
+  if (savedUrl) {
+    $('server-url').value = savedUrl;
+  } else if (!$('server-url').value) {
+    // No saved URL and no config.js override — default to the Navidrome
+    // subdomain so HTTPS-origin browsers can reach the Subsonic API
+    // without mixed-content blocks.
+    $('server-url').value = 'https://nd.kcsmc.io';
+  }
   const notice = sessionStorage.getItem(NOTICE_KEY);
   if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
   let saved = null;
