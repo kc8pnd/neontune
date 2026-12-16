@@ -1227,7 +1227,7 @@ body:not(.has-track) #nowplaying { display: none; }
   }
   .login-box h1 { font-size: 1.8rem; }
 
-  /* Album grids — 2 columns */
+  /* Album grid — 2 columns */
   .album-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
@@ -1236,10 +1236,12 @@ body:not(.has-track) #nowplaying { display: none; }
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
   }
+  /* Show play overlay always on mobile (no hover) */
+  .album-card-play { opacity: 1; background: rgba(0,0,0,0.25); }
+  .album-card-play-btn { width: 40px; height: 40px; font-size: 1rem; }
   .album-card-body { padding: 8px; }
   .album-card-body h3 { font-size: 0.7rem; }
   .album-card-body p { font-size: 0.6rem; }
-  .album-card-play-btn { width: 36px; height: 36px; font-size: 0.9rem; }
 
   /* Artist grid — 2 columns */
   .artist-grid {
@@ -1697,65 +1699,12 @@ const state = {
   _audioPrimed: false, // iOS audio priming
 };
 
-/* ── Prime audio on first user tap (iOS workaround) ── */
-// iOS Safari only allows audio.play() synchronously from a user gesture.
-// We create the real audio element and call play() on a silent source
-// immediately in the click handler. After that, the audio session stays
-// unlocked and subsequent async play() calls work.
-
+/* ── Prime audio on first user tap ── */
 function primeAudio() {
   if (state._audioPrimed) return;
   state._audioPrimed = true;
-
-  // Get or create the real audio element
-  let audio = document.getElementById('np-audio');
-  if (!audio) {
-    audio = document.createElement('audio');
-    audio.id = 'np-audio';
-    audio.crossOrigin = 'anonymous';
-    audio.style.display = 'none';
-    document.body.appendChild(audio);
-  }
-
-  // Create a tiny silent WAV (0.05s of silence)
-  const sampleRate = 8000;
-  const dataSize = Math.floor(sampleRate * 0.05);
-  const buf = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buf);
-  view.setUint32(0, 0x46464952, true);
-  view.setUint32(4, 36 + dataSize, true);
-  view.setUint32(8, 0x45564157, true);
-  view.setUint32(12, 0x20746D66, true);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 8, true);
-  view.setUint32(36, 0x61746164, true);
-  view.setUint32(40, dataSize, true);
-  for (let i = 0; i < dataSize; i++) view.setUint8(44 + i, 128);
-  const silentBlob = new Blob([buf], { type: 'audio/wav' });
-  const silentUrl = URL.createObjectURL(silentBlob);
-
-  // Play silent audio SYNCHRONOUSLY in the user gesture
-  audio.src = silentUrl;
-  audio.volume = 0.01; // nearly silent
-  audio.play().then(() => {
-    // Primed — clean up silent source
-    setTimeout(() => {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-      URL.revokeObjectURL(silentUrl);
-    }, 100);
-  }).catch(function() {
-    // Silent play failed — clean up
-    audio.removeAttribute('src');
-    audio.load();
-    URL.revokeObjectURL(silentUrl);
-  });
+  // Android doesn't need priming — the gesture context persists through async ops.
+  // This is a no-op placeholder for iOS if needed later.
 }
 
 /* ── DOM refs ── */
