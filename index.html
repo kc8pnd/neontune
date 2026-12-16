@@ -1193,9 +1193,10 @@ body:not(.has-track) #nowplaying { display: none; }
     padding-bottom: 4px;
   }
 
-  /* Now Playing bar — compact mobile */
+  /* Now Playing bar — sits above the bottom nav */
   #nowplaying {
     height: auto;
+    bottom: 56px;
     padding: 10px 16px;
     padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     flex-wrap: wrap;
@@ -1203,6 +1204,7 @@ body:not(.has-track) #nowplaying { display: none; }
     border-top: 2px solid var(--primary);
     box-shadow: 0 -4px 24px rgba(0,240,255,0.15);
   }
+  body:not(.has-track) #nowplaying { display: none; }
   #np-viz { display: none; }
   .np-cover { width: 48px; height: 48px; border-radius: 8px; }
   .np-info .np-title { font-size: 0.85rem; font-weight: 500; }
