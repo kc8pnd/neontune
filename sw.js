@@ -74,6 +74,6 @@ self.addEventListener('fetch', e => {
 
   // App shell & static assets — cache-first
   e.respondWith(
-    caches.match(e.request).then(cached => cached || fetch(e.request))
+    caches.match(e.request).then(cached => cached || fetch(e.request).catch(() => new Response('Offline', { status: 502 })))
   );
 });
