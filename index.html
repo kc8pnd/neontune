@@ -1196,24 +1196,29 @@ body:not(.has-track) #nowplaying { display: none; }
   /* Now Playing bar — compact mobile */
   #nowplaying {
     height: auto;
-    padding: 8px 12px;
-    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 16px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
+    border-top: 2px solid var(--primary);
+    box-shadow: 0 -4px 24px rgba(0,240,255,0.15);
   }
   #np-viz { display: none; }
-  .np-cover { width: 40px; height: 40px; }
-  .np-info .np-title { font-size: 0.75rem; }
-  .np-info .np-artist { font-size: 0.6rem; }
-  .np-btn { font-size: 0.8rem; padding: 5px 10px; }
+  .np-cover { width: 48px; height: 48px; border-radius: 8px; }
+  .np-info .np-title { font-size: 0.85rem; font-weight: 500; }
+  .np-info .np-artist { font-size: 0.7rem; }
+  .np-btn { font-size: 0.9rem; padding: 8px 14px; border-radius: 8px; }
   #np-progress-wrap {
     position: relative;
     top: 0; left: 0; right: 0;
-    height: 10px;
+    height: 14px;
     order: -1;
     width: 100%;
     margin-bottom: 4px;
   }
+  #np-progress-bar { height: 6px; border-radius: 3px; }
+  #np-progress-fill { border-radius: 3px; }
+  #np-progress-thumb { width: 16px; height: 16px; top: -5px; }
   .np-vol-wrap { display: none; }
   #np-rg-toggle { display: none; }
 
