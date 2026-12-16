@@ -2032,12 +2032,15 @@ $('nav-logout').addEventListener('click', () => signOut());
   // Older versions saved the admin password here in plain text
   localStorage.removeItem('api_key');
   const savedUrl = localStorage.getItem('server_url');
-  if (savedUrl) {
+  // If we're on HTTPS and the saved URL is a different origin, migrate it
+  // so API calls go same-origin through the nginx /rest/ proxy instead of
+  // hitting Cloudflare Access on nd.kcsmc.io (which breaks fetch with a login page).
+  if (savedUrl && window.location.protocol === 'https:' && !savedUrl.startsWith(window.location.origin)) {
+    localStorage.removeItem('server_url');
+    $('server-url').value = window.location.origin;
+  } else if (savedUrl) {
     $('server-url').value = savedUrl;
   } else if (!$('server-url').value) {
-    // Default to same origin when served over HTTPS (works through the
-    // Cloudflare tunnel where nginx proxies /rest/ → Navidrome).
-    // Falls back to the public Navidrome subdomain otherwise.
     $('server-url').value = window.location.protocol === 'https:'
       ? window.location.origin
       : 'https://nd.kcsmc.io';
