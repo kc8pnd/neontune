@@ -1,5 +1,5 @@
 // NEON●TUNE Service Worker — cache-first for app shell, network-first for API
-const CACHE = 'neontune-v2';
+const CACHE = 'neontune-v3';
 const SHELL = [
   '/',
   '/manifest.json',
@@ -49,7 +49,7 @@ self.addEventListener('fetch', e => {
           fetch(e.request).then(net => {
             if (net.ok) cache.put(e.request, net.clone());
             return net;
-          }).catch(() => cached || fetch(e.request))
+          }).catch(() => cached || new Response('{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Offline"}}}', { status: 502, headers: { 'Content-Type': 'application/json' } }))
         )
       )
     );
