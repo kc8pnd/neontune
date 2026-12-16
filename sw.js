@@ -2,7 +2,6 @@
 const CACHE = 'neontune-v1';
 const SHELL = [
   '/',
-  '/index.html',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
@@ -11,7 +10,16 @@ const SHELL = [
 // Install: pre-cache the app shell
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE).then(cache => {
+      // Cache each URL individually so a single 404 doesn't kill the whole install
+      return Promise.allSettled(
+        SHELL.map(url =>
+          cache.add(url).catch(() => {
+            console.warn('SW: failed to cache', url);
+          })
+        )
+      );
+    }).then(() => self.skipWaiting())
   );
 });
 
