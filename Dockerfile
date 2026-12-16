@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
 # Copy the PWA client files
-COPY index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
+COPY config.js index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
 
 # Copy the nginx config
 COPY cyberpunk.conf /etc/nginx/conf.d/cyberpunk.conf
