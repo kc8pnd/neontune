@@ -79,15 +79,15 @@ Navidrome admins see a 🗑 button on each track in an album's tracklist and in 
 
 Admin status is checked at every sign-in (Navidrome's admin-only `getScanStatus`) and is never saved in the browser. The delete service checks it again against Navidrome with the user's own login token before it touches any file, and refuses any path outside the music folder.
 
-Deleting needs a second container, `neontune-admin` (`admin_api.py`, Python standard library only), listening on port 8095 with the music library mounted read-write at `/music`. The neontune nginx forwards `/admin-api/` to it (`http://172.16.16.246:8095/`, see `cyberpunk.conf`).
+Deleting needs a second container, `neontune-admin` (`admin_api.py`, Python standard library only), listening on port 9099 with the music library mounted read-write at `/music`. The neontune nginx forwards `/admin-api/` to it (`http://172.16.16.246:9099/`, see `cyberpunk.conf`).
 
 ```bash
 docker build -t neontune-admin:latest -f admin_api.Dockerfile .
-docker run -d --name neontune-admin --restart unless-stopped -p 8095:8095 \
+docker run -d --name neontune-admin --restart unless-stopped -p 9099:9099 \
   -v /mnt/music/media:/music:rw neontune-admin:latest
 ```
 
-Settings (environment variables): `ADMIN_API_PORT` (default `8095`), `MUSIC_ROOT` (default `/music`), `NAVIDROME_URL` (default `http://172.16.16.246:4533`). Each deletion is logged with its path; see `docker logs neontune-admin`.
+Settings (environment variables): `ADMIN_API_PORT` (default `9099`), `MUSIC_ROOT` (default `/music`), `NAVIDROME_URL` (default `http://172.16.16.246:4533`). Each deletion is logged with its path; see `docker logs neontune-admin`.
 
 ## Configuration (optional)
 

@@ -15,6 +15,6 @@ services:
     container_name: neontune-admin
     restart: unless-stopped
     ports:
-      - "8095:8095"
+      - "9099:9099"
     volumes:
       - /mnt/music/media:/music:rw

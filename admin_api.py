@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(os.environ.get("ADMIN_API_PORT", "8095"))
+PORT = int(os.environ.get("ADMIN_API_PORT", "9099"))
 MUSIC_ROOT = os.environ.get("MUSIC_ROOT", "/music")
 NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
 CLIENT_NAME = "neontune-admin"
