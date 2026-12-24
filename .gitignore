@@ -2,3 +2,5 @@
 *.swp
 .DS_Store
 config.js
+__pycache__/
+*.pyc
