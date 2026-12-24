@@ -5,3 +5,16 @@ services:
     restart: unless-stopped
     ports:
       - "8082:80"
+
+  # Admin-only track deletion API, proxied by neontune's nginx at /admin-api/
+  neontune-admin:
+    build:
+      context: .
+      dockerfile: admin_api.Dockerfile
+    image: neontune-admin:latest
+    container_name: neontune-admin
+    restart: unless-stopped
+    ports:
+      - "8095:8095"
+    volumes:
+      - /mnt/music/media:/music:rw

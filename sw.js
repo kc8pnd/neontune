@@ -1,5 +1,5 @@
 // NEON●TUNE Service Worker — cache-first for app shell, network-first for API
-const CACHE = 'neontune-v4';
+const CACHE = 'neontune-v5';
 const SHELL = [
   '/',
   '/manifest.json',
@@ -33,6 +33,8 @@ self.addEventListener('activate', e => {
 
 // Fetch: cache-first for shell + assets, network-first for API/images, network-only for streams
 self.addEventListener('fetch', e => {
+  // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
+  if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
 
   // Stream URLs — never cache, always fetch

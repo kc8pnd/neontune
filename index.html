@@ -580,6 +580,13 @@ a:hover { color: var(--secondary); }
 .track-row .col-dur { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.75rem; padding-right: 8px; }
 .track-row .col-plays { width: 52px; text-align: center; color: var(--text-dim); font-size: 0.7rem; padding-right: 4px; }
 .track-row .col-play { width: 44px; text-align: center; }
+.tracklist-header .col-del, .track-row .col-del { width: 40px; text-align: center; }
+.track-del-btn { background: transparent; border: 1px solid var(--card-border);
+  border-radius: 4px; color: var(--secondary); cursor: pointer;
+  font-size: 0.8rem; line-height: 1; padding: 3px 6px; transition: all 0.2s; }
+.track-del-btn:hover { border-color: var(--secondary);
+  box-shadow: 0 0 10px rgba(255,0,170,0.4); }
+.track-del-btn:disabled { opacity: 0.4; cursor: default; }
 #recent-grid, #mp-grid { width: 100%; }
 .col-fav { width: 40px; display: flex; justify-content: center; }
 .track-star-btn {
@@ -1284,6 +1291,7 @@ body:not(.has-track) #nowplaying { display: none; }
   .track-row .col-dur { width: 50px; }
   .track-row .col-plays { display: none; }
   .tracklist-header .col-plays { display: none; }
+  .col-del { display: none; }
   .track-row .col-num { width: 28px; font-size: 0.65rem; }
   .tracklist-header .col-num { width: 28px; }
 
@@ -1671,6 +1679,7 @@ body:not(.has-track) #nowplaying { display: none; }
 const state = {
   serverUrl: '',
   auth: null, // signed-in user: { username, salt, token }
+  isAdmin: false, // re-derived every session from getScanStatus; never persisted
   currentView: 'home',
   albums: [],
   artists: [],
@@ -1989,6 +1998,9 @@ async function signIn(serverUrl, auth) {
     updateLoginBtn();
     return;
   }
+  // getScanStatus is admin-only in Navidrome: success means this user is an admin
+  try { await navFetch('getScanStatus'); state.isAdmin = true; }
+  catch (e) { state.isAdmin = false; }
   state.signedIn = true;
   // The password itself is never stored, only the salted token
   localStorage.setItem(SESSION_KEY, JSON.stringify({ serverUrl: serverUrl, auth: auth }));
@@ -2014,6 +2026,7 @@ async function signIn(serverUrl, auth) {
 // Reloading drops everything belonging to the old user at once: audio, queue,
 // library data, Soulseek session, timers and requests still in flight.
 function signOut(notice) {
+  state.isAdmin = false;
   state.signedIn = false;
   localStorage.removeItem(SESSION_KEY);
   if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
@@ -2255,7 +2268,7 @@ async function openAlbum(albumId) {
       + '<span class="meta-tag primary">' + songs.length + ' tracks</span>'
       + '</div></div></div>';
     // Tracklist
-    let tl = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">Plays</span><span class="col-play"></span></div>';
+    let tl = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">Plays</span><span class="col-play"></span>' + (state.isAdmin ? '<span class="col-del"></span>' : '') + '</div>';
     songs.forEach((s, i) => {
       const dur = s.duration ? Math.floor(s.duration / 60) + ':' + String(s.duration % 60).padStart(2, '0') : '—';
       const plays = s.playCount || s.userRating || '—';
@@ -2265,6 +2278,7 @@ async function openAlbum(albumId) {
         + '<span class="col-dur">' + dur + '</span>'
         + '<span class="col-plays">' + plays + '</span>'
         + '<span class="col-play"><button class="track-play-btn" data-idx="' + i + '">▶</button></span>'
+        + (state.isAdmin ? '<span class="col-del"><button class="track-del-btn" data-idx="' + i + '" title="Delete file">🗑</button></span>' : '')
         + '</div>';
     });
     tl += '</div>';
@@ -2277,10 +2291,53 @@ async function openAlbum(albumId) {
     Array.from($('album-tracklist').querySelectorAll('.track-row')).forEach(row => {
       row.addEventListener('click', () => playAlbum(albumId, parseInt(row.dataset.idx)));
     });
+    // Wire admin delete buttons (song objects keep their `path` from getAlbum)
+    Array.from($('album-tracklist').querySelectorAll('.track-del-btn')).forEach(btn => {
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        if (await deleteTrack(songs[parseInt(btn.dataset.idx)], btn)) {
+          const countTag = $('album-detail').querySelector('.meta-tag.primary');
+          const left = $('album-tracklist').querySelectorAll('.track-row').length;
+          if (countTag) countTag.textContent = left + ' tracks';
+        }
+      });
+    });
     if (state.currentView !== 'album-detail') state.albumBackView = state.currentView;
     switchView('album-detail');
   } catch (e) {
     toast('Failed to load album: ' + e.message, 'error');
+  }
+}
+
+/* ── Admin: delete track ── */
+// Only shown to Navidrome admins; the neontune-admin service re-checks admin
+// rights against Navidrome with the same u/t/s before touching any file.
+async function deleteTrack(song, btn) {
+  if (!state.isAdmin) return false;
+  if (!song || !song.id || !song.path) { toast('Cannot delete: no file path', 'error'); return false; }
+  if (!confirm('Delete "' + song.title + '" by ' + song.artist + '?\n\n' +
+               'This removes the file from the server. This cannot be undone.')) return false;
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const res = await fetch('/admin-api/api/delete', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
+                             items: [{ id: song.id, path: song.path }] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== 'ok' || (data.failed && data.failed.length)) {
+      throw new Error((data.failed && data.failed[0] && data.failed[0].error) ||
+                      data.error || ('HTTP ' + res.status));
+    }
+    toast('Deleted: ' + song.title, 'success');
+    const row = btn.closest('.track-row');
+    if (row) row.remove();
+    return true;
+  } catch (e) {
+    toast('Delete failed: ' + e.message, 'error');
+    btn.disabled = false; btn.textContent = '🗑';
+    return false;
   }
 }
 
@@ -2521,7 +2578,7 @@ async function onPlayCounted(songId) {
   const result = state.searchSongs.find(s => s.id === songId);
   if (result) {
     result.playCount = (result.playCount || 0) + 1;
-    renderTrackList($('search-tracks'), state.searchSongs, '');
+    renderSearchTracks();
   }
   await loadMostPlayed();
   renderMostPlayedGrid();
@@ -2668,13 +2725,14 @@ function renderRecentlyAddedGrid() {
   $('recent-count').textContent = list.length + ' tracks';
   renderTrackList($('recent-grid'), list, 'No recent tracks.');
 }
-function renderTrackList(container, list, emptyText) {
+function renderTrackList(container, list, emptyText, opts) {
+  const deletable = !!(opts && opts.deletable && state.isAdmin);
   if (list.length === 0) {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + emptyText + '</p>';
     return;
   }
   let html = '<div class="tracklist">';
-  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-fav"></span><span class="col-play"></span></div>';
+  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-fav"></span><span class="col-play"></span>' + (deletable ? '<span class="col-del"></span>' : '') + '</div>';
   list.forEach((s, i) => {
     html += '<div class="track-row" data-song-index="' + i + '" data-song-id="' + s.id + '">';
     html += '<span class="col-num">' + (i + 1) + '</span>';
@@ -2683,6 +2741,7 @@ function renderTrackList(container, list, emptyText) {
     html += '<span class="col-plays">' + (s.playCount || 0) + '</span>';
     html += '<span class="col-fav"><button class="track-star-btn" data-id="' + s.id + '"></button></span>';
     html += '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>';
+    if (deletable) html += '<span class="col-del"><button class="track-del-btn" data-idx="' + i + '" title="Delete file">🗑</button></span>';
     html += '</div>';
   });
   html += '</div>';
@@ -2698,6 +2757,15 @@ function renderTrackList(container, list, emptyText) {
       }
     });
   });
+  if (deletable) {
+    container.querySelectorAll('.track-del-btn').forEach(btn => {
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const song = list[parseInt(btn.dataset.idx)];
+        if (await deleteTrack(song, btn) && opts.onDeleted) opts.onDeleted(song);
+      });
+    });
+  }
 }
 
 function renderPlaylistGrid() {
@@ -2847,7 +2915,20 @@ function renderSearchResults(query, result) {
     (artists.length ? heading('Artists', artists.length, SEARCH_LIMITS.artist) + '<div class="artist-grid">' + renderArtistCards(artists) + '</div>' : '')
     + (albums.length ? heading('Albums', albums.length, SEARCH_LIMITS.album) + '<div class="album-grid">' + renderAlbumCards(albums, 'search') + '</div>' : '')
     + (songs.length ? heading('Tracks', songs.length, SEARCH_LIMITS.song) + '<div id="search-tracks"></div>' : '');
-  if (songs.length) renderTrackList($('search-tracks'), songs, '');
+  if (songs.length) renderSearchTracks();
+}
+// Search "Tracks" list; admins get a delete button per row
+function renderSearchTracks() {
+  const el = $('search-tracks');
+  if (!el) return;
+  renderTrackList(el, state.searchSongs, 'No tracks left.', {
+    deletable: true,
+    // Drop the song from the results so a later re-render can't bring it back
+    onDeleted: song => {
+      state.searchSongs = state.searchSongs.filter(s => s.id !== song.id);
+      renderSearchTracks();
+    },
+  });
 }
 $('search-input').addEventListener('input', () => {
   clearTimeout(_searchTimer);
