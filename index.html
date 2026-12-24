@@ -2031,28 +2031,30 @@ $('nav-logout').addEventListener('click', () => signOut());
 (function restoreSession() {
   // Older versions saved the admin password here in plain text
   localStorage.removeItem('api_key');
+  // The app always talks to Navidrome SAME-ORIGIN through the nginx /rest/ proxy.
+  // This works over both plain http (LAN, e.g. http://172.16.16.246:8082) and
+  // https (Cloudflare Tunnel). Any saved cross-origin URL (e.g. https://nd.kcsmc.io)
+  // is discarded, because nd.kcsmc.io sits behind Cloudflare Access and its fetch
+  // gets redirected to an HTML login page instead of returning Subsonic JSON.
+  const origin = window.location.origin;
   const savedUrl = localStorage.getItem('server_url');
-  // If we're on HTTPS and the saved URL is a different origin, migrate it
-  // so API calls go same-origin through the nginx /rest/ proxy instead of
-  // hitting Cloudflare Access on nd.kcsmc.io (which breaks fetch with a login page).
-  if (savedUrl && window.location.protocol === 'https:' && !savedUrl.startsWith(window.location.origin)) {
-    localStorage.removeItem('server_url');
-    $('server-url').value = window.location.origin;
-  } else if (savedUrl) {
+  if (savedUrl && savedUrl.startsWith(origin)) {
     $('server-url').value = savedUrl;
-  } else if (!$('server-url').value) {
-    $('server-url').value = window.location.protocol === 'https:'
-      ? window.location.origin
-      : 'https://nd.kcsmc.io';
+  } else {
+    if (savedUrl) localStorage.removeItem('server_url');
+    if (!$('server-url').value || !$('server-url').value.startsWith(origin)) {
+      $('server-url').value = origin;
+    }
   }
   const notice = sessionStorage.getItem(NOTICE_KEY);
   if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { /* ignore a corrupt entry */ }
-  if (saved && saved.serverUrl && saved.auth) {
+  if (saved && saved.auth) {
     $('username').value = saved.auth.username;
+    // Force same-origin so a previously saved cross-origin URL can't break login.
     // Wait for the rest of the page's scripts to load
-    setTimeout(() => signIn(saved.serverUrl, saved.auth), 50);
+    setTimeout(() => signIn(origin, saved.auth), 50);
   }
 })();
 

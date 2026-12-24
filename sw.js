@@ -1,5 +1,5 @@
 // NEON●TUNE Service Worker — cache-first for app shell, network-first for API
-const CACHE = 'neontune-v3';
+const CACHE = 'neontune-v4';
 const SHELL = [
   '/',
   '/manifest.json',
