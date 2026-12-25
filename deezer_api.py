@@ -18,12 +18,18 @@ Endpoints
   GET  /api/deezer/album/ID   -> album with its tracks
   GET  /api/downloads         -> persisted download state
   GET  /api/arl/status        -> {"status": "valid"|"invalid"|"unknown"}
-  POST /api/arl               -> body {"arl"} -> {"status": "ok"|"invalid"}
+  POST /api/arl               -> body {"arl","u","t","s"} -> {"status": "ok"|"invalid"}
+                                 (admin only; 403 otherwise)
   POST /api/local-request     -> body {"unique_id"} or {"artist","title"}
   POST /api/deezer-request    -> body {"artist","title","deezer_url"}
   POST /api/delete-history    -> body {"artist","title"}
 
 The ARL is never returned in any response and never logged.
+
+Setting the ARL is admin-only. Every POST /api/arl is authorised by asking
+Navidrome itself whether the supplied Subsonic credentials belong to an admin
+(getScanStatus is admin-only) — the same check as admin_api.py. A
+client-supplied admin flag is never trusted.
 """
 import abc
 import hashlib
@@ -98,9 +104,13 @@ DEEZER_API_BASE = cfg("DEEZER_API_BASE", "https://api.deezer.com").rstrip("/")
 DEEZER_CACHE_TTL = int(cfg("DEEZER_CACHE_TTL", "300"))
 SYNC_INTERVAL = int(cfg("SYNC_INTERVAL", "5"))
 STALE_AFTER = int(cfg("STALE_AFTER", "1800"))
+NAVIDROME_URL = cfg("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
 
 HTTP_TIMEOUT = 10
 MAX_BODY = 64 * 1024
+NAVIDROME_TIMEOUT = 30
+SUBSONIC_CLIENT = "neontune-deezer"
+SUBSONIC_API_VERSION = "1.16.1"
 REQUEST_SPACING = 150  # seconds between auto-requests of new downloads (AzuraCast rate limit)
 
 
@@ -442,6 +452,34 @@ def sync_loop(store, extractor):
             sync_downloads(store, extractor)
         except Exception as e:  # keep the thread alive whatever happens
             log("ERROR  sync_downloads: %s" % e)
+
+
+# ── Navidrome (admin check) ──────────────────────────────────────────────────
+
+def subsonic_call(endpoint, u, t, s):
+    """Call a Subsonic endpoint. Returns (status, error_message_or_None)."""
+    query = urllib.parse.urlencode({
+        "u": u, "t": t, "s": s, "v": SUBSONIC_API_VERSION, "c": SUBSONIC_CLIENT, "f": "json",
+    })
+    url = "%s/rest/%s?%s" % (NAVIDROME_URL, endpoint, query)
+    try:
+        with urllib.request.urlopen(url, timeout=NAVIDROME_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return "error", str(e)
+    body = data.get("subsonic-response") if isinstance(data, dict) else None
+    if not isinstance(body, dict):
+        return "error", "not a subsonic response"
+    status = body.get("status")
+    if status == "ok":
+        return "ok", None
+    err = body.get("error") or {}
+    return status or "error", err.get("message") if isinstance(err, dict) else str(err)
+
+
+def is_admin(u, t, s):
+    status, _ = subsonic_call("getScanStatus", u, t, s)
+    return status == "ok"
 
 
 # ── ARL lifecycle ────────────────────────────────────────────────────────────
@@ -1235,6 +1273,17 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "not found")
 
     def _post_arl(self, data):
+        # Admin first: nothing about the ARL is looked at until Navidrome has
+        # confirmed these Subsonic credentials belong to an admin.
+        u, t, s = data.get("u"), data.get("t"), data.get("s")
+        if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
+            log("DENY   ARL update: no credentials")
+            self._error(403, "admin required")
+            return
+        if not is_admin(u, t, s):
+            log("DENY   ARL update user=%r: admin required" % u)
+            self._error(403, "admin required")
+            return
         # Response is only ever {"status": "ok"|"invalid"} — never the ARL.
         value = data.get("arl")
         value = value.strip() if isinstance(value, str) else ""
@@ -1255,7 +1304,7 @@ class Handler(BaseHTTPRequestHandler):
             log("ERROR  ARL save: %s" % e.strerror)
             self._send(500, {"status": "invalid"})
             return
-        log("ARL    updated")
+        log("ARL    updated by user=%r" % u)
         self._send(200, {"status": "ok"})
 
     def _post_local_request(self, data):
@@ -1308,8 +1357,8 @@ def main():
 
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
-    log("neontune-deezer listening on :%d (EXTRACTOR=%s, MUSIC_DIR=%s, STATE_DB=%s, ARL %s)"
-        % (PORT, EXTRACTOR, MUSIC_DIR, STATE_DB, "set" if arl.get() else "NOT set"))
+    log("neontune-deezer listening on :%d (EXTRACTOR=%s, MUSIC_DIR=%s, STATE_DB=%s, NAVIDROME_URL=%s, ARL %s)"
+        % (PORT, EXTRACTOR, MUSIC_DIR, STATE_DB, NAVIDROME_URL, "set" if arl.get() else "NOT set"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

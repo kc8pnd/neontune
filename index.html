@@ -934,6 +934,56 @@ body:not(.has-track) #nowplaying { display: none; }
 .deemix-connect-btn:hover { background: rgba(255,170,0,0.1); box-shadow: 0 0 16px rgba(255,170,0,0.2); }
 .deemix-status { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 12px; letter-spacing: 1px; }
 .deemix-status.connected { color: var(--accent); }
+
+/* ── Connect Deezer dialog (admins only) ── */
+.arl-dialog-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.6);
+  backdrop-filter: blur(4px);
+}
+.arl-dialog-backdrop.open { display: flex; }
+.arl-dialog {
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255,170,0,0.4);
+  border-radius: 16px;
+  padding: 32px 32px 28px;
+  width: 520px; max-width: 92vw; max-height: 90vh; overflow-y: auto;
+  box-shadow: 0 0 40px rgba(255,170,0,0.15), inset 0 0 60px rgba(255,170,0,0.03);
+  font-size: 0.82rem; line-height: 1.55;
+}
+.arl-dialog h2 {
+  color: var(--accent); font-size: 1.2rem; letter-spacing: 2px; text-transform: uppercase;
+  text-shadow: 0 0 16px rgba(255,170,0,0.5); margin-bottom: 12px;
+}
+.arl-dialog p { margin-bottom: 12px; }
+.arl-dialog ol { margin: 0 0 14px 20px; }
+.arl-dialog li { margin-bottom: 4px; }
+.arl-dialog code { color: var(--primary); }
+.arl-dialog .arl-dialog-note { color: var(--text-dim); font-size: 0.75rem; }
+.arl-dialog .arl-dialog-link {
+  display: inline-block; margin-bottom: 14px; padding: 8px 16px;
+  border: 1px solid var(--primary); border-radius: 6px; color: var(--primary);
+  transition: all 0.3s;
+}
+.arl-dialog .arl-dialog-link:hover { color: var(--primary); background: rgba(0,240,255,0.1); box-shadow: 0 0 16px rgba(0,240,255,0.2); }
+.arl-dialog input {
+  width: 100%; padding: 10px 12px; background: rgba(0,0,0,0.4);
+  border: 1px solid var(--card-border); border-radius: 6px; color: var(--text);
+  font-family: var(--font); font-size: 0.8rem; outline: none;
+}
+.arl-dialog input:focus { border-color: var(--primary); }
+.arl-dialog-result { min-height: 1.4em; margin: 8px 0 4px; font-size: 0.75rem; letter-spacing: 1px; color: var(--text-dim); }
+.arl-dialog-result.ok { color: var(--accent); }
+.arl-dialog-result.bad { color: var(--secondary); }
+.arl-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.arl-dialog-actions .arl-dialog-later {
+  padding: 8px 16px; background: transparent; border: 1px solid var(--text-dim);
+  border-radius: 6px; color: var(--text-dim); font-family: var(--font);
+  font-size: 0.8rem; cursor: pointer;
+}
+.arl-dialog-actions button:disabled { opacity: 0.5; cursor: wait; }
 .deemix-search-bar { display: flex; gap: 8px; margin-bottom: 16px; }
 .deemix-search-bar input {
   flex: 1; padding: 10px 14px; background: rgba(0,0,0,0.4);
@@ -1378,6 +1428,33 @@ body:not(.has-track) #nowplaying { display: none; }
 <body>
 <div id="toast-container"></div>
 
+<!-- Connect Deezer (admins only). deezer.com refuses to be framed
+     (X-Frame-Options: SAMEORIGIN), so the ARL can only be pasted. -->
+<div class="arl-dialog-backdrop" id="arl-dialog">
+  <div class="arl-dialog" role="dialog" aria-modal="true" aria-labelledby="arl-dialog-title">
+    <h2 id="arl-dialog-title">Connect Deezer</h2>
+    <p>Deezer downloads are switched off until the server has a working Deezer login.
+       That login is your account's <code>arl</code> cookie — the one value only you can supply.</p>
+    <a class="arl-dialog-link" href="https://www.deezer.com/" target="_blank" rel="noopener noreferrer">↗ Open deezer.com</a>
+    <ol>
+      <li>Sign in at deezer.com in a desktop browser.</li>
+      <li>Open developer tools: <code>F12</code> (Mac: <code>⌥⌘I</code>).</li>
+      <li>Chrome / Edge: <b>Application</b> → <b>Cookies</b> → <code>https://www.deezer.com</code>.<br>
+          Firefox: <b>Storage</b> → <b>Cookies</b>. Safari: enable the Develop menu, then <b>Storage</b> → <b>Cookies</b>.</li>
+      <li>Find the row named <code>arl</code> and copy its <b>Value</b> (a long run of letters and digits).</li>
+      <li>Paste it below.</li>
+    </ol>
+    <p class="arl-dialog-note">The ARL works like your Deezer password. It goes straight to the server,
+       is checked against Deezer, and is never shown again or kept in this browser.</p>
+    <input type="password" id="arl-dialog-input" placeholder="Paste your Deezer arl value" autocomplete="off" spellcheck="false">
+    <div class="arl-dialog-result" id="arl-dialog-result"></div>
+    <div class="arl-dialog-actions">
+      <button class="arl-dialog-later" id="arl-dialog-later">Later</button>
+      <button class="deemix-connect-btn" id="arl-dialog-submit">● Connect</button>
+    </div>
+  </div>
+</div>
+
 <!-- Hamburger Button (mobile) -->
 <button id="hamburger" aria-label="Toggle menu" aria-expanded="false">
   <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="2" rx="1"/><rect x="3" y="11" width="18" height="2" rx="1"/><rect x="3" y="17" width="18" height="2" rx="1"/></svg>
@@ -1586,9 +1663,8 @@ body:not(.has-track) #nowplaying { display: none; }
     <!-- Deemix / Deezer View -->
     <div class="view" id="view-deemix">
       <div class="section-header"><h2>Deezer</h2></div>
-      <div class="deemix-config-bar">
-        <input type="password" id="deezer-arl" placeholder="Paste a new Deezer ARL (stored on the server, never shown)" autocomplete="off" spellcheck="false">
-        <button class="deemix-connect-btn" id="deezer-arl-save">● Save ARL</button>
+      <div class="deemix-config-bar" id="deezer-admin-bar" style="display:none;">
+        <button class="deemix-connect-btn" id="deezer-connect-open">● Connect Deezer</button>
       </div>
       <div class="deemix-status" id="deemix-status">Deezer ARL: checking…</div>
       <div class="deemix-search-bar">
@@ -2004,6 +2080,8 @@ async function signIn(serverUrl, auth) {
   $('nav-username').title = auth.username;
   loginScreen.style.display = 'none';
   app.style.display = 'flex';
+  $('deezer-admin-bar').style.display = state.isAdmin ? '' : 'none';
+  promptArlIfNeeded(); // admins only; not awaited so the library keeps loading
   const savedVol = localStorage.getItem('volume');
   if (savedVol) state.volume = parseFloat(savedVol);
   $('np-volume').value = state.volume;
@@ -3572,7 +3650,8 @@ $('slskd-url').addEventListener('input', () => {
 
 /* ── Deezer (via the neontune-deezer service at /deezer-api/) ──
    The browser holds no credential and no queue state: the ARL lives on the
-   server (POST /api/arl), and download state is read from /api/downloads. */
+   server (POST /api/arl, admin only), and download state is read from
+   /api/downloads. */
 
 const DZ = '/deezer-api/api/';
 
@@ -3595,7 +3674,8 @@ function setArlStatus(status) {
   const el = $('deemix-status');
   const labels = {
     valid: 'Deezer ARL: valid — downloads enabled',
-    invalid: 'Deezer ARL: invalid or missing — paste a new one to enable downloads',
+    invalid: state.isAdmin ? 'Deezer ARL: invalid or missing — Connect Deezer to enable downloads'
+                           : 'Deezer ARL: invalid or missing — ask an admin to connect Deezer',
     unknown: 'Deezer ARL: status unknown (Deezer unreachable)',
   };
   el.textContent = labels[status] || labels.unknown;
@@ -3611,21 +3691,69 @@ async function refreshArlStatus() {
   }
 }
 
-async function saveArl() {
-  const input = $('deezer-arl');
-  const value = input.value.trim();
-  input.value = ''; // never keep it in the page
-  if (!value) { toast('Paste an ARL first', 'error'); return; }
-  const btn = $('deezer-arl-save');
-  btn.disabled = true;
+/* ── Connect Deezer dialog ──
+   Admins only: the button and the startup prompt exist only when
+   state.isAdmin, and neontune-deezer re-checks admin rights against Navidrome
+   with the same u/t/s before accepting an ARL. The ARL lives only in the
+   input element until submit; it is never put in state or any storage. */
+
+function setArlDialogResult(msg, cls) {
+  const el = $('arl-dialog-result');
+  el.textContent = msg;
+  el.className = 'arl-dialog-result' + (cls ? ' ' + cls : '');
+}
+
+function openArlDialog() {
+  if (!state.isAdmin) return;
+  $('arl-dialog-input').value = '';
+  setArlDialogResult('');
+  $('arl-dialog').classList.add('open');
+  $('arl-dialog-input').focus();
+}
+
+function closeArlDialog() {
+  $('arl-dialog-input').value = '';
+  setArlDialogResult('');
+  $('arl-dialog').classList.remove('open');
+}
+
+async function promptArlIfNeeded() {
+  if (!state.isAdmin) return;
+  let status = 'unknown';
   try {
-    const d = await dzFetch('arl', { method: 'POST', body: { arl: value } });
-    if (d && d.status === 'ok') { toast('Deezer ARL saved', 'success'); setArlStatus('valid'); }
-    else { toast('ARL rejected', 'error'); setArlStatus('invalid'); }
-  } catch (err) {
-    toast('ARL: ' + err.message, 'error');
-  } finally {
-    btn.disabled = false;
+    const d = await dzFetch('arl/status');
+    status = (d && d.status) || 'unknown';
+  } catch (e) { /* service unreachable: treat as unknown */ }
+  setArlStatus(status);
+  if (state.isAdmin && (status === 'invalid' || status === 'unknown')) openArlDialog();
+}
+
+async function submitArlDialog() {
+  if (!state.isAdmin || !state.auth) return;
+  const input = $('arl-dialog-input');
+  const btn = $('arl-dialog-submit');
+  if (btn.disabled) return; // a submit is already in flight
+  if (!input.value.trim()) { setArlDialogResult('Paste the arl value first', 'bad'); return; }
+  btn.disabled = true;
+  setArlDialogResult('Checking with Deezer…');
+  let d = null, err = null;
+  try {
+    d = await dzFetch('arl', { method: 'POST', body: {
+      arl: input.value.trim(),
+      u: state.auth.username, t: state.auth.token, s: state.auth.salt,
+    } });
+  } catch (e) { err = e; }
+  input.value = ''; // never keep it in the page
+  btn.disabled = false;
+  if (d && d.status === 'ok') {
+    setArlStatus('valid');
+    closeArlDialog();
+    toast('Deezer connected', 'success');
+  } else if (d && d.status === 'invalid') {
+    setArlDialogResult('✕ Invalid — Deezer rejected that ARL (or could not be reached). Copy it again and retry.', 'bad');
+    input.focus();
+  } else {
+    setArlDialogResult('✕ ' + ((d && d.error) || (err && err.message) || 'request failed'), 'bad');
   }
 }
 
@@ -3842,8 +3970,14 @@ function deezerEnterView() {
 }
 
 /* ── Wire Deezer UI ── */
-$('deezer-arl-save').addEventListener('click', saveArl);
-$('deezer-arl').addEventListener('keydown', function(e) { if (e.key === 'Enter') saveArl(); });
+$('deezer-connect-open').addEventListener('click', openArlDialog);
+$('arl-dialog-submit').addEventListener('click', submitArlDialog);
+$('arl-dialog-later').addEventListener('click', closeArlDialog);
+$('arl-dialog-input').addEventListener('keydown', function(e) { if (e.key === 'Enter') submitArlDialog(); });
+$('arl-dialog').addEventListener('click', function(e) { if (e.target === this) closeArlDialog(); });
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && $('arl-dialog').classList.contains('open')) closeArlDialog();
+});
 $('deemix-search-btn').addEventListener('click', function() {
   var q = $('deemix-search-input').value.trim();
   if (q.length < 2) { toast('Enter at least 2 characters', 'error'); return; }
