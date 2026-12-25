@@ -4,3 +4,8 @@
 config.js
 __pycache__/
 *.pyc
+# neontune-deezer live config, persisted ARL and state (normally in /opt/neontune-deezer)
+config.deezer.json
+arl
+state.db
+state.db-*

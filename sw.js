@@ -1,5 +1,5 @@
 // NEON●TUNE Service Worker — cache-first for app shell, network-first for API
-const CACHE = 'neontune-v5';
+const CACHE = 'neontune-v6';
 const SHELL = [
   '/',
   '/manifest.json',
@@ -36,6 +36,12 @@ self.addEventListener('fetch', e => {
   // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
+
+  // neontune-deezer (ARL status, downloads, browse) — always live, never cached
+  if (url.pathname.startsWith('/deezer-api/')) {
+    e.respondWith(fetch(e.request));
+    return;
+  }
 
   // Stream URLs — never cache, always fetch
   if (url.pathname.includes('/rest/stream')) {

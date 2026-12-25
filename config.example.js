@@ -15,6 +15,6 @@ window.NEONTUNE_CONFIG = {
   slskdUser: 'your-username',
   slskdPass: 'your-password',
 
-  // Deemix / Deezer (optional — can also be set from the UI)
-  deemixServer: 'http://your-deemix-server:6595',
+  // Deezer: nothing to configure here. The ARL lives on the neontune-deezer
+  // service (set it from the Deezer view) and is never sent to the browser.
 };

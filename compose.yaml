@@ -18,3 +18,26 @@ services:
       - "9099:9099"
     volumes:
       - /mnt/music/media:/music:rw
+
+  # Deezer extraction pipeline + AzuraCast request page, proxied by neontune's
+  # nginx at /deezer-api/. No credential is baked into the image: ARL, AzuraCast
+  # API key and DB password come from /data/config.json on the host volume
+  # (copy config.example.deezer.json there), or from the environment.
+  # POST /api/arl persists a new ARL to /data/arl; download state is /data/state.db.
+  neontune-deezer:
+    build:
+      context: .
+      dockerfile: deezer_api.Dockerfile
+    image: neontune-deezer:latest
+    container_name: neontune-deezer
+    restart: unless-stopped
+    ports:
+      - "9091:9091"
+    environment:
+      DEEZER_API_CONFIG: /data/config.json
+      MUSIC_DIR: /music
+      STATE_DB: /data/state.db
+      ARL_FILE: /data/arl
+    volumes:
+      - /mnt/music/media:/music:rw
+      - /opt/neontune-deezer:/data:rw

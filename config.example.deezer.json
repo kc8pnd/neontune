@@ -1,0 +1,28 @@
+{
+  "_comment": "neontune-deezer config. Copy to /opt/neontune-deezer/config.json on the host (mounted at /data). Placeholders only — never commit real values. Environment variables override every key.",
+
+  "PORT": "9091",
+  "EXTRACTOR": "deemix",
+  "DEEMIX_URL": "http://10.0.0.x:6595",
+  "DEEMIX_BITRATE": "1",
+  "ARL": "",
+  "ARL_FILE": "/data/arl",
+
+  "AZURA_URL": "http://10.0.0.x:8090",
+  "AZURA_API_KEY": "",
+  "AZURA_DB_HOST": "10.0.0.x",
+  "AZURA_DB_PORT": "3306",
+  "AZURA_DB_USER": "azuracast",
+  "AZURA_DB_PASSWORD": "",
+  "AZURA_DB_NAME": "azuracast",
+  "AZURA_STORAGE_LOCATION_ID": "3",
+  "STATION_ID": "1",
+  "STREAM_URL": "http://10.0.0.x:8000/radio.mp3",
+
+  "MUSIC_DIR": "/music",
+  "STATE_DB": "/data/state.db",
+  "DEEZER_API_BASE": "https://api.deezer.com",
+  "DEEZER_CACHE_TTL": "300",
+  "SYNC_INTERVAL": "5",
+  "STALE_AFTER": "1800"
+}
