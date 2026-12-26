@@ -3670,16 +3670,22 @@ async function dzFetch(path, opts) {
   return data;
 }
 
+/* Status is missing | valid | invalid | unknown. Only missing/invalid mean
+   "needs connecting". unknown = the check was inconclusive (Deezer or this
+   service briefly unreachable) — it is NOT a bad ARL, so it reads as
+   pending, never as disconnected. */
 function setArlStatus(status) {
   const el = $('deemix-status');
+  const fix = state.isAdmin ? 'Connect Deezer to enable downloads' : 'ask an admin to connect Deezer';
   const labels = {
     valid: 'Deezer ARL: valid — downloads enabled',
-    invalid: state.isAdmin ? 'Deezer ARL: invalid or missing — Connect Deezer to enable downloads'
-                           : 'Deezer ARL: invalid or missing — ask an admin to connect Deezer',
-    unknown: 'Deezer ARL: status unknown (Deezer unreachable)',
+    missing: 'Deezer ARL: not set — ' + fix,
+    invalid: 'Deezer ARL: rejected by Deezer — ' + fix,
+    unknown: 'Deezer ARL: set — verifying with Deezer…',
   };
-  el.textContent = labels[status] || labels.unknown;
-  el.classList.toggle('connected', status === 'valid');
+  if (!labels[status]) status = 'unknown';
+  el.textContent = labels[status];
+  el.classList.toggle('connected', status === 'valid' || status === 'unknown');
 }
 
 async function refreshArlStatus() {
@@ -3723,9 +3729,11 @@ async function promptArlIfNeeded() {
   try {
     const d = await dzFetch('arl/status');
     status = (d && d.status) || 'unknown';
-  } catch (e) { /* service unreachable: treat as unknown */ }
+  } catch (e) { /* service unreachable: inconclusive, never a reason to prompt */ }
   setArlStatus(status);
-  if (state.isAdmin && (status === 'invalid' || status === 'unknown')) openArlDialog();
+  // Only a definitive answer opens the dialog. 'unknown' (inconclusive check,
+  // or this service unreachable) must never prompt anyone.
+  if (state.isAdmin && (status === 'missing' || status === 'invalid')) openArlDialog();
 }
 
 async function submitArlDialog() {

@@ -17,7 +17,8 @@ Endpoints
   GET  /api/deezer/artist/ID  -> artist + albums + top tracks
   GET  /api/deezer/album/ID   -> album with its tracks
   GET  /api/downloads         -> persisted download state
-  GET  /api/arl/status        -> {"status": "valid"|"invalid"|"unknown"}
+  GET  /api/arl/status        -> {"status": "missing"|"valid"|"invalid"|"unknown"}
+                                 (no auth; "unknown" = inconclusive check, NOT bad)
   POST /api/arl               -> body {"arl","u","t","s"} -> {"status": "ok"|"invalid"}
                                  (admin only; 403 otherwise)
   POST /api/local-request     -> body {"unique_id"} or {"artist","title"}
@@ -105,6 +106,8 @@ DEEZER_CACHE_TTL = int(cfg("DEEZER_CACHE_TTL", "300"))
 SYNC_INTERVAL = int(cfg("SYNC_INTERVAL", "5"))
 STALE_AFTER = int(cfg("STALE_AFTER", "1800"))
 NAVIDROME_URL = cfg("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
+ARL_STATUS_TTL = int(cfg("ARL_STATUS_TTL", "60"))
+DEEZER_GW_URL = cfg("DEEZER_GW_URL", "https://www.deezer.com/ajax/gw-light.php")
 
 HTTP_TIMEOUT = 10
 MAX_BODY = 64 * 1024
@@ -157,8 +160,8 @@ class DeemixExtractor(Extractor):
 
     # Deemix LoginStatus: 1 SUCCESS, 2 ALREADY_LOGGED, 3 FORCED_SUCCESS
     _LOGIN_OK = (1, 2, 3)
-    _GW_URL = ("https://www.deezer.com/ajax/gw-light.php"
-               "?method=deezer.getUserData&input=3&api_version=1.0&api_token=")
+    _GW_URL = (DEEZER_GW_URL
+               + "?method=deezer.getUserData&input=3&api_version=1.0&api_token=")
 
     def __init__(self, base_url, bitrate=1):
         self.base_url = base_url.rstrip("/")
@@ -485,17 +488,36 @@ def is_admin(u, t, s):
 # ── ARL lifecycle ────────────────────────────────────────────────────────────
 
 class ArlStore:
-    """Holds the current ARL. A persisted ARL_FILE (set via POST /api/arl)
-    wins over the ARL config key. The file lives outside the repo (a mounted
-    volume) and is written 0600."""
+    """Holds the one ARL shared by every user. A persisted ARL_FILE (set via
+    POST /api/arl) wins over the ARL config key. The file lives outside the
+    repo (a mounted volume) and is written 0600.
 
-    STATUS_TTL = 60
+    Status is one of: missing | valid | invalid | unknown.
+
+    Validity is sticky. Once the ARL validates, that fact is persisted next to
+    it (<ARL_FILE>.state, 0600, holding a SHA-256 fingerprint of the ARL —
+    never the ARL itself), so a restart with the same ARL is valid straight
+    away. After that, only a definitive rejection by Deezer
+    (check_credential() -> False) can move it to invalid. An inconclusive
+    check (None: network error, flaky gateway, unparseable reply) never
+    downgrades a known-valid ARL; it is logged and "valid" keeps being served.
+    """
+
+    STATUS_TTL = ARL_STATUS_TTL
 
     def __init__(self, path, initial=""):
         self.path = path
+        self.state_path = path + ".state"
         self._lock = threading.Lock()
         self._value = self._read() or initial or ""
         self._status = ("unknown", 0.0)
+        if self._value and self._load_state() == ("valid", self._fp(self._value)):
+            self._status = ("valid", time.time())
+            log("ARL    persisted state: valid (same ARL) — no live check needed")
+
+    @staticmethod
+    def _fp(value):
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     def _read(self):
         try:
@@ -504,37 +526,72 @@ class ArlStore:
         except OSError:
             return ""
 
+    def _load_state(self):
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return (data.get("status"), data.get("fp"))
+        except (OSError, ValueError, AttributeError):
+            return (None, None)
+
+    @staticmethod
+    def _write_0600(path, text):
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+
+    def _persist_state(self, status, value):
+        """Record the last DEFINITIVE result (valid/invalid) for this ARL."""
+        try:
+            self._write_0600(self.state_path, json.dumps(
+                {"status": status, "fp": self._fp(value), "at": int(time.time())}) + "\n")
+        except OSError as e:
+            log("WARN   ARL state not persisted: %s" % e.strerror)
+
     def get(self):
         with self._lock:
             return self._value
 
     def save(self, value):
-        parent = os.path.dirname(self.path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        tmp = self.path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(value + "\n")
-        os.replace(tmp, self.path)
+        self._write_0600(self.path, value + "\n")
         with self._lock:
             self._value = value
             self._status = ("valid", time.time())
+            self._persist_state("valid", value)
 
     def status(self, extractor):
         with self._lock:
             value = self._value
             cached, at = self._status
         if not value:
-            return "invalid"
+            return "missing"
         if cached != "unknown" and time.time() - at < self.STATUS_TTL:
             return cached
         ok = extractor.check_credential(value)
-        result = "unknown" if ok is None else ("valid" if ok else "invalid")
         with self._lock:
-            if self._value == value:
-                self._status = (result, time.time())
-        return result
+            if self._value != value:  # ARL replaced while we were checking
+                return self._status[0]
+            if ok is None:
+                known = self._status[0]
+                if known in ("valid", "invalid"):
+                    # Inconclusive never overrides a definitive result: it must
+                    # not downgrade a known-valid ARL (nor un-flag a rejected one).
+                    log("ARL    re-check inconclusive; keeping known status %s" % known)
+                    self._status = (known, time.time())
+                    return known
+                self._status = ("unknown", time.time())
+                return "unknown"
+            result = "valid" if ok else "invalid"
+            if result != self._status[0]:
+                log("ARL    status %s -> %s" % (self._status[0], result))
+            self._status = (result, time.time())
+            self._persist_state(result, value)
+            return result
 
 
 ARL_RE = re.compile(r"^[A-Za-z0-9]{32,1024}$")
