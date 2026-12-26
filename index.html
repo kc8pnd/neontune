@@ -993,6 +993,53 @@ body:not(.has-track) #nowplaying { display: none; }
   font-size: 0.8rem; cursor: pointer;
 }
 .arl-dialog-actions button:disabled { opacity: 0.5; cursor: wait; }
+
+/* ── Duplicate-download dialog (track already in the library) ── */
+.dup-dialog-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.6);
+  backdrop-filter: blur(4px);
+}
+.dup-dialog-backdrop.open { display: flex; }
+.dup-dialog {
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(0,240,255,0.4);
+  border-radius: 16px;
+  padding: 32px 32px 28px;
+  width: 520px; max-width: 92vw; max-height: 90vh; overflow-y: auto;
+  box-shadow: 0 0 40px rgba(0,240,255,0.15), inset 0 0 60px rgba(0,240,255,0.03);
+  font-size: 0.82rem; line-height: 1.55;
+}
+.dup-dialog h2 {
+  color: var(--primary); font-size: 1.2rem; letter-spacing: 2px; text-transform: uppercase;
+  text-shadow: 0 0 16px rgba(0,240,255,0.5); margin-bottom: 12px;
+}
+.dup-dialog p { margin-bottom: 12px; }
+.dup-dialog .dup-dialog-note { color: var(--text-dim); font-size: 0.75rem; text-align: right; margin: 6px 0 0; }
+.dup-song { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; padding: 12px;
+  border: 1px solid var(--card-border); border-radius: 10px; background: rgba(0,0,0,0.3); }
+.dup-song img, .dup-song .dup-cover-none { width: 72px; height: 72px; border-radius: 8px; object-fit: cover; flex-shrink: 0;
+  border: 1px solid rgba(0,240,255,0.3); }
+.dup-song .dup-cover-none { display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 1.6rem; }
+.dup-song-info { min-width: 0; }
+.dup-song-title { color: var(--primary); font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-song-meta { color: var(--text-dim); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-list { margin: 0 0 14px; padding: 8px 12px 8px 28px; max-height: 200px; overflow-y: auto;
+  border: 1px solid var(--card-border); border-radius: 10px; background: rgba(0,0,0,0.3); font-size: 0.75rem; }
+.dup-list li { margin-bottom: 3px; }
+.dup-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.dup-dialog-actions button {
+  padding: 8px 16px; background: transparent; border: 1px solid var(--primary);
+  border-radius: 6px; color: var(--primary); font-family: var(--font);
+  font-size: 0.8rem; cursor: pointer; transition: all 0.3s;
+}
+.dup-dialog-actions button:hover:not(:disabled) { background: rgba(0,240,255,0.1); box-shadow: 0 0 16px rgba(0,240,255,0.2); }
+.dup-dialog-actions button.dup-btn-dim { border-color: var(--text-dim); color: var(--text-dim); }
+.dup-dialog-actions button.dup-btn-danger { border-color: var(--secondary); color: var(--secondary); }
+.dup-dialog-actions button.dup-btn-danger:hover:not(:disabled) { background: rgba(255,0,170,0.1); box-shadow: 0 0 16px rgba(255,0,170,0.2); }
+.dup-dialog-actions button:disabled { opacity: 0.4; cursor: not-allowed; filter: grayscale(1); }
 .deemix-search-bar { display: flex; gap: 8px; margin-bottom: 16px; }
 .deemix-search-bar input {
   flex: 1; padding: 10px 14px; background: rgba(0,0,0,0.4);
@@ -1464,6 +1511,17 @@ body:not(.has-track) #nowplaying { display: none; }
   </div>
 </div>
 
+<!-- Duplicate download: the track is already in the Navidrome library.
+     Content and buttons are filled in by showDupDialog(). -->
+<div class="dup-dialog-backdrop" id="dup-dialog">
+  <div class="dup-dialog" role="dialog" aria-modal="true" aria-labelledby="dup-dialog-title">
+    <h2 id="dup-dialog-title">Already in your library</h2>
+    <div id="dup-dialog-body"></div>
+    <div class="dup-dialog-actions" id="dup-dialog-actions"></div>
+    <p class="dup-dialog-note" id="dup-dialog-note" hidden>Only an admin can remove the old copy.</p>
+  </div>
+</div>
+
 <!-- Hamburger Button (mobile) -->
 <button id="hamburger" aria-label="Toggle menu" aria-expanded="false">
   <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="2" rx="1"/><rect x="3" y="11" width="18" height="2" rx="1"/><rect x="3" y="17" width="18" height="2" rx="1"/></svg>
@@ -1769,6 +1827,7 @@ const state = {
   serverUrl: '',
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
+  pendingReplacements: [], // "Download & replace" choices waiting for the new copy to land
   currentView: 'home',
   albums: [],
   artists: [],
@@ -1931,7 +1990,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '7';
+const NEONTUNE_BUILD = '8';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3529,9 +3588,164 @@ function toggleSlskdTrack(header) {
     + slskdDlButton(album, track, i, slskdIsQueued(s), 'Download from ' + s.username)
     + '</div>').join('');
 }
+/* ── Duplicate prevention: is this track already in the library? ──
+   Artist and title are compared with the slskd normalizers, so case, accents,
+   punctuation, "feat." and "remaster" notes fold together while a remix or
+   other version stays a different track. */
+async function libraryMatches(artist, title) {
+  if (!artist || !title) return [];
+  const data = await navFetch('search3?query=' + encodeURIComponent(artist + ' ' + title) + '&artistCount=0&albumCount=0&songCount=20');
+  const songs = data['subsonic-response']?.searchResult3?.song || [];
+  const artistKey = slskdKey(artist), titleKey = slskdTrackKey(title);
+  return songs.filter(song => slskdKey(song.artist || '') === artistKey && slskdTrackKey(song.title || '') === titleKey);
+}
+async function findInLibrary(artist, title) {
+  try {
+    return (await libraryMatches(artist, title))[0] || null;
+  } catch (e) {
+    return null; // fail open: a failed lookup must never block a download
+  }
+}
+
+/* One modal for the single-track and the album case. Closing it any other way
+   (backdrop, Esc) is the safe choice: nothing is queued. */
+let dupOnDismiss = null; // run when the dialog is closed by backdrop / Esc
+function showDupDialog(bodyHtml, buttons, showAdminNote, onDismiss) {
+  dupOnDismiss = onDismiss || null;
+  $('dup-dialog-body').innerHTML = bodyHtml;
+  const actions = $('dup-dialog-actions');
+  actions.innerHTML = '';
+  buttons.forEach(b => {
+    const el = document.createElement('button');
+    el.textContent = b.label;
+    if (b.cls) el.className = b.cls;
+    if (b.disabled) { el.disabled = true; el.title = 'Admins only'; }
+    el.addEventListener('click', () => { if (el.disabled) return; closeDupDialog(); if (b.onClick) b.onClick(); });
+    actions.appendChild(el);
+  });
+  $('dup-dialog-note').hidden = !showAdminNote;
+  $('dup-dialog').classList.add('open');
+  const first = actions.querySelector('button:not(:disabled)');
+  if (first) first.focus();
+}
+function closeDupDialog(dismissed) {
+  const onDismiss = dupOnDismiss;
+  dupOnDismiss = null;
+  if (dismissed && onDismiss) onDismiss();
+  $('dup-dialog').classList.remove('open');
+  $('dup-dialog-body').innerHTML = '';
+  $('dup-dialog-actions').innerHTML = '';
+}
+function dupFormat(path) {
+  const m = String(path || '').match(/\.([A-Za-z0-9]+)$/);
+  return m ? m[1].toUpperCase() : '';
+}
+function openDupDialog(song, onReplace) {
+  const cover = song.coverArt
+    ? '<img src="' + esc(coverUrl(song.coverArt)) + '" alt="">'
+    : '<div class="dup-cover-none">♪</div>';
+  const fmt = dupFormat(song.path);
+  const meta = [song.duration ? fmtDuration(song.duration) : '', (song.playCount || 0) + ' plays', fmt].filter(Boolean).join(' · ');
+  showDupDialog(
+    '<p>You already have this track. Download it again and replace the old copy, or keep what you have?</p>'
+    + '<div class="dup-song">' + cover + '<div class="dup-song-info">'
+    + '<div class="dup-song-title">' + esc(song.title || '') + '</div>'
+    + '<div class="dup-song-meta">' + esc(song.artist || '') + '</div>'
+    + '<div class="dup-song-meta">' + esc(song.album || '') + '</div>'
+    + '<div class="dup-song-meta">' + esc(meta) + '</div>'
+    + '</div></div>',
+    [
+      { label: 'Keep existing', cls: 'dup-btn-dim' },
+      { label: 'Download & replace', cls: 'dup-btn-danger', disabled: !state.isAdmin, onClick: onReplace },
+    ],
+    !state.isAdmin);
+}
+$('dup-dialog').addEventListener('click', function(e) { if (e.target === this) closeDupDialog(true); });
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && $('dup-dialog').classList.contains('open')) closeDupDialog(true);
+});
+
+/* ── Deferred replacement ──
+   The old file is deleted only after the new download has completed AND a
+   second copy (different path) is visible in the library. Download-list items
+   that were already finished when the replacement was chosen are ignored, so
+   an earlier download of the same track can never trigger the delete. */
+const REPLACE_MAX_AGE = 2 * 3600 * 1000;
+function dzItemKey(d) { return String(d.id || d.deezer_url || '') + '|' + (d.updated_at || ''); }
+function recordPendingReplacement(found, artist, title, ignore, filename) {
+  if (!found || !state.isAdmin) return;
+  state.pendingReplacements.push({
+    artistKey: slskdKey(artist || ''), titleKey: slskdTrackKey(title || ''),
+    oldId: found.id, oldPath: found.path, artist: artist, title: title, at: Date.now(),
+    ignore: ignore || [], filename: filename || '',
+  });
+}
+function sweepPendingReplacements() {
+  const now = Date.now();
+  state.pendingReplacements = state.pendingReplacements.filter(p => p.busy || now - p.at <= REPLACE_MAX_AGE);
+}
+function matchPendingReplacement(artist, title, itemKey, filename) {
+  const artistKey = slskdKey(artist || ''), titleKey = slskdTrackKey(title || '');
+  return state.pendingReplacements.find(p => !p.busy && p.ignore.indexOf(itemKey) < 0 &&
+    ((p.filename && filename && p.filename === filename) || (p.artistKey === artistKey && p.titleKey === titleKey)));
+}
+async function applyReplacement(entry) {
+  if (entry.busy) return;
+  const i = state.pendingReplacements.indexOf(entry);
+  if (i < 0) return;
+  state.pendingReplacements.splice(i, 1); // can't fire twice
+  if (!state.isAdmin || !state.auth) return; // the download happened; nothing to delete
+  entry.busy = true;
+  // Has the new copy landed? It must be a different file than the old one;
+  // if the download overwrote the old path there is nothing to remove.
+  let landed = false;
+  try {
+    landed = (await libraryMatches(entry.artist, entry.title)).some(s => s.id !== entry.oldId && s.path && s.path !== entry.oldPath);
+  } catch (e) { /* retry on the next poll */ }
+  entry.busy = false;
+  if (!landed) {
+    if (!entry.scanAt || Date.now() - entry.scanAt > 30000) { // nudge Navidrome, at most every 30 s
+      entry.scanAt = Date.now();
+      fetch(navUrl('startScan')).catch(function(){});
+    }
+    if (Date.now() - entry.at <= REPLACE_MAX_AGE) state.pendingReplacements.push(entry);
+    return;
+  }
+  try {
+    const res = await fetch('/admin-api/api/delete', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
+                             items: [{ id: entry.oldId, path: entry.oldPath }] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== 'ok' || (data.failed && data.failed.length)) {
+      throw new Error((data.failed && data.failed[0] && data.failed[0].error) ||
+                      data.error || ('HTTP ' + res.status));
+    }
+    toast('Replaced: removed the old copy of ' + entry.title, 'success');
+  } catch (e) {
+    toast('Replace failed: ' + e.message, 'error');
+  }
+}
+
 async function downloadSlskdFile(btn) {
   const { album, track, source } = btn.dataset;
-  const f = state.slskdAlbums[album].tracks[track].sources[source];
+  const alb = state.slskdAlbums[album];
+  const f = alb.tracks[track].sources[source];
+  const targetArtist = alb.artist;
+  const targetTitle = alb.tracks[track].title;
+  btn.disabled = true; // no second click while the library is checked
+  const found = await findInLibrary(targetArtist, targetTitle);
+  btn.disabled = false;
+  if (found) {
+    openDupDialog(found, () => doSlskdDownload(f, btn, found, targetArtist, targetTitle));
+    return;
+  }
+  doSlskdDownload(f, btn);
+}
+async function doSlskdDownload(f, btn, found, artist, title) {
+  const { source } = btn.dataset;
   // The track's own button and the chosen user's button stand for the same download
   const trackEl = btn.closest('.slskd-track');
   const setButtons = (text, disabled) => [
@@ -3539,11 +3753,17 @@ async function downloadSlskdFile(btn) {
     trackEl.querySelector('.slskd-sources .slskd-dl-btn[data-source="' + source + '"]'),
   ].filter(Boolean).forEach(b => { b.textContent = text; b.disabled = disabled; });
   setButtons('...', true);
+  let ignore = [];
+  if (found) { // transfers that already finished must not count as "the new copy"
+    await pollSlskdDownloads();
+    ignore = (state.slskdDownloads || []).filter(d => d.state.indexOf('Completed') >= 0).map(d => String(d.id));
+  }
   try {
     await slskdFetch('transfers/downloads/batches', {
       method: 'POST',
       body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
     });
+    if (found) recordPendingReplacement(found, artist, title, ignore, f.filename);
     setButtons('DL', true);
     toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
     pollSlskdDownloads();
@@ -3588,7 +3808,19 @@ async function pollSlskdDownloads() {
     });
     state.slskdDownloads = flat;
     renderSlskdDownloads();
+    checkSlskdReplacements(flat);
   } catch (e) { /* ignore */ }
+}
+function checkSlskdReplacements(downloads) {
+  sweepPendingReplacements();
+  if (!state.pendingReplacements.length) return;
+  downloads.forEach(function(d) {
+    // 'Completed, Errored' / 'Cancelled' / 'Rejected' / 'TimedOut' is no new copy
+    if (d.state.indexOf('Completed') < 0 || /Errored|Cancel|Reject|TimedOut|Fail|Abort/i.test(d.state)) return;
+    const info = parseSlskdPath(d.filename || '', '');
+    const entry = matchPendingReplacement(info.artist, info.title, String(d.id), d.filename);
+    if (entry) applyReplacement(entry);
+  });
 }
 function renderSlskdDownloads() {
   const container = $('slskd-downloads');
@@ -3924,23 +4156,82 @@ async function dzRequest(artist, title, url) {
 async function dzDownloadAlbum(btn) {
   btn.classList.add('disabled');
   const label = btn.textContent;
-  let queued = 0, failed = 0;
+  let tracks;
+  const found = [];
   try {
-    const tracks = await dzAlbumTracks(btn.dataset.albumId);
+    tracks = await dzAlbumTracks(btn.dataset.albumId);
     for (let i = 0; i < tracks.length; i++) {
       const t = tracks[i];
-      btn.textContent = '... ' + (i + 1) + '/' + tracks.length;
-      try { await dzRequest(t.artist?.name || '', t.title || '', t.link || ('https://www.deezer.com/track/' + t.id)); queued++; }
-      catch (e) { failed++; }
+      btn.textContent = 'checking ' + (i + 1) + '/' + tracks.length;
+      const s = await findInLibrary(t.artist?.name || '', t.title || '');
+      if (s) found.push({ t: t, s: s });
     }
   } catch (err) {
+    btn.textContent = label;
+    btn.classList.remove('disabled');
     toast('Album: ' + err.message, 'error');
+    return;
+  }
+  btn.textContent = label;
+  if (!found.length) { dzQueueAlbumTracks(btn, label, tracks, []); return; }
+  const n = found.length;
+  const existing = found.map(x => x.t);
+  showDupDialog(
+    '<p>' + n + ' of ' + tracks.length + ' tracks are already in your library:</p>'
+    + '<ol class="dup-list">' + found.map(x => '<li>' + esc(x.s.artist || '') + ' — ' + esc(x.s.title || '')
+      + (x.s.album ? ' <span class="dup-song-meta">(' + esc(x.s.album) + (dupFormat(x.s.path) ? ', ' + dupFormat(x.s.path) : '') + ')</span>' : '')
+      + '</li>').join('') + '</ol>',
+    [
+      { label: 'Cancel', cls: 'dup-btn-dim', onClick: () => btn.classList.remove('disabled') },
+      { label: 'Skip the ' + n + ' existing',
+        onClick: () => dzQueueAlbumTracks(btn, label, tracks.filter(t => existing.indexOf(t) < 0), []) },
+      { label: 'Download all & replace the ' + n + ' existing', cls: 'dup-btn-danger', disabled: !state.isAdmin,
+        onClick: () => dzQueueAlbumTracks(btn, label, tracks, found) },
+    ],
+    !state.isAdmin,
+    () => btn.classList.remove('disabled')); // backdrop / Esc = Cancel
+}
+
+// Queue the given tracks; `replace` = [{t, s}] whose old library copy goes once the new one lands
+async function dzQueueAlbumTracks(btn, label, tracks, replace) {
+  btn.classList.add('disabled');
+  let queued = 0, failed = 0;
+  const ignore = replace.length ? await dzDoneKeys() : [];
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    btn.textContent = '... ' + (i + 1) + '/' + tracks.length;
+    try {
+      await dzRequest(t.artist?.name || '', t.title || '', t.link || ('https://www.deezer.com/track/' + t.id));
+      queued++;
+      const r = replace.find(x => x.t === t);
+      if (r) recordPendingReplacement(r.s, t.artist?.name || '', t.title || '', ignore);
+    }
+    catch (e) { failed++; }
   }
   btn.textContent = label;
   btn.classList.remove('disabled');
   if (queued || failed) toast('Album: ' + queued + ' queued' + (failed ? ', ' + failed + ' failed' : ''), failed ? 'error' : 'success');
+  else toast('Album: nothing to queue', 'success');
   pollDownloads();
   fetch(navUrl('startScan')).catch(function(){});
+}
+
+async function runDzRequest(dl, found) {
+  dl.disabled = true;
+  dl.textContent = '...';
+  try {
+    const ignore = found ? await dzDoneKeys() : [];
+    await dzRequest(dl.dataset.artist, dl.dataset.title, dl.dataset.url);
+    if (found) recordPendingReplacement(found, dl.dataset.artist, dl.dataset.title, ignore);
+    dl.textContent = '✓';
+    toast('Queued: ' + (dl.dataset.title || 'track'), 'success');
+    pollDownloads();
+    fetch(navUrl('startScan')).catch(function(){});
+  } catch (err) {
+    dl.disabled = false;
+    dl.textContent = 'DL';
+    toast('Queue failed: ' + err.message, 'error');
+  }
 }
 
 $('deemix-results').addEventListener('click', async function(e) {
@@ -3952,19 +4243,12 @@ $('deemix-results').addEventListener('click', async function(e) {
   }
   const dl = e.target.closest('.deemix-dl-btn');
   if (dl) {
-    dl.disabled = true;
-    dl.textContent = '...';
-    try {
-      await dzRequest(dl.dataset.artist, dl.dataset.title, dl.dataset.url);
-      dl.textContent = '✓';
-      toast('Queued: ' + (dl.dataset.title || 'track'), 'success');
-      pollDownloads();
-      fetch(navUrl('startScan')).catch(function(){});
-    } catch (err) {
-      dl.disabled = false;
-      dl.textContent = 'DL';
-      toast('Queue failed: ' + err.message, 'error');
-    }
+    if (dl.disabled) return;
+    dl.disabled = true; // no second click while the library is checked
+    const found = await findInLibrary(dl.dataset.artist, dl.dataset.title);
+    dl.disabled = false;
+    if (found) { openDupDialog(found, () => runDzRequest(dl, found)); return; }
+    runDzRequest(dl, null);
     return;
   }
   const artistBtn = e.target.closest('.deemix-artist-header');
@@ -3978,6 +4262,20 @@ async function pollDownloads() {
     const d = await dzFetch('downloads');
     renderDownloads((d && d.downloads) || []);
   } catch (e) { /* ignore — next poll retries */ }
+}
+// Keys of Deezer items already finished now, so a pending replacement ignores them
+async function dzDoneKeys() {
+  await pollDownloads();
+  return (state.dzDownloadItems || []).filter(d => d.state === 'done').map(dzItemKey);
+}
+function checkDzReplacements(items) {
+  sweepPendingReplacements();
+  if (!state.pendingReplacements.length) return;
+  items.forEach(function(d) {
+    if (d.state !== 'done') return;
+    const entry = matchPendingReplacement(d.artist, d.title, dzItemKey(d), '');
+    if (entry) applyReplacement(entry);
+  });
 }
 
 /* Three separate lists from one GET /api/downloads (newest first). */
@@ -4016,6 +4314,8 @@ function dzRenderList(containerId, rows, emptyText, rowFn) {
 }
 
 function renderDownloads(items) {
+  state.dzDownloadItems = items;
+  checkDzReplacements(items);
   const queued = items.filter(d => d.state === 'queued');
   const downloading = items.filter(d => d.state === 'downloading');
   const downloaded = items.filter(d => d.state === 'done' || d.state === 'failed')

@@ -2,7 +2,7 @@
 // static assets, stale-while-revalidate for the Navidrome API.
 // Bump VERSION on every deploy (keep it equal to NEONTUNE_BUILD in index.html).
 // Even if a bump is forgotten, index.html is network-first, so deploys still land.
-const VERSION = '7';
+const VERSION = '8';
 const CACHE = 'neontune-' + VERSION;
 const SHELL = [
   '/',
