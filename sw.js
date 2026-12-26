@@ -1,5 +1,9 @@
-// NEON●TUNE Service Worker — cache-first for app shell, network-first for API
-const CACHE = 'neontune-v6';
+// NEON●TUNE Service Worker — network-first for the HTML shell, cache-first for
+// static assets, stale-while-revalidate for the Navidrome API.
+// Bump VERSION on every deploy (keep it equal to NEONTUNE_BUILD in index.html).
+// Even if a bump is forgotten, index.html is network-first, so deploys still land.
+const VERSION = '7';
+const CACHE = 'neontune-' + VERSION;
 const SHELL = [
   '/',
   '/manifest.json',
@@ -31,7 +35,8 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Fetch: cache-first for shell + assets, network-first for API/images, network-only for streams
+// Fetch: network-first for HTML/navigations, cache-first for static assets,
+// SWR for the Navidrome API, network-only for streams and /deezer-api/
 self.addEventListener('fetch', e => {
   // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
   if (e.request.method !== 'GET') return;
@@ -80,7 +85,30 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // App shell & static assets — cache-first
+  // HTML shell / navigations — network-first, so a deploy is visible on the next
+  // load. The fresh copy refreshes the cache; the cache is only the offline fallback.
+  const isHtml = e.request.mode === 'navigate'
+    || url.pathname === '/'
+    || url.pathname.endsWith('.html')
+    || (e.request.headers.get('Accept') || '').includes('text/html');
+  if (isHtml) {
+    e.respondWith(
+      fetch(e.request).then(net => {
+        if (net.ok && url.origin === self.location.origin) {
+          const copy = net.clone();
+          caches.open(CACHE).then(cache => cache.put(e.request, copy));
+        }
+        return net;
+      }).catch(() =>
+        caches.match(e.request)
+          .then(cached => cached || caches.match('/'))
+          .then(cached => cached || new Response('Offline', { status: 502 }))
+      )
+    );
+    return;
+  }
+
+  // Static assets (icons, manifest) — cache-first; never the HTML shell
   e.respondWith(
     caches.match(e.request).then(cached => cached || fetch(e.request).catch(() => new Response('Offline', { status: 502 })))
   );

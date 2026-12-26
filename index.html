@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-build="7">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
@@ -231,6 +231,13 @@ a:hover { color: var(--secondary); }
   font-family: var(--font);
   width: 100%;
   text-align: left;
+}
+.nav-build {
+  padding: 2px 16px 8px;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+  opacity: 0.5;
 }
 .nav-user {
   padding: 4px 16px 10px;
@@ -932,6 +939,8 @@ body:not(.has-track) #nowplaying { display: none; }
   font-size: 0.8rem; cursor: pointer; transition: all 0.3s;
 }
 .deemix-connect-btn:hover { background: rgba(255,170,0,0.1); box-shadow: 0 0 16px rgba(255,170,0,0.2); }
+.deemix-connect-btn.connected,
+.deemix-connect-btn.connected:hover { background: rgba(255,170,0,0.1); box-shadow: none; cursor: default; }
 .deemix-status { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 12px; letter-spacing: 1px; }
 .deemix-status.connected { color: var(--accent); }
 
@@ -1534,6 +1543,7 @@ body:not(.has-track) #nowplaying { display: none; }
     </div>
     <div class="sidebar-footer">
       <div class="nav-user">Signed in as<strong id="nav-username"></strong></div>
+      <div class="nav-build" id="nav-build" title="Build — if this is old, the client is stale"></div>
       <div class="nav-logout" id="nav-install" style="display:none;" title="Install app">
         <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
         Install App
@@ -1914,6 +1924,12 @@ switchView = function(name) {
     b.classList.toggle('active', b.dataset.view === name);
   });
 };
+
+/* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
+   sidebar footer and on <html data-build>, so a stale client is visible. */
+const NEONTUNE_BUILD = '7';
+document.documentElement.dataset.build = NEONTUNE_BUILD;
+$('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
 /* ── Service Worker Registration (PWA) ── */
 // Register immediately — don't wait for window.load, Chrome checks installability early
@@ -3686,15 +3702,31 @@ function setArlStatus(status) {
   if (!labels[status]) status = 'unknown';
   el.textContent = labels[status];
   el.classList.toggle('connected', status === 'valid' || status === 'unknown');
+  setConnectButton(status);
 }
 
+/* The admin bar's button mirrors the same status as the line above it, so the
+   two can never disagree. valid = connected and non-interactive (nothing to
+   do); missing/invalid/unknown = "Connect Deezer", clickable. Visibility is
+   NOT touched here — the admin gate on #deezer-admin-bar owns that. */
+function setConnectButton(status) {
+  const btn = $('deezer-connect-open');
+  const connected = status === 'valid';
+  btn.textContent = connected ? '● Connected' : '● Connect Deezer';
+  btn.disabled = connected;
+  btn.classList.toggle('connected', connected);
+  btn.title = connected ? 'Deezer ARL is valid — downloads enabled' : '';
+}
+
+// Returns the status it displayed; anything unrecognised or failed is 'unknown'.
 async function refreshArlStatus() {
+  let status = 'unknown';
   try {
     const d = await dzFetch('arl/status');
-    setArlStatus(d && d.status);
-  } catch (e) {
-    setArlStatus('unknown');
-  }
+    if (d && ['missing', 'valid', 'invalid', 'unknown'].includes(d.status)) status = d.status;
+  } catch (e) { /* unreachable: inconclusive */ }
+  setArlStatus(status);
+  return status;
 }
 
 /* ── Connect Deezer dialog ──
@@ -3968,7 +4000,11 @@ function renderDownloads(items) {
 
 /* Poll our service (never deemix) only while the Deezer view is open. */
 function deezerEnterView() {
-  refreshArlStatus();
+  // Admins with a definitively dead/absent ARL get the Connect dialog; a valid
+  // ARL stays seamless, and 'unknown' (inconclusive) never prompts.
+  refreshArlStatus().then(function(status) {
+    if (state.isAdmin && (status === 'missing' || status === 'invalid') && !$('arl-dialog').classList.contains('open')) openArlDialog();
+  });
   pollDownloads();
   if (state.deezerPollTimer) return;
   state.deezerPollTimer = setInterval(function() {
@@ -3978,7 +4014,10 @@ function deezerEnterView() {
 }
 
 /* ── Wire Deezer UI ── */
-$('deezer-connect-open').addEventListener('click', openArlDialog);
+$('deezer-connect-open').addEventListener('click', function() {
+  if (this.disabled || this.classList.contains('connected')) return; // connected: nothing to do
+  openArlDialog();
+});
 $('arl-dialog-submit').addEventListener('click', submitArlDialog);
 $('arl-dialog-later').addEventListener('click', closeArlDialog);
 $('arl-dialog-input').addEventListener('keydown', function(e) { if (e.key === 'Enter') submitArlDialog(); });
