@@ -1990,7 +1990,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '8';
+const NEONTUNE_BUILD = '9';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3731,21 +3731,7 @@ async function applyReplacement(entry) {
 
 async function downloadSlskdFile(btn) {
   const { album, track, source } = btn.dataset;
-  const alb = state.slskdAlbums[album];
-  const f = alb.tracks[track].sources[source];
-  const targetArtist = alb.artist;
-  const targetTitle = alb.tracks[track].title;
-  btn.disabled = true; // no second click while the library is checked
-  const found = await findInLibrary(targetArtist, targetTitle);
-  btn.disabled = false;
-  if (found) {
-    openDupDialog(found, () => doSlskdDownload(f, btn, found, targetArtist, targetTitle));
-    return;
-  }
-  doSlskdDownload(f, btn);
-}
-async function doSlskdDownload(f, btn, found, artist, title) {
-  const { source } = btn.dataset;
+  const f = state.slskdAlbums[album].tracks[track].sources[source];
   // The track's own button and the chosen user's button stand for the same download
   const trackEl = btn.closest('.slskd-track');
   const setButtons = (text, disabled) => [
@@ -3753,17 +3739,11 @@ async function doSlskdDownload(f, btn, found, artist, title) {
     trackEl.querySelector('.slskd-sources .slskd-dl-btn[data-source="' + source + '"]'),
   ].filter(Boolean).forEach(b => { b.textContent = text; b.disabled = disabled; });
   setButtons('...', true);
-  let ignore = [];
-  if (found) { // transfers that already finished must not count as "the new copy"
-    await pollSlskdDownloads();
-    ignore = (state.slskdDownloads || []).filter(d => d.state.indexOf('Completed') >= 0).map(d => String(d.id));
-  }
   try {
     await slskdFetch('transfers/downloads/batches', {
       method: 'POST',
       body: { username: f.username, files: [{ filename: f.filename, size: f.size }] },
     });
-    if (found) recordPendingReplacement(found, artist, title, ignore, f.filename);
     setButtons('DL', true);
     toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
     pollSlskdDownloads();
@@ -3808,19 +3788,7 @@ async function pollSlskdDownloads() {
     });
     state.slskdDownloads = flat;
     renderSlskdDownloads();
-    checkSlskdReplacements(flat);
   } catch (e) { /* ignore */ }
-}
-function checkSlskdReplacements(downloads) {
-  sweepPendingReplacements();
-  if (!state.pendingReplacements.length) return;
-  downloads.forEach(function(d) {
-    // 'Completed, Errored' / 'Cancelled' / 'Rejected' / 'TimedOut' is no new copy
-    if (d.state.indexOf('Completed') < 0 || /Errored|Cancel|Reject|TimedOut|Fail|Abort/i.test(d.state)) return;
-    const info = parseSlskdPath(d.filename || '', '');
-    const entry = matchPendingReplacement(info.artist, info.title, String(d.id), d.filename);
-    if (entry) applyReplacement(entry);
-  });
 }
 function renderSlskdDownloads() {
   const container = $('slskd-downloads');
