@@ -1684,9 +1684,13 @@ body:not(.has-track) #nowplaying { display: none; }
       <div class="deemix-tabs">
         <button class="deemix-tab active" data-deemix-tab="results">Results</button>
         <button class="deemix-tab" data-deemix-tab="queue">Queue</button>
+        <button class="deemix-tab" data-deemix-tab="downloading">Downloading</button>
+        <button class="deemix-tab" data-deemix-tab="downloaded">Downloaded</button>
       </div>
       <div id="deemix-results"></div>
       <div id="deemix-queue" style="display:none;"></div>
+      <div id="deemix-downloading" style="display:none;"></div>
+      <div id="deemix-downloaded" style="display:none;"></div>
     </div>
 
   </div>
@@ -3976,26 +3980,62 @@ async function pollDownloads() {
   } catch (e) { /* ignore — next poll retries */ }
 }
 
+/* Three separate lists from one GET /api/downloads (newest first). */
+const DZ_TAB_LABELS = { queue: 'Queue', downloading: 'Downloading', downloaded: 'Downloaded' };
+
+function dzSetTabCount(tab, n) {
+  const btn = document.querySelector('.deemix-tab[data-deemix-tab="' + tab + '"]');
+  if (btn) btn.textContent = DZ_TAB_LABELS[tab] + (n > 0 ? ' (' + n + ')' : '');
+}
+
+function dzFinishedAt(ts) {
+  if (!ts) return '';
+  const secs = Math.max(0, Math.floor(Date.now() / 1000 - ts));  // updated_at is Unix seconds
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return Math.floor(secs / 60) + 'm ago';
+  if (secs < 86400) return Math.floor(secs / 3600) + 'h ago';
+  const dt = new Date(ts * 1000);
+  return String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') +
+    ' ' + dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function dzQueueRow(d, progress, cls, statusText, title) {
+  const name = esc(d.artist ? d.artist + ' - ' + d.title : (d.title || 'Unknown track'));
+  return '<div class="deemix-q-item"' + (title ? ' title="' + esc(title) + '"' : '') + '>' +
+    '<span class="deemix-q-name">' + name + '</span>' +
+    '<span class="deemix-q-progress">' + progress + '</span>' +
+    '<span class="deemix-q-status ' + cls + '">' + esc(statusText) + '</span>' +
+    '</div>';
+}
+
+function dzRenderList(containerId, rows, emptyText, rowFn) {
+  const container = $(containerId);
+  container.innerHTML = rows.length === 0
+    ? '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + emptyText + '</p>'
+    : rows.map(rowFn).join('');
+}
+
 function renderDownloads(items) {
-  const container = $('deemix-queue');
-  if (items.length === 0) {
-    container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No downloads yet.</p>';
-    return;
-  }
-  const active = items.filter(d => d.state === 'queued' || d.state === 'downloading');
-  const finished = items.filter(d => d.state === 'done' || d.state === 'failed');
-  let html = '<p style="font-size:0.75rem;color:var(--text-dim);margin-bottom:8px;">' + active.length + ' active, ' + finished.length + ' finished</p>';
-  active.concat(finished).forEach(function(d) {
-    const name = esc(d.artist ? d.artist + ' - ' + d.title : d.title || d.deezer_url);
-    let progress = d.state === 'done' ? '✓' : (d.state === 'failed' ? '✕' : Math.round(d.progress || 0) + '%');
-    const cls = d.state === 'done' ? 'completed' : (d.state === 'failed' ? 'failed' : 'downloading');
-    html += '<div class="deemix-q-item"' + (d.error ? ' title="' + esc(d.error) + '"' : '') + '>';
-    html += '<span class="deemix-q-name">' + name + '</span>';
-    html += '<span class="deemix-q-progress">' + progress + '</span>';
-    html += '<span class="deemix-q-status ' + cls + '">' + esc(d.state) + '</span>';
-    html += '</div>';
+  const queued = items.filter(d => d.state === 'queued');
+  const downloading = items.filter(d => d.state === 'downloading');
+  const downloaded = items.filter(d => d.state === 'done' || d.state === 'failed')
+    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+
+  dzRenderList('deemix-queue', queued, 'Nothing queued', function(d) {
+    return dzQueueRow(d, '', '', 'queued');
   });
-  container.innerHTML = html;
+  dzRenderList('deemix-downloading', downloading, 'Nothing downloading', function(d) {
+    return dzQueueRow(d, Math.round(d.progress || 0) + '%', 'downloading', 'downloading');
+  });
+  dzRenderList('deemix-downloaded', downloaded, 'Nothing downloaded yet.', function(d) {
+    const failed = d.state === 'failed';
+    return dzQueueRow(d, failed ? '✕' : '✓', failed ? 'failed' : 'completed',
+      dzFinishedAt(d.updated_at), failed ? (d.error || 'failed') : '');
+  });
+
+  dzSetTabCount('queue', queued.length);
+  dzSetTabCount('downloading', downloading.length);
+  dzSetTabCount('downloaded', downloaded.length);
 }
 
 /* Poll our service (never deemix) only while the Deezer view is open. */
@@ -4041,7 +4081,9 @@ document.querySelectorAll('.deemix-tab').forEach(function(tab) {
     tab.classList.add('active');
     $('deemix-results').style.display = target === 'results' ? 'block' : 'none';
     $('deemix-queue').style.display = target === 'queue' ? 'block' : 'none';
-    if (target === 'queue') pollDownloads();
+    $('deemix-downloading').style.display = target === 'downloading' ? 'block' : 'none';
+    $('deemix-downloaded').style.display = target === 'downloaded' ? 'block' : 'none';
+    if (target !== 'results') pollDownloads();
   });
 });
 
