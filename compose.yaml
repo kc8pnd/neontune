@@ -41,3 +41,14 @@ services:
     volumes:
       - /mnt/music/media:/music:rw
       - /opt/neontune-deezer:/data:rw
+    networks:
+      - default
+      # AzuraCast's all-in-one image runs MariaDB inside the `azuracast`
+      # container and does NOT publish 3306 on the host, so the only way to
+      # reach it is by joining this network and using the `azuracast` alias.
+      - azuracast
+
+networks:
+  azuracast:
+    external: true
+    name: azuracast_default
