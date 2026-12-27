@@ -16,6 +16,8 @@ Endpoints
   GET  /api/deezer/search?q=  -> Deezer search: tracks, artists, albums
   GET  /api/deezer/artist/ID  -> artist + albums + top tracks
   GET  /api/deezer/album/ID   -> album with its tracks
+  GET  /api/deezer/genres     -> Deezer genre list (id 0 "All" excluded)
+  GET  /api/deezer/genre/ID/albums|tracks -> genre chart (via /chart/ID/...)
   GET  /api/downloads         -> persisted download state
   GET  /api/arl/status        -> {"status": "missing"|"valid"|"invalid"|"unknown"}
                                  (no auth; "unknown" = inconclusive check, NOT bad)
@@ -671,6 +673,22 @@ def deezer_album(album_id):
     return deezer_get("/album/%s" % album_id)
 
 
+def deezer_genres():
+    """Deezer's genre list. '/genre' and '/editorial' return the same shape."""
+    return {"genres": [g for g in deezer_get("/genre").get("data", []) if g.get("id")]}
+
+
+def deezer_genre_chart(genre_id, kind, limit=100):
+    """Genre-scoped charts.
+
+    NOTE: '/genre/{id}/artists' is broken upstream — it returns the same global artist list for
+    every id — and '/genre/{id}/albums|tracks' do not exist at all. The '/chart/{id}/...' routes are
+    the ones that actually filter by genre.
+    """
+    data = deezer_get("/chart/%s/%s" % (genre_id, kind), limit=limit).get("data", [])
+    return {kind: data}
+
+
 def search_deezer(q):
     """Flat track search used by the request page."""
     if len(q) < 2:
@@ -1221,6 +1239,7 @@ function deleteHist(artist,title,el){
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
 _ID_PATH = re.compile(r"^/api/deezer/(artist|album)/(\d{1,20})$")
+_GENRE_PATH = re.compile(r"^/api/deezer/genre/(\d{1,20})/(albums|tracks)$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1292,6 +1311,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, "q must be at least 2 characters")
                 return
             self._deezer(deezer_search_all, q)
+        elif path == "/api/deezer/genres":
+            self._deezer(lambda _a: deezer_genres(), None)
+        elif _GENRE_PATH.match(path):
+            _gid, _kind = _GENRE_PATH.match(path).groups()
+            self._deezer(lambda a: deezer_genre_chart(a[0], a[1]), (_gid, _kind))
         elif _ID_PATH.match(path):
             kind, item_id = _ID_PATH.match(path).groups()
             self._deezer(deezer_artist if kind == "artist" else deezer_album, item_id)

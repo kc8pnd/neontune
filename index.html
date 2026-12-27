@@ -1130,6 +1130,36 @@ body:not(.has-track) #nowplaying { display: none; }
   border-color: var(--secondary); color: var(--secondary);
   background: rgba(255,0,170,0.08); box-shadow: 0 0 8px rgba(255,0,170,0.45);
 }
+.deemix-genre-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px;
+}
+.deemix-genre-card {
+  position: relative; display: flex; flex-direction: column; padding: 0; overflow: hidden;
+  background: var(--bg2); border: 1px solid rgba(0,240,255,0.25); border-radius: 8px;
+  color: var(--text); font-family: var(--font); cursor: pointer; text-align: left;
+  transition: border-color 0.2s, box-shadow 0.2s, transform 0.1s;
+}
+.deemix-genre-card:hover { border-color: var(--primary); box-shadow: 0 0 12px rgba(0,240,255,0.35); }
+.deemix-genre-card:active { transform: scale(0.97); }
+.deemix-genre-card img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--bg); }
+.deemix-genre-card span {
+  padding: 8px 10px; font-size: 0.75rem; letter-spacing: 1px; text-transform: uppercase;
+  color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.deemix-genre-back {
+  background: none; border: none; color: var(--primary); font-family: var(--font);
+  font-size: 0.75rem; letter-spacing: 1px; cursor: pointer; padding: 4px 0; margin-bottom: 8px;
+}
+.deemix-genre-back:hover { text-shadow: 0 0 8px rgba(0,240,255,0.6); }
+.deemix-genre-title { color: var(--accent); font-size: 1.1rem; letter-spacing: 2px; text-transform: uppercase; margin: 0 0 10px; }
+.deemix-genre-kinds { display: flex; gap: 6px; margin-bottom: 12px; }
+.deemix-genre-kind {
+  background: none; border: 1px solid rgba(255,170,0,0.35); border-radius: 4px;
+  color: var(--text-dim); font-family: var(--font); font-size: 0.7rem; letter-spacing: 1px;
+  padding: 4px 12px; cursor: pointer; transition: all 0.2s; text-transform: uppercase;
+}
+.deemix-genre-kind:hover { color: var(--text); }
+.deemix-genre-kind.active { border-color: var(--accent); color: var(--accent); background: rgba(255,170,0,0.08); }
 .deemix-q-item {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
   border-bottom: 1px solid rgba(255,170,0,0.04); font-size: 0.8rem;
@@ -1438,6 +1468,7 @@ body:not(.has-track) #nowplaying { display: none; }
     gap: 12px;
   }
   .genre-card { padding: 12px 10px; min-height: 72px; }
+  .deemix-genre-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .genre-card h3 { font-size: 0.75rem; }
 
   /* Album detail — stack layout */
@@ -1818,11 +1849,13 @@ body:not(.has-track) #nowplaying { display: none; }
       </div>
       <div class="deemix-tabs">
         <button class="deemix-tab active" data-deemix-tab="results">Results</button>
+        <button class="deemix-tab" data-deemix-tab="genres">Genres</button>
         <button class="deemix-tab" data-deemix-tab="queue">Queue</button>
         <button class="deemix-tab" data-deemix-tab="downloading">Downloading</button>
         <button class="deemix-tab" data-deemix-tab="downloaded">Downloaded</button>
       </div>
       <div id="deemix-results"></div>
+      <div id="deemix-genres" style="display:none;"></div>
       <div id="deemix-queue" style="display:none;"></div>
       <div id="deemix-downloading" style="display:none;"></div>
       <div id="deemix-downloaded" style="display:none;"></div>
@@ -2076,7 +2109,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '11';
+const NEONTUNE_BUILD = '12';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -4316,6 +4349,91 @@ function dzArtistNode(a) {
   return h;
 }
 
+/* ── Deezer genre browser ──
+   Uses the genre-scoped chart routes (/chart/{id}/albums|tracks via the
+   service). '/genre/{id}/artists' is broken upstream, so there is no
+   artists-by-genre view. */
+let dzGenreList = null;        // cached /deezer/genres list
+const dzGenreData = {};        // genre id -> { albums: [...], tracks: [...] }
+let dzGenreOpen = null;        // id of the genre currently shown, null on the grid
+
+let dzGenreLoading = false;
+
+async function dzLoadGenres() {
+  const box = $('deemix-genres');
+  if (dzGenreList) { dzRenderGenreGrid(); return; }
+  if (dzGenreLoading) return;
+  dzGenreLoading = true;
+  box.innerHTML = spinner();
+  try {
+    const d = await dzFetch('deezer/genres');
+    dzGenreList = (d && d.genres) || [];
+    dzRenderGenreGrid();
+  } catch (err) {
+    box.innerHTML = '<p style="color:var(--secondary);padding:20px;">' + esc(err.message) + '</p>';
+    toast('Genres failed: ' + err.message, 'error');
+  } finally {
+    dzGenreLoading = false;
+  }
+}
+
+function dzRenderGenreGrid() {
+  dzGenreOpen = null;
+  const box = $('deemix-genres');
+  const list = dzGenreList || [];
+  if (!list.length) {
+    box.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">No genres.</p>';
+    return;
+  }
+  box.innerHTML = '<div class="deemix-genre-grid">' + list.map(function(g) {
+    const pic = g.picture_medium || '';
+    return '<button class="deemix-genre-card" data-genre-id="' + esc(String(g.id)) + '" data-genre-name="' + esc(g.name || '') + '">'
+      + (pic ? '<img src="' + esc(pic) + '" alt="" loading="lazy">' : '<img alt="">')
+      + '<span>' + esc(g.name || 'Unknown') + '</span></button>';
+  }).join('') + '</div>';
+}
+
+function dzOpenGenre(id, name) {
+  dzGenreOpen = id;
+  const box = $('deemix-genres');
+  box.innerHTML = '<button class="deemix-genre-back">← Genres</button>'
+    + '<h2 class="deemix-genre-title">' + esc(name || '') + '</h2>'
+    + '<div class="deemix-genre-kinds">'
+    + '<button class="deemix-genre-kind active" data-genre-kind="albums">Albums</button>'
+    + '<button class="deemix-genre-kind" data-genre-kind="tracks">Tracks</button></div>'
+    + '<div class="deemix-genre-pane" data-genre-pane="albums"></div>'
+    + '<div class="deemix-genre-pane" data-genre-pane="tracks" style="display:none;"></div>';
+  dzShowGenreKind(id, 'albums');
+}
+
+async function dzShowGenreKind(id, kind) {
+  const box = $('deemix-genres');
+  box.querySelectorAll('.deemix-genre-kind').forEach(function(b) { b.classList.toggle('active', b.dataset.genreKind === kind); });
+  box.querySelectorAll('.deemix-genre-pane').forEach(function(p) { p.style.display = p.dataset.genrePane === kind ? 'block' : 'none'; });
+  const pane = box.querySelector('.deemix-genre-pane[data-genre-pane="' + kind + '"]');
+  if (!pane || pane.dataset.loaded || pane.dataset.loading) return;
+  const cache = dzGenreData[id] || (dzGenreData[id] = {});
+  const render = function(items) {
+    pane.innerHTML = !items.length
+      ? '<p style="text-align:center;color:var(--text-dim);padding:20px;">Nothing in this chart.</p>'
+      : kind === 'albums' ? items.map(dzAlbumNode).join('') : items.map(t => dzTrackRow(t, false)).join('');
+    pane.dataset.loaded = '1';
+  };
+  if (cache[kind]) { render(cache[kind]); return; }
+  pane.dataset.loading = '1';
+  pane.innerHTML = spinner();
+  try {
+    const d = await dzFetch('deezer/genre/' + encodeURIComponent(id) + '/' + kind);
+    cache[kind] = (d && d[kind]) || [];
+    if (pane.isConnected) render(cache[kind]);
+  } catch (err) {
+    pane.innerHTML = '<p style="color:var(--secondary);padding:8px 20px;">' + esc(err.message) + '</p>';
+    toast('Genre ' + kind + ' failed: ' + err.message, 'error');
+  } finally {
+    delete pane.dataset.loading;
+  }
+}
+
 async function doDeemixSearch(query) {
   const resultsDiv = $('deemix-results');
   resultsDiv.innerHTML = spinner();
@@ -4465,7 +4583,24 @@ async function runDzRequest(dl, found) {
   }
 }
 
-$('deemix-results').addEventListener('click', async function(e) {
+async function deemixRowClick(e) {
+  const genreCard = e.target.closest('.deemix-genre-card');
+  if (genreCard) {
+    e.stopPropagation();
+    dzOpenGenre(genreCard.dataset.genreId, genreCard.dataset.genreName);
+    return;
+  }
+  const genreKind = e.target.closest('.deemix-genre-kind');
+  if (genreKind) {
+    e.stopPropagation();
+    if (dzGenreOpen != null) dzShowGenreKind(dzGenreOpen, genreKind.dataset.genreKind);
+    return;
+  }
+  if (e.target.closest('.deemix-genre-back')) {
+    e.stopPropagation();
+    dzRenderGenreGrid();
+    return;
+  }
   const prev = e.target.closest('.deemix-prev-btn');
   if (prev) {
     e.stopPropagation();
@@ -4492,7 +4627,9 @@ $('deemix-results').addEventListener('click', async function(e) {
   if (artistBtn) { if (dzToggle(artistBtn, '.deemix-artist-toggle')) dzLoadArtist(artistBtn); return; }
   const albumBtn = e.target.closest('.deemix-album-header');
   if (albumBtn) { if (dzToggle(albumBtn, '.deemix-album-toggle')) dzLoadAlbum(albumBtn); }
-});
+}
+$('deemix-results').addEventListener('click', deemixRowClick);
+$('deemix-genres').addEventListener('click', deemixRowClick);
 
 async function pollDownloads() {
   try {
@@ -4617,10 +4754,12 @@ document.querySelectorAll('.deemix-tab').forEach(function(tab) {
     document.querySelectorAll('.deemix-tab').forEach(function(t) { t.classList.remove('active'); });
     tab.classList.add('active');
     $('deemix-results').style.display = target === 'results' ? 'block' : 'none';
+    $('deemix-genres').style.display = target === 'genres' ? 'block' : 'none';
     $('deemix-queue').style.display = target === 'queue' ? 'block' : 'none';
     $('deemix-downloading').style.display = target === 'downloading' ? 'block' : 'none';
     $('deemix-downloaded').style.display = target === 'downloaded' ? 'block' : 'none';
-    if (target !== 'results') pollDownloads();
+    if (target === 'genres') { if (!dzGenreList) dzLoadGenres(); }
+    else if (target !== 'results') pollDownloads();
   });
 });
 
