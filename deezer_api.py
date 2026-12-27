@@ -18,6 +18,9 @@ Endpoints
   GET  /api/deezer/album/ID   -> album with its tracks
   GET  /api/deezer/genres     -> Deezer genre list (id 0 "All" excluded)
   GET  /api/deezer/genre/ID/albums|tracks -> genre chart (via /chart/ID/...)
+  GET  /api/deezer/hot?limit=100&index=0&genre=ID
+                              -> chart tracks by chart position (global, or genre-scoped)
+                                 {"tracks", "next": int|null, "genre": id|null}
   GET  /api/downloads         -> persisted download state
   GET  /api/arl/status        -> {"status": "missing"|"valid"|"invalid"|"unknown"}
                                  (no auth; "unknown" = inconclusive check, NOT bad)
@@ -719,6 +722,27 @@ def _album_years(album_ids):
         return {}
     with ThreadPoolExecutor(max_workers=min(DEEZER_FANOUT, len(ids))) as pool:
         return dict(zip(ids, pool.map(deezer_album_year, ids)))
+
+
+HOT_MAX_LIMIT = 100   # Deezer's max page size
+
+
+def deezer_hot(genre_id=None, limit=HOT_MAX_LIMIT, index=0):
+    """One page of the Deezer chart ('/chart/0/tracks', or '/chart/{genre}/tracks').
+
+    'position' on each item is the chart rank and is continuous across pages; 'rank' is a separate
+    lifetime-popularity score and the chart is NOT sorted by it. Items pass through unchanged.
+
+    Deezer's 'total' just echoes 'limit', so it is ignored: 'next' is index + len(tracks) when a full
+    page came back, else None (the chart is ~200-300 deep and ends with a short or empty page).
+    """
+    limit = max(1, min(HOT_MAX_LIMIT, int(limit)))
+    index = max(0, int(index))
+    gid = int(genre_id) if genre_id else 0
+    tracks = deezer_get("/chart/%d/tracks" % gid, limit=limit, index=index).get("data", []) or []
+    return {"tracks": tracks,
+            "next": index + len(tracks) if len(tracks) >= limit else None,
+            "genre": gid or None}
 
 
 def _in_decades(year, decades):
@@ -1477,6 +1501,18 @@ class Handler(BaseHTTPRequestHandler):
             self._deezer(deezer_search_all, q)
         elif path == "/api/deezer/genres":
             self._deezer(lambda _a: deezer_genres(), None)
+        elif path == "/api/deezer/hot":
+            _qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                _hot = tuple(int(_qs.get(k, [d])[0].strip() or d)
+                             for k, d in (("genre", "0"), ("limit", str(HOT_MAX_LIMIT)), ("index", "0")))
+            except ValueError:
+                self._error(400, "genre, limit and index must be integers")
+                return
+            if _hot[0] < 0:
+                self._error(400, "genre must be a non-negative integer")
+                return
+            self._deezer(lambda a: deezer_hot(*a), _hot)
         elif _GENRE_PATH.match(path):
             _gid, _kind = _GENRE_PATH.match(path).groups()
             try:

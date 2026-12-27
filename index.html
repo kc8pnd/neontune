@@ -1190,6 +1190,19 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .deemix-genre-kind:hover { color: var(--text); }
 .deemix-genre-kind.active { border-color: var(--accent); color: var(--accent); background: rgba(255,170,0,0.08); }
+.dz-hot-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.dz-hot-head .deemix-genre-title { margin: 0; }
+.dz-hot-select {
+  background: rgba(0,0,0,0.4); border: 1px solid rgba(255,170,0,0.35); border-radius: 4px;
+  color: var(--text); font-family: var(--font); font-size: 0.75rem; padding: 4px 8px;
+}
+.dz-hot-row { display: flex; align-items: center; }
+.dz-hot-row > .deemix-track-row { flex: 1; min-width: 0; }
+.dz-hot-rankcol { width: 52px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.dz-hot-pos { color: var(--accent); font-size: 0.8rem; font-weight: bold; letter-spacing: 1px; }
+.dz-hot-score { color: var(--text-dim); font-size: 0.58rem; opacity: 0.7; }
+.dz-hot-more-wrap { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 0; }
+.dz-hot-more-wrap .spinner { margin: 0; }
 .dz-decade-note { color: var(--text-dim); font-size: 0.68rem; margin: -4px 0 12px; }
 .dz-curated { margin-top: 18px; }
 .dz-curated .section-header h2 { font-size: 0.85rem; }
@@ -1894,12 +1907,14 @@ body:not(.has-track) #nowplaying { display: none; }
       <div class="deemix-tabs">
         <button class="deemix-tab active" data-deemix-tab="results">Results</button>
         <button class="deemix-tab" data-deemix-tab="genres" style="display:none;">Genres</button>
+        <button class="deemix-tab" data-deemix-tab="hot" style="display:none;">HOT</button>
         <button class="deemix-tab" data-deemix-tab="queue">Queue</button>
         <button class="deemix-tab" data-deemix-tab="downloading">Downloading</button>
         <button class="deemix-tab" data-deemix-tab="downloaded">Downloaded</button>
       </div>
       <div id="deemix-results"></div>
       <div id="deemix-genres" style="display:none;"></div>
+      <div id="deemix-hot" style="display:none;"></div>
       <div id="deemix-queue" style="display:none;"></div>
       <div id="deemix-downloading" style="display:none;"></div>
       <div id="deemix-downloaded" style="display:none;"></div>
@@ -1986,6 +2001,7 @@ const state = {
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
   arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
+  dzHot: { tracks: [], next: 0, genre: null, busy: false }, // Deezer HOT chart (session only, never persisted)
   dzDecades: [], // Deezer genre decade filter: selected decade start years (session only, not persisted)
   quarantine: [], // fp-gate held downloads (GET /fp-api/api/quarantine, admin-only)
   quarantineAdminOnly: false, // last list request got 403 (signed-in user is not an admin)
@@ -2160,7 +2176,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '15';
+const NEONTUNE_BUILD = '16';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -4351,16 +4367,22 @@ function setArlStatus(status) {
 /* The genre browser is only offered while Deezer is connected. 'unknown' is an
    inconclusive check, not a confirmed connection, so it hides the tab too — the
    tab appears once a definitive 'valid' arrives. */
+const DZ_GATED_TABS = ['genres', 'hot'];   // Deezer-catalogue browse tabs, same gate
 function applyDeezerConnectionGate() {
-  const tab = document.querySelector('.deemix-tab[data-deemix-tab="genres"]');
-  if (!tab) return;
   const connected = state.arlStatus === 'valid';
-  const wasActive = tab.classList.contains('active');
-  tab.style.display = connected ? '' : 'none';
-  if (connected || !wasActive) return;
-  // Losing the connection while the genre tab is open: fall back to Results.
-  const genres = $('deemix-genres');
-  if (genres) genres.style.display = 'none';
+  let lostActive = false;
+  DZ_GATED_TABS.forEach(function(name) {
+    const tab = document.querySelector('.deemix-tab[data-deemix-tab="' + name + '"]');
+    if (!tab) return;
+    const wasActive = tab.classList.contains('active');
+    tab.style.display = connected ? '' : 'none';
+    if (connected || !wasActive) return;
+    const pane = $('deemix-' + name);
+    if (pane) pane.style.display = 'none';
+    lostActive = true;
+  });
+  if (!lostActive) return;
+  // Losing the connection while a gated tab is open: fall back to Results.
   const results = document.querySelector('.deemix-tab[data-deemix-tab="results"]');
   if (results) results.click();
 }
@@ -4723,6 +4745,141 @@ async function dzShowGenreKind(id, kind) {
   }
 }
 
+/* ── Deezer HOT chart ──
+   GET /api/deezer/hot pages the chart (global, or /chart/{genre}). 'position'
+   is the chart rank and is continuous across pages; 'rank' is Deezer's
+   lifetime popularity score, shown dim, never as a play count. The service's
+   'next' (null at the end) drives LOAD MORE — Deezer's 'total' is meaningless. */
+let dzHotSeq = 0;              // bumps per request; a stale response (re-scoped meanwhile) is dropped
+let dzHotBuilt = false;
+
+function dzHotGenreName(id) {
+  const g = (dzGenreList || []).find(x => String(x.id) === String(id));
+  return g ? (g.name || '') : '';
+}
+
+function dzHotRow(t) {
+  const pos = Number.isInteger(t.position) ? '#' + t.position : '';
+  const score = typeof t.rank === 'number' && t.rank > 0
+    ? '<span class="dz-hot-score" title="Deezer popularity score (0–1,000,000) — not a play count">'
+      + (t.rank >= 1000 ? Math.round(t.rank / 1000) + 'k' : t.rank) + '</span>'
+    : '';
+  return '<div class="dz-hot-row"><div class="dz-hot-rankcol"><span class="dz-hot-pos">' + pos + '</span>' + score + '</div>'
+    + dzTrackRow(t, false) + '</div>';
+}
+
+function dzHotRenderTitle() {
+  const el = $('dz-hot-title');
+  if (!el) return;
+  const name = state.dzHot.genre != null ? dzHotGenreName(state.dzHot.genre) : '';
+  el.textContent = 'DEEZER HOT' + (name ? ' — ' + name.toUpperCase() : '');
+}
+
+function dzHotRenderGenreSelect() {
+  const sel = $('dz-hot-genre');
+  if (!sel) return;
+  const cur = state.dzHot.genre != null ? String(state.dzHot.genre) : '';
+  sel.innerHTML = '<option value="">All</option>' + (dzGenreList || []).map(function(g) {
+    return '<option value="' + esc(String(g.id)) + '">' + esc(g.name || String(g.id)) + '</option>';
+  }).join('');
+  sel.value = cur;
+  dzHotRenderTitle();
+}
+
+function dzHotRenderMore() {
+  const wrap = $('dz-hot-more-wrap');
+  if (!wrap) return;
+  const h = state.dzHot;
+  const hasRows = h.tracks.length > 0;
+  // While a first page loads the list itself shows the spinner; LOAD MORE is for page 2+.
+  wrap.style.display = (h.next != null && hasRows) || (h.busy && hasRows) ? 'flex' : 'none';
+  const btn = $('dz-hot-more');
+  btn.disabled = h.busy;
+  btn.style.display = h.next != null ? '' : 'none';
+  $('dz-hot-more-spin').innerHTML = h.busy ? spinner() : '';
+}
+
+/* The genre list is the one the Genres tab loads (dzLoadGenres / dzGenreList) —
+   no second fetch path. Poll briefly while that load is in flight. */
+function dzHotEnsureGenres() {
+  if (dzGenreList) { dzHotRenderGenreSelect(); return; }
+  const wait = dzGenreLoading ? new Promise(r => setTimeout(r, 400)) : dzLoadGenres();
+  wait.then(function() {
+    if (dzGenreList) dzHotRenderGenreSelect();
+    else if (dzGenreLoading) dzHotEnsureGenres();
+    // else: load failed (dzLoadGenres already toasted) — the selector stays "All" only.
+  });
+}
+
+function dzOpenHot() {
+  const box = $('deemix-hot');
+  const h = state.dzHot;
+  if (!dzHotBuilt) {
+    box.innerHTML = '<div class="dz-hot-head"><h2 class="deemix-genre-title" id="dz-hot-title">DEEZER HOT</h2>'
+      + '<select class="dz-hot-select" id="dz-hot-genre" aria-label="Chart scope"><option value="">All</option></select></div>'
+      + '<div id="dz-hot-list"></div>'
+      + '<div class="dz-hot-more-wrap" id="dz-hot-more-wrap" style="display:none;">'
+      + '<button class="deemix-search-btn" id="dz-hot-more">LOAD MORE</button><span id="dz-hot-more-spin"></span></div>';
+    $('dz-hot-genre').addEventListener('change', function() {
+      dzHotSetGenre(this.value === '' ? null : Number(this.value));
+    });
+    $('dz-hot-more').addEventListener('click', function() { dzHotLoad(false); });
+    dzHotBuilt = true;
+    if (h.tracks.length) $('dz-hot-list').innerHTML = h.tracks.map(dzHotRow).join('');
+  }
+  dzHotEnsureGenres();
+  dzHotRenderTitle();
+  dzHotRenderMore();
+  if (!h.tracks.length && h.next === 0 && !h.busy) dzHotLoad(true);
+}
+
+function dzHotSetGenre(genre) {
+  if (genre === state.dzHot.genre) return;
+  state.dzHot.genre = genre;
+  dzHotRenderTitle();
+  dzHotLoad(true);
+}
+
+async function dzHotLoad(reset) {
+  const h = state.dzHot;
+  if (reset) { h.tracks = []; h.next = 0; }
+  else if (h.busy || h.next == null) return;
+  const seq = ++dzHotSeq;
+  const index = h.next;
+  const genre = h.genre;
+  const list = $('dz-hot-list');
+  h.busy = true;
+  if (reset && list) list.innerHTML = spinner();
+  dzHotRenderMore();
+  try {
+    const d = await dzFetch('deezer/hot?limit=100&index=' + index
+      + (genre != null ? '&genre=' + encodeURIComponent(genre) : ''));
+    if (seq !== dzHotSeq) return;
+    if (!d || d.status === 'error') throw new Error((d && d.error) || 'empty response');
+    const page = Array.isArray(d.tracks) ? d.tracks : [];
+    h.tracks = h.tracks.concat(page);
+    h.next = Number.isInteger(d.next) ? d.next : null;
+    if (!list || !list.isConnected) return;
+    if (reset) {
+      list.innerHTML = page.length ? page.map(dzHotRow).join('')
+        : '<p style="text-align:center;color:var(--text-dim);padding:20px;">Nothing in this chart.</p>';
+    } else if (page.length) {
+      list.insertAdjacentHTML('beforeend', page.map(dzHotRow).join(''));
+    }
+  } catch (err) {
+    if (seq !== dzHotSeq) return;
+    // Keep what is already rendered; h.next is unchanged, so LOAD MORE retries the same page.
+    toast('HOT chart failed: ' + err.message, 'error');
+    if (reset && list && list.isConnected) {
+      list.innerHTML = '<p style="color:var(--secondary);padding:8px 20px;">' + esc(err.message)
+        + ' <button class="deemix-search-btn" id="dz-hot-retry">Retry</button></p>';
+      $('dz-hot-retry').addEventListener('click', function() { dzHotLoad(true); });
+    }
+  } finally {
+    if (seq === dzHotSeq) { h.busy = false; dzHotRenderMore(); }
+  }
+}
+
 async function doDeemixSearch(query) {
   const resultsDiv = $('deemix-results');
   resultsDiv.innerHTML = spinner();
@@ -4925,6 +5082,7 @@ async function deemixRowClick(e) {
 }
 $('deemix-results').addEventListener('click', deemixRowClick);
 $('deemix-genres').addEventListener('click', deemixRowClick);
+$('deemix-hot').addEventListener('click', deemixRowClick);
 
 async function pollDownloads() {
   try {
@@ -5046,15 +5204,17 @@ $('deemix-search-input').addEventListener('keydown', function(e) {
 document.querySelectorAll('.deemix-tab').forEach(function(tab) {
   tab.addEventListener('click', function() {
     var target = tab.dataset.deemixTab;
-    if (target === 'genres' && state.arlStatus !== 'valid') return; // gated: not connected
+    if (DZ_GATED_TABS.includes(target) && state.arlStatus !== 'valid') return; // gated: not connected
     document.querySelectorAll('.deemix-tab').forEach(function(t) { t.classList.remove('active'); });
     tab.classList.add('active');
     $('deemix-results').style.display = target === 'results' ? 'block' : 'none';
     $('deemix-genres').style.display = target === 'genres' ? 'block' : 'none';
+    $('deemix-hot').style.display = target === 'hot' ? 'block' : 'none';
     $('deemix-queue').style.display = target === 'queue' ? 'block' : 'none';
     $('deemix-downloading').style.display = target === 'downloading' ? 'block' : 'none';
     $('deemix-downloaded').style.display = target === 'downloaded' ? 'block' : 'none';
     if (target === 'genres') { if (!dzGenreList) dzLoadGenres(); }
+    else if (target === 'hot') dzOpenHot();
     else if (target !== 'results') pollDownloads();
   });
 });
