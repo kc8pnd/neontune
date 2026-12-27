@@ -1079,6 +1079,16 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .deemix-dl-btn:hover { background: rgba(255,170,0,0.1); }
 .deemix-dl-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.deemix-prev-btn {
+  background: none; border: 1px solid var(--primary); border-radius: 4px;
+  color: var(--primary); font-family: var(--font); font-size: 0.65rem;
+  padding: 3px 8px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
+}
+.deemix-prev-btn:hover { background: rgba(0,240,255,0.1); }
+.deemix-prev-btn.playing {
+  border-color: var(--secondary); color: var(--secondary);
+  background: rgba(255,0,170,0.08); box-shadow: 0 0 8px rgba(255,0,170,0.45);
+}
 .deemix-q-item {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
   border-bottom: 1px solid rgba(255,170,0,0.04); font-size: 0.8rem;
@@ -1444,7 +1454,7 @@ body:not(.has-track) #nowplaying { display: none; }
   .nav-logout { padding: 12px 16px; min-height: 44px; }
   .track-play-btn { width: 32px; height: 32px; }
   .track-star-btn { padding: 6px 10px; }
-  .slskd-dl-btn, .deemix-dl-btn { padding: 6px 12px; min-height: 36px; }
+  .slskd-dl-btn, .deemix-dl-btn, .deemix-prev-btn { padding: 6px 12px; min-height: 36px; }
   .np-btn { min-height: 36px; }
   #np-play { min-width: 44px; }
   .sidebar-logo { padding: 20px 16px 16px; }
@@ -2663,6 +2673,7 @@ function applyVolume() {
     : 'ReplayGain: on (' + (gain > 0 ? '+' : '') + gain.toFixed(1) + ' dB)';
 }
 function playCurrent() {
+  dzPreviewStop();
   if (state.queueIndex < 0 || state.queueIndex >= state.albumQueue.length) return;
   const track = state.albumQueue[state.queueIndex];
   const existing = $('np-audio');
@@ -4007,6 +4018,51 @@ function dzDur(sec) {
   return m + ':' + (s < 10 ? '0' : '') + s;
 }
 
+// ── Deezer 30s preview (separate element; never touches #np-audio / queue / RG) ──
+let dzPreviewAudio = null;
+let dzPreviewBtn = null;
+
+function dzPreviewStop() {
+  if (dzPreviewAudio) {
+    dzPreviewAudio.pause();
+    dzPreviewAudio.removeAttribute('src');
+    dzPreviewAudio.load();
+  }
+  if (dzPreviewBtn) {
+    dzPreviewBtn.textContent = '▶';
+    dzPreviewBtn.classList.remove('playing');
+    dzPreviewBtn = null;
+  }
+}
+
+function dzPreview(btn) {
+  const url = btn.dataset.preview;
+  if (!url) return;
+  if (dzPreviewBtn && dzPreviewAudio && dzPreviewAudio.getAttribute('src') === url) {
+    dzPreviewStop();
+    return;
+  }
+  dzPreviewStop();
+  if (!dzPreviewAudio) {
+    dzPreviewAudio = document.createElement('audio');
+    dzPreviewAudio.id = 'dz-preview-audio';
+    dzPreviewAudio.preload = 'none';
+    dzPreviewAudio.addEventListener('ended', dzPreviewStop);
+    document.body.appendChild(dzPreviewAudio);
+  }
+  const audio = dzPreviewAudio;
+  audio.src = url;
+  audio.volume = Math.min(1, Math.max(0, state.volume));
+  dzPreviewBtn = btn;
+  btn.textContent = '⏸';
+  btn.classList.add('playing');
+  audio.play().catch(err => {
+    if (err && err.name === 'AbortError') return; // superseded by a newer preview / stop
+    if (dzPreviewBtn === btn) dzPreviewStop();
+    toast('Preview failed: ' + (err && err.message ? err.message : err), 'error');
+  });
+}
+
 function dzTrackRow(t, inline) {
   const url = t.link || ('https://www.deezer.com/track/' + t.id);
   const artist = t.artist?.name || '';
@@ -4022,6 +4078,9 @@ function dzTrackRow(t, inline) {
     h += '<div class="deemix-artist">' + esc(artist) + (t.album?.title ? ' · ' + esc(t.album.title) : '') + '</div></div>';
   }
   h += '<span class="deemix-dur">' + dzDur(t.duration) + '</span>';
+  if (typeof t.preview === 'string' && t.preview) {
+    h += '<button class="deemix-prev-btn" data-preview="' + esc(t.preview) + '" title="Preview 30s" aria-label="Preview">▶</button>';
+  }
   h += '<button class="deemix-dl-btn" data-url="' + esc(url) + '" data-artist="' + esc(artist)
      + '" data-title="' + esc(t.title || '') + '">DL</button>';
   return h + '</div>';
@@ -4203,6 +4262,12 @@ async function runDzRequest(dl, found) {
 }
 
 $('deemix-results').addEventListener('click', async function(e) {
+  const prev = e.target.closest('.deemix-prev-btn');
+  if (prev) {
+    e.stopPropagation();
+    dzPreview(prev);
+    return;
+  }
   const albumDl = e.target.closest('.deemix-dl-album-btn');
   if (albumDl) {
     e.stopPropagation();
