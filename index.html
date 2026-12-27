@@ -1849,7 +1849,7 @@ body:not(.has-track) #nowplaying { display: none; }
       </div>
       <div class="deemix-tabs">
         <button class="deemix-tab active" data-deemix-tab="results">Results</button>
-        <button class="deemix-tab" data-deemix-tab="genres">Genres</button>
+        <button class="deemix-tab" data-deemix-tab="genres" style="display:none;">Genres</button>
         <button class="deemix-tab" data-deemix-tab="queue">Queue</button>
         <button class="deemix-tab" data-deemix-tab="downloading">Downloading</button>
         <button class="deemix-tab" data-deemix-tab="downloaded">Downloaded</button>
@@ -1941,6 +1941,7 @@ const state = {
   serverUrl: '',
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
+  arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
   pendingReplacements: [], // "Download & replace" choices waiting for the new copy to land
   currentView: 'home',
   albums: [],
@@ -2109,7 +2110,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '12';
+const NEONTUNE_BUILD = '13';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -4152,9 +4153,28 @@ function setArlStatus(status) {
     unknown: 'Deezer ARL: set — verifying with Deezer…',
   };
   if (!labels[status]) status = 'unknown';
+  state.arlStatus = status;
+  applyDeezerConnectionGate();
   el.textContent = labels[status];
   el.classList.toggle('connected', status === 'valid' || status === 'unknown');
   setConnectButton(status);
+}
+
+/* The genre browser is only offered while Deezer is connected. 'unknown' is an
+   inconclusive check, not a confirmed connection, so it hides the tab too — the
+   tab appears once a definitive 'valid' arrives. */
+function applyDeezerConnectionGate() {
+  const tab = document.querySelector('.deemix-tab[data-deemix-tab="genres"]');
+  if (!tab) return;
+  const connected = state.arlStatus === 'valid';
+  const wasActive = tab.classList.contains('active');
+  tab.style.display = connected ? '' : 'none';
+  if (connected || !wasActive) return;
+  // Losing the connection while the genre tab is open: fall back to Results.
+  const genres = $('deemix-genres');
+  if (genres) genres.style.display = 'none';
+  const results = document.querySelector('.deemix-tab[data-deemix-tab="results"]');
+  if (results) results.click();
 }
 
 /* The admin bar's button mirrors the same status as the line above it, so the
@@ -4751,6 +4771,7 @@ $('deemix-search-input').addEventListener('keydown', function(e) {
 document.querySelectorAll('.deemix-tab').forEach(function(tab) {
   tab.addEventListener('click', function() {
     var target = tab.dataset.deemixTab;
+    if (target === 'genres' && state.arlStatus !== 'valid') return; // gated: not connected
     document.querySelectorAll('.deemix-tab').forEach(function(t) { t.classList.remove('active'); });
     tab.classList.add('active');
     $('deemix-results').style.display = target === 'results' ? 'block' : 'none';
