@@ -665,6 +665,47 @@ a:hover { color: var(--secondary); }
   color: var(--text-dim);
 }
 
+/* ── Genre Browser ── */
+.genre-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 32px;
+}
+.genre-card {
+  position: relative;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-left: 3px solid var(--primary);
+  border-radius: 12px;
+  padding: 18px 16px;
+  min-height: 92px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: all 0.3s;
+}
+.genre-card:nth-child(even) { border-left-color: var(--accent); }
+.genre-card:hover {
+  transform: translateY(-4px);
+  border-color: var(--primary);
+  box-shadow: 0 8px 32px rgba(0,240,255,0.2);
+}
+.genre-card h3 {
+  font-size: 0.9rem;
+  letter-spacing: 1px;
+  color: #eee;
+  margin-bottom: 8px;
+}
+.genre-card p {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+.genre-detail-status {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  margin-bottom: 12px;
+}
+
 /* ── TV Scribble (Now Playing) ── */
 /* Until a track plays, hide the bar and give its space back to the page */
 body:not(.has-track) { --nowplaying-h: 0px; }
@@ -1391,6 +1432,14 @@ body:not(.has-track) #nowplaying { display: none; }
   .playlist-card-body { padding: 8px; }
   .playlist-card-body h3 { font-size: 0.75rem; }
 
+  /* Genre grid — 2 columns */
+  .genre-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .genre-card { padding: 12px 10px; min-height: 72px; }
+  .genre-card h3 { font-size: 0.75rem; }
+
   /* Album detail — stack layout */
   .album-detail {
     flex-direction: column;
@@ -1592,6 +1641,10 @@ body:not(.has-track) #nowplaying { display: none; }
         <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/><rect x="14" y="5" width="6" height="6" fill="currentColor"/><rect x="5" y="14" width="6" height="6" fill="currentColor"/><rect x="14" y="14" width="6" height="6" fill="currentColor"/></svg>
         ALBUMS
       </button>
+      <button class="nav-item" data-view="genres">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><rect x="13" y="5" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><rect x="5" y="13" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><polygon points="13,13 17,13 20,16 17,19 13,19" fill="currentColor"/></svg>
+        GENRES
+      </button>
       <button class="nav-item" data-view="artists">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="0.5"/><path d="M4,16 L10,22 L20,22 M14,16 L18,10 L22,10" fill="none" stroke="currentColor" stroke-width="0.5"/></svg>
         ARTISTS
@@ -1680,6 +1733,20 @@ body:not(.has-track) #nowplaying { display: none; }
     <div class="view" id="view-albums">
       <div class="section-header"><h2>Albums</h2><span id="album-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
       <div class="album-grid" id="album-grid"></div>
+    </div>
+
+    <!-- Genre Browser View -->
+    <div class="view" id="view-genres">
+      <div class="section-header"><h2>Genres</h2><span id="genre-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div id="genre-grid" class="genre-grid"></div>
+    </div>
+
+    <!-- Genre Detail View (albums in one bucket) -->
+    <div class="view" id="view-genre-detail">
+      <a href="#" id="genre-back-link" style="display:inline-block;margin-bottom:16px;font-size:0.8rem;color:var(--text-dim);">&#8592; Genres</a>
+      <div class="section-header"><h2 id="genre-detail-name"></h2><span id="genre-detail-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div class="genre-detail-status" id="genre-detail-status"></div>
+      <div class="album-grid" id="genre-albums"></div>
     </div>
 
     <!-- Artist List View -->
@@ -1779,6 +1846,10 @@ body:not(.has-track) #nowplaying { display: none; }
       <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/><rect x="14" y="5" width="6" height="6" fill="currentColor"/><rect x="5" y="14" width="6" height="6" fill="currentColor"/><rect x="14" y="14" width="6" height="6" fill="currentColor"/></svg>
       <span>Albums</span>
     </button>
+    <button class="mbn-item" data-view="genres">
+      <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><rect x="5" y="5" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><rect x="13" y="5" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><rect x="5" y="13" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/><polygon points="13,13 17,13 20,16 17,19 13,19" fill="currentColor"/></svg>
+      <span>Genres</span>
+    </button>
     <button class="mbn-item" data-view="playlists">
       <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="8" x2="20" y2="8" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="16" x2="20" y2="16" stroke="currentColor" stroke-width="0.5"/></svg>
       <span>Playlists</span>
@@ -1855,6 +1926,9 @@ const state = {
   recentlyAdded: [],
   searchSongs: [],
   albumBackView: 'albums',
+  rawGenres: [],   // getGenres result: [{ value, songCount, albumCount }]
+  genreAlbums: [], // albums of the open genre bucket (state.albums stays the ALBUMS tab)
+  genreBucket: null,
   playlistDetailId: null,
   replayGainEnabled: localStorage.getItem('replaygain') !== 'off',
   slskdToken: null,
@@ -1943,7 +2017,8 @@ function toast(msg, type) {
 function switchView(name) {
   state.currentView = name;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-  const navBtn = Array.from(document.querySelectorAll('.nav-item')).find(n => n.dataset.view === name);
+  const navName = name === 'genre-detail' ? 'genres' : name; // genre detail lives under GENRES
+  const navBtn = Array.from(document.querySelectorAll('.nav-item')).find(n => n.dataset.view === navName);
   if (navBtn) navBtn.classList.add('active');
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   const v = $('view-' + name);
@@ -1955,6 +2030,7 @@ function switchView(name) {
   if (name === 'recent') { $('recent-grid').innerHTML = '<div class=\"spinner\"></div>'; loadRecentlyAdded().then(() => renderRecentlyAddedGrid()); }
   if (name === 'latest-artists') { $('latest-artists-grid').innerHTML = spinner(); loadAlbums().then(renderLatestArtists); }
   if (name === 'playlists') renderPlaylistGrid();
+  if (name === 'genres') { $('genre-grid').innerHTML = spinner(); loadGenres().then(renderGenreGrid); }
   if (name === 'deemix') deezerEnterView();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
@@ -1994,13 +2070,13 @@ const _origSwitchView = switchView;
 switchView = function(name) {
   _origSwitchView(name);
   document.querySelectorAll('.mbn-item').forEach(b => {
-    b.classList.toggle('active', b.dataset.view === name);
+    b.classList.toggle('active', b.dataset.view === (name === 'genre-detail' ? 'genres' : name));
   });
 };
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '10';
+const NEONTUNE_BUILD = '11';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2330,6 +2406,131 @@ function renderAlbumGrid() {
   $('album-count').textContent = state.albums.length + ' albums';
 }
 
+/* ── Genre Browser ──
+   Navidrome's raw genre tags are messy (near-duplicates, junk), so they're merged
+   into curated buckets here in the client; the server's tags stay untouched. */
+const GENRE_BUCKETS = {
+  'Pop':                        ['Pop','Pop Music','Pop Rock','Pop-Punk','Punk Pop','Pop Punk','Power Pop','Dance-Pop','Dance Pop','Electropop','Synthpop','Synth-Pop','International Pop','Early Pop','Alt Pop','Alternative Pop','Indie Pop','Jangle Pop','Psychedelic Pop','Bedroom Pop','Country Pop','Rock pop',"ROCK 70's Pop",'Billboard','Billboard Hot 100','Billboard Hot 100 2026','Hot 100'],
+  'Rock':                       ['Rock','Rock Music','Rock & Roll','Rock And Roll','Rockabilly','Classic Rock','Hard Rock','Soft Rock','Southern Rock','Psychedelic Rock'],
+  'Country':                    ['Country','Country Rock','Progressive Country','Traditional Country','Americana'],
+  'Alternative & Indie':        ['Alternative','Alternative Rock','Alternatif et Indé','Indie','Indie Rock','Indietronica','New Wave','Neo-Psychedelia','Britpop'],
+  'Metal':                      ['Metal',"Metal - early 20's",'Industrial Metal','NDH','Tanz-Metal'],
+  'Electronic & Dance':         ['Electronic','Electro','Electro House','Electroclash','French Electro','French House','House','Progressive House','Festival Progressive House','Dance','Techno','Chillstep','Elektro','New Rave'],
+  'Hip Hop & Rap':              ['Hip Hop','Rap','Industrial Hip Hop','New Jack Swing'],
+  'R&B & Soul':                 ['R&B',"R'n'b",'Alternative Rnb','Contemporary R&B','Soul','Pop Soul','Blue-Eyed Soul','Funk','Gospel','Accapellas'],
+  'Jazz':                       ['Jazz','Vocal Jazz','Free Jazz','Avant-Garde Jazz','Swing'],
+  'Blues':                      ['Blues'],
+  'Folk & Singer-Songwriter':   ['Folk','Folk Pop','Indie Folk','Traditional Folk Music','Singer-Songwriter'],
+  'Classical':                  ['Classical','Classical Crossover'],
+  'Christmas & Holiday':        ['Christmas','Christmas Music','Xmas','Kerst','Festive','Holiday','Musiques de Noël'],
+  'Soundtrack & Score':         ['Film Scores','Films','Soundtrack','Games'],
+  'Reggae':                     ['Reggae'],
+  'Latin':                      ['Latin Music'],
+  'World & Asian':              ['Asian Music'],
+  'Industrial':                 ['Industrial'],
+  'Ambient & Chill':            ['Ambiance'],
+  'Other':                      ['N','X','Music','Modern','Faded','Ktya Core'],
+};
+// Reverse map: raw tag -> bucket. Unknown tags fall back to 'Other' (see genreBucketOf).
+const GENRE_TAG_TO_BUCKET = {};
+Object.keys(GENRE_BUCKETS).forEach(bucket => {
+  GENRE_BUCKETS[bucket].forEach(tag => { GENRE_TAG_TO_BUCKET[tag] = bucket; });
+});
+function genreBucketOf(tag) {
+  return GENRE_TAG_TO_BUCKET[tag] || 'Other';
+}
+// bucket -> { name, tags: [raw tags present on the server], songCount, albumCount }
+function genreBucketStats() {
+  const stats = {};
+  (state.rawGenres || []).forEach(g => {
+    if (!g || !g.value) return;
+    const bucket = genreBucketOf(g.value);
+    const s = stats[bucket] || (stats[bucket] = { name: bucket, tags: [], songCount: 0, albumCount: 0 });
+    s.tags.push(g.value);
+    s.songCount += g.songCount || 0;
+    s.albumCount += g.albumCount || 0;
+  });
+  return stats;
+}
+async function loadGenres() {
+  try {
+    const data = await navFetch('getGenres');
+    state.rawGenres = data['subsonic-response']?.genres?.genre || [];
+  } catch (e) {
+    toast('Failed to load genres: ' + e.message, 'error');
+  }
+}
+function renderGenreGrid() {
+  // Only buckets with at least one tag present on the server, so none shows up empty
+  const list = Object.values(genreBucketStats()).sort((a, b) => b.songCount - a.songCount);
+  $('genre-count').textContent = list.length + (list.length === 1 ? ' genre' : ' genres');
+  if (!list.length) {
+    $('genre-grid').innerHTML = '<p style="text-align:center;color:var(--text-dim);">No genres.</p>';
+    return;
+  }
+  // Bucket names go through data-bucket (escaped) rather than inline JS strings
+  $('genre-grid').innerHTML = list.map(b =>
+    '<div class="genre-card" data-bucket="' + esc(b.name) + '">'
+    + '<h3>' + esc(b.name) + '</h3>'
+    + '<p>' + b.albumCount + (b.albumCount === 1 ? ' album' : ' albums') + ' · '
+    + b.songCount + (b.songCount === 1 ? ' track' : ' tracks') + '</p>'
+    + '</div>'
+  ).join('');
+  Array.from($('genre-grid').querySelectorAll('.genre-card')).forEach(card => {
+    card.addEventListener('click', () => openGenre(card.dataset.bucket));
+  });
+}
+const GENRE_FETCH_CONCURRENCY = 6;
+async function openGenre(bucket) {
+  state.genreBucket = bucket;
+  state.genreAlbums = [];
+  // Member tags actually present on the server; fall back to the static list if
+  // getGenres hasn't been loaded (unknown tags present on the server land in 'Other')
+  const present = genreBucketStats()[bucket];
+  const tags = present ? present.tags : (GENRE_BUCKETS[bucket] || []);
+  $('genre-detail-name').textContent = bucket;
+  $('genre-detail-count').textContent = '';
+  $('genre-albums').innerHTML = spinner();
+  const status = $('genre-detail-status');
+  status.textContent = 'loading 0/' + tags.length;
+  switchView('genre-detail');
+
+  const byId = new Map();
+  let done = 0, failed = 0, next = 0, lastErr = null;
+  async function worker() {
+    while (next < tags.length) {
+      const tag = tags[next++];
+      try {
+        const data = await navFetch('getAlbumList2?type=byGenre&genre=' + encodeURIComponent(tag) + '&size=500');
+        (data['subsonic-response']?.albumList2?.album || []).forEach(a => { if (a.id && !byId.has(a.id)) byId.set(a.id, a); });
+      } catch (e) {
+        failed++; lastErr = e; // one tag failing must not sink the whole bucket
+      }
+      done++;
+      if (state.genreBucket === bucket) status.textContent = 'loading ' + done + '/' + tags.length;
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < Math.min(GENRE_FETCH_CONCURRENCY, tags.length); i++) workers.push(worker());
+  await Promise.all(workers);
+  if (state.genreBucket !== bucket) return; // another bucket was opened meanwhile
+
+  const cmp = (x, y) => String(x || '').localeCompare(String(y || ''), undefined, { sensitivity: 'base' });
+  state.genreAlbums = [...byId.values()].sort((a, b) =>
+    cmp(a.artist, b.artist) || cmp(a.name || a.title, b.name || b.title));
+  status.textContent = failed ? failed + ' of ' + tags.length + ' tags failed to load' : '';
+  if (tags.length && failed === tags.length) {
+    toast('Failed to load genre: ' + (lastErr?.message || 'unknown error'), 'error');
+    $('genre-albums').innerHTML = '';
+    return;
+  }
+  const n = state.genreAlbums.length;
+  $('genre-detail-count').textContent = n + (n === 1 ? ' album' : ' albums');
+  $('genre-albums').innerHTML = n
+    ? renderAlbumCards(state.genreAlbums)
+    : '<p style="text-align:center;color:var(--text-dim);">No albums tagged with this genre.</p>';
+}
+
 /* ── Artist List ── */
 function renderArtistGrid(artists) {
   const grid = $('artist-grid');
@@ -2569,7 +2770,9 @@ function handleAlbumClick(albumId, source) {
 function playAlbum(albumId, startIndex) {
   primeAudio(); // iOS: must be called synchronously from user gesture
   if (!state.albums) return;
-  const album = state.albums.find(a => a.id === albumId) || state.albums.find(a => a.id === state.albumDetailId);
+  const album = state.albums.find(a => a.id === albumId)
+    || (state.genreAlbums || []).find(a => a.id === albumId)
+    || state.albums.find(a => a.id === state.albumDetailId);
   // Fetch full album for songs
   (async () => {
     try {
@@ -3101,6 +3304,7 @@ searchMessage('Type to search your library.');
 
 /* ── Back link wiring ── */
 $('album-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView(state.albumBackView); });
+$('genre-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView('genres'); });
 $('playlist-back-link')?.addEventListener('click', e => { e.preventDefault(); switchView('playlists'); });
 /* ── Soulseek / slskd ── */
 
