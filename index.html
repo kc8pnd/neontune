@@ -604,6 +604,7 @@ a:hover { color: var(--secondary); }
 .track-star-btn:hover { color: var(--accent); transform: scale(1.15); }
 .track-star-btn.starred { color: var(--accent); text-shadow: 0 0 8px rgba(255,170,0,0.5); }
 .track-star-btn:disabled { opacity: 0.3; cursor: default; transform: none; }
+.dz-own-star { margin-left: 4px; }
 .track-play-btn {
   background: none;
   border: 1px solid var(--primary);
@@ -2022,6 +2023,7 @@ const state = {
   playlists: [],
   mostPlayed: [],
   favorites: [],
+  dzOwned: {},     // session-only: dzOwnKey(artist, title) -> local song id | null (never localStorage)
   recentlyAdded: [],
   searchSongs: [],
   albumBackView: 'albums',
@@ -2176,7 +2178,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '16';
+const NEONTUNE_BUILD = '17';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -4548,9 +4550,43 @@ function dzTrackRow(t, inline) {
   if (typeof t.preview === 'string' && t.preview) {
     h += '<button class="deemix-prev-btn" data-preview="' + esc(t.preview) + '" title="Preview 30s" aria-label="Preview">▶</button>';
   }
+  h += '<button class="dz-own-star track-star-btn" data-id="" data-dz-artist="' + esc(artist)
+     + '" data-dz-title="' + esc(t.title || '') + '" style="display:none"'
+     + ' title="Add to favorites" aria-label="Add to favorites">&#9734;</button>';
   h += '<button class="deemix-dl-btn" data-url="' + esc(url) + '" data-artist="' + esc(artist)
      + '" data-title="' + esc(t.title || '') + '">DL</button>';
   return h + '</div>';
+}
+
+/* ── Favorite star on Deezer rows that are already in the library ──
+   Each .dz-own-star starts hidden; it is revealed (with the local song id) only
+   when findInLibrary matches the row. Results, including "not owned", are cached
+   for the session. Concurrency is kept at 4: each lookup is one search3 call. */
+function dzOwnKey(artist, title) {
+  return slskdKey(artist || '') + '|' + slskdTrackKey(title || '');
+}
+async function dzResolveOwned() {
+  const slots = Array.from(document.querySelectorAll('.dz-own-star[data-dz-title]:not([data-dz-own-done])'));
+  if (!slots.length) return;
+  const queue = slots.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const el = queue.shift();
+      if (!el.isConnected) continue;
+      el.dataset.dzOwnDone = '1';            // claim it, so a second pass cannot double-look-up
+      const artist = el.dataset.dzArtist || '', title = el.dataset.dzTitle || '';
+      const key = dzOwnKey(artist, title);
+      let id = state.dzOwned[key];
+      if (id === undefined) {
+        try { const s = await findInLibrary(artist, title); id = (s && s.id) ? s.id : null; }
+        catch (e) { id = null; }
+        state.dzOwned[key] = id;
+      }
+      if (id && el.isConnected) { el.dataset.id = id; el.style.display = ''; }
+    }
+  };
+  await Promise.all([0, 1, 2, 3].map(worker));   // concurrency 4
+  syncStarButtons();
 }
 
 function dzAlbumNode(a) {
@@ -4695,6 +4731,7 @@ async function dzLoadCurated(id) {
             + '<span style="color:var(--text-dim);font-size:0.7rem;">Deezer playlist · ' + pl.tracks.length + ' tracks</span></div>'
             + pl.tracks.map(t => dzTrackRow(t, false)).join('');
         }).join('');
+    dzResolveOwned();
   };
   if (cache['curated|' + key]) { render(cache['curated|' + key]); return; }
   box.innerHTML = spinner();
@@ -4726,6 +4763,7 @@ async function dzShowGenreKind(id, kind) {
       ? '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + (dkey ? 'Nothing in this chart for the selected decades.' : 'Nothing in this chart.') + '</p>'
       : kind === 'albums' ? items.map(dzAlbumNode).join('') : items.map(t => dzTrackRow(t, false)).join('');
     pane.dataset.loaded = dkey;
+    if (kind !== 'albums') dzResolveOwned();
   };
   delete pane.dataset.loaded;
   if (cache[ckey]) { delete pane.dataset.loading; render(cache[ckey]); return; }
@@ -4825,7 +4863,7 @@ function dzOpenHot() {
     });
     $('dz-hot-more').addEventListener('click', function() { dzHotLoad(false); });
     dzHotBuilt = true;
-    if (h.tracks.length) $('dz-hot-list').innerHTML = h.tracks.map(dzHotRow).join('');
+    if (h.tracks.length) { $('dz-hot-list').innerHTML = h.tracks.map(dzHotRow).join(''); dzResolveOwned(); }
   }
   dzHotEnsureGenres();
   dzHotRenderTitle();
@@ -4866,6 +4904,7 @@ async function dzHotLoad(reset) {
     } else if (page.length) {
       list.insertAdjacentHTML('beforeend', page.map(dzHotRow).join(''));
     }
+    dzResolveOwned();
   } catch (err) {
     if (seq !== dzHotSeq) return;
     // Keep what is already rendered; h.next is unchanged, so LOAD MORE retries the same page.
@@ -4895,6 +4934,7 @@ async function doDeemixSearch(query) {
     if (albums.length) { h += '<div class="section-header"><h2>Albums</h2></div>'; albums.forEach(a => { h += dzAlbumNode(a); }); }
     if (tracks.length) { h += '<div class="section-header"><h2>Tracks</h2></div>'; tracks.forEach(t => { h += dzTrackRow(t, false); }); }
     resultsDiv.innerHTML = h;
+    dzResolveOwned();
   } catch (err) {
     resultsDiv.innerHTML = '<p style="color:var(--secondary);">' + esc(err.message) + '</p>';
   }
@@ -4937,6 +4977,7 @@ async function dzLoadAlbum(btn) {
     panel.innerHTML = tracks.length ? tracks.map(t => dzTrackRow(t, true)).join('')
       : '<p class="deemix-dim" style="padding:8px 20px;">No tracks.</p>';
     panel.dataset.loaded = '1';
+    dzResolveOwned();
   } catch (err) {
     panel.innerHTML = '<p style="color:var(--secondary);padding:8px 20px;">' + esc(err.message) + '</p>';
   }
@@ -5051,6 +5092,12 @@ async function deemixRowClick(e) {
   if (e.target.closest('.deemix-genre-back')) {
     e.stopPropagation();
     dzRenderGenreGrid();
+    return;
+  }
+  const ownStar = e.target.closest('.dz-own-star');
+  if (ownStar) {
+    e.stopPropagation();
+    if (ownStar.dataset.id) toggleStar(ownStar.dataset.id); // local song id only, never a Deezer id
     return;
   }
   const prev = e.target.closest('.deemix-prev-btn');
