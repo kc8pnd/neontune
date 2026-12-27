@@ -40,6 +40,7 @@ services:
       ARL_FILE: /data/arl
     volumes:
       - /mnt/music/media:/music:rw
+      - /mnt/music/staging:/staging:rw
       - /opt/neontune-deezer:/data:rw
     networks:
       - default
@@ -47,6 +48,25 @@ services:
       # container and does NOT publish 3306 on the host, so the only way to
       # reach it is by joining this network and using the `azuracast` alias.
       - azuracast
+
+  # Fingerprint arrival gate: watches /staging, fingerprints each landed file and
+  # either moves it into the library or quarantines it. Needs chromaprint+ffmpeg.
+  neontune-fp-gate:
+    build:
+      context: .
+      dockerfile: fp_gate.Dockerfile
+    image: neontune-fp-gate:latest
+    container_name: neontune-fp-gate
+    restart: unless-stopped
+    environment:
+      FP_STAGING: /staging
+      FP_LIBRARY: /music
+      FP_DB: /data/fingerprints.db
+      FP_QUARANTINE: /staging/.quarantine
+    volumes:
+      - /mnt/music/staging:/staging:rw
+      - /mnt/music/media:/music:rw
+      - /opt/neontune-deezer:/data:rw
 
 networks:
   azuracast:
