@@ -58,11 +58,15 @@ services:
     image: neontune-fp-gate:latest
     container_name: neontune-fp-gate
     restart: unless-stopped
+    # Quarantine list + actions API, proxied by neontune's nginx at /fp-api/
+    ports:
+      - "9092:9092"
     environment:
       FP_STAGING: /staging
       FP_LIBRARY: /music
       FP_DB: /data/fingerprints.db
       FP_QUARANTINE: /staging/.quarantine
+      FP_HTTP_PORT: 9092
     volumes:
       - /mnt/music/staging:/staging:rw
       - /mnt/music/media:/music:rw

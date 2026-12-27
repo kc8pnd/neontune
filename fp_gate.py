@@ -18,6 +18,16 @@ under its final name.
 Destination already exists -> quarantine "exists". Any exception -> quarantine "error"
 (never deleted). Every decision goes to the `decisions` table and one line on stdout.
 
+A small HTTP API (FP_HTTP_PORT, default 9092, 0 disables) runs in a daemon thread so the
+user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
+
+    GET  /health                  -> {"status":"ok"}
+    GET  /api/quarantine?u=&t=&s= -> {"status":"ok","items":[...]}   (read from the sidecars)
+    POST /api/quarantine/action   -> body {u,t,s,name,action}; action = discard|restore|replace
+
+The list and the actions are admin-only (the list exposes library paths): the caller's Subsonic credentials must pass Navidrome's admin-only
+getScanStatus (same contract as admin_api.py). A client-supplied flag is never trusted.
+
     python3 fp_gate.py [--once]
 """
 import argparse
@@ -26,8 +36,13 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fp_lib
 
@@ -53,6 +68,8 @@ class Config:
         self.settle = float(e("FP_SETTLE", "10"))
         self.poll = float(e("FP_POLL", "5"))
         self.delete_duplicates = env_bool("FP_DELETE_DUPLICATES", False)
+        self.http_port = int(e("FP_HTTP_PORT", "9092"))
+        self.navidrome = e("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
 
 
 def move_file(src, dst):
@@ -337,6 +354,355 @@ class Gate:
             d = os.path.dirname(d)
 
 
+# ── quarantine HTTP API ──────────────────────────────────────────────────────
+# Runs in its own daemon thread. It never touches Gate.conn / Gate.index: every request that
+# writes opens its own short-lived sqlite connection. The gate loop only ever writes INTO the
+# quarantine (and never reads it back), so the two sides do not race over held files.
+
+SIDECAR = ".reason.json"
+CLIENT_NAME = "neontune-fp-gate"
+API_VERSION = "1.16.1"
+NAVIDROME_TIMEOUT = 30
+MAX_BODY = 1024 * 1024  # 1 MiB is far more than any action request needs
+ACTIONS = ("discard", "restore", "replace")
+ACTION_LOCK = threading.Lock()  # one action at a time: no two requests act on one item
+
+
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        Exception.__init__(self, msg)
+        self.code = code
+        self.msg = msg
+
+
+def subsonic_call(base_url, endpoint, u, t, s):
+    """Call a Subsonic endpoint. Returns (status, error_message_or_None). Same as admin_api.py."""
+    query = urllib.parse.urlencode({
+        "u": u, "t": t, "s": s, "v": API_VERSION, "c": CLIENT_NAME, "f": "json",
+    })
+    url = "%s/rest/%s?%s" % (base_url, endpoint, query)
+    try:
+        with urllib.request.urlopen(url, timeout=NAVIDROME_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return "error", str(e)
+    body = data.get("subsonic-response") if isinstance(data, dict) else None
+    if not isinstance(body, dict):
+        return "error", "not a subsonic response"
+    status = body.get("status")
+    if status == "ok":
+        return "ok", None
+    err = body.get("error") or {}
+    return status or "error", err.get("message") if isinstance(err, dict) else str(err)
+
+
+def is_admin(base_url, u, t, s):
+    """getScanStatus is admin-only in Navidrome: "ok" means admin."""
+    status, _ = subsonic_call(base_url, "getScanStatus", u, t, s)
+    return status == "ok"
+
+
+def inside(root, path):
+    """True if realpath(path) is strictly inside realpath(root)."""
+    r = os.path.realpath(root)
+    p = os.path.realpath(path)
+    try:
+        return p != r and os.path.commonpath([r, p]) == r
+    except ValueError:
+        return False
+
+
+def list_quarantine(cfg):
+    """One item per sidecar in the quarantine dir, newest decided_at first. An unreadable
+    sidecar is logged and skipped; it never breaks the list."""
+    qdir = cfg.quarantine
+    try:
+        entries = os.listdir(qdir)
+    except FileNotFoundError:
+        return []
+    items = []
+    for entry in entries:
+        if not entry.endswith(SIDECAR) or entry.startswith("."):
+            continue
+        name = entry[:-len(SIDECAR)]
+        if not name:
+            continue
+        try:
+            with open(os.path.join(qdir, entry), "r", encoding="utf-8") as fh:
+                side = json.load(fh)
+            if not isinstance(side, dict):
+                raise ValueError("sidecar is not a JSON object")
+            m = side.get("matched")
+            matched = None
+            if isinstance(m, dict):
+                mpath = m.get("path")
+                matched = {
+                    "artist": m.get("artist"), "title": m.get("title"), "path": mpath,
+                    # re-checked live: the sidecar's value is from decision time
+                    "exists": bool(isinstance(mpath, str) and os.path.isfile(mpath)),
+                }
+            items.append({
+                "name": name,
+                "reason": side.get("reason"),
+                "score": side.get("score"),
+                "size": side.get("size"),
+                "decided_at": side.get("decided_at"),
+                "original_path": side.get("original_path"),
+                "matched": matched,
+                "message": side.get("message"),
+                "missing_file": not os.path.isfile(os.path.join(qdir, name)),
+            })
+        except Exception as e:
+            log("WARN    skipping unreadable sidecar %s: %s" % (entry, e))
+    items.sort(key=lambda i: str(i.get("decided_at") or ""), reverse=True)
+    return items
+
+
+def resolve_held(cfg, name):
+    """Validate `name` (a held file's name, never a path) and return (held, sidecar_path).
+    Raises ApiError 400 for a bad name, 404 for a missing item."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        raise ApiError(400, "invalid name")
+    if "/" in name or "\\" in name or "\x00" in name or ".." in name or name.startswith("."):
+        raise ApiError(400, "invalid name")
+    if name.endswith(SIDECAR):
+        raise ApiError(400, "invalid name")
+    qreal = os.path.realpath(cfg.quarantine)
+    held = os.path.join(cfg.quarantine, name)
+    side = held + SIDECAR
+    if os.path.dirname(os.path.realpath(held)) != qreal or \
+            os.path.dirname(os.path.realpath(side)) != qreal:
+        raise ApiError(400, "invalid name")
+    if not os.path.isfile(side):
+        raise ApiError(404, "no such quarantined item")
+    if os.path.islink(held) or not os.path.isfile(held):
+        raise ApiError(404, "held file is missing (already acted on?)")
+    return held, side
+
+
+def load_sidecar(side):
+    try:
+        with open(side, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise ApiError(500, "unreadable sidecar: %s" % e)
+    if not isinstance(data, dict):
+        raise ApiError(500, "unreadable sidecar: not a JSON object")
+    return data
+
+
+def reindex(conn, path, old_path=None):
+    """Best effort: put the file now in the library into the index (and drop old_path when the
+    replacement landed under a different name). The gate notices the changed index signature
+    and reloads its in-memory index on its next pass."""
+    try:
+        info = fp_lib.analyze(path)
+        artist, title = fp_lib.read_tags(path)
+        fp_lib.upsert(conn, path, artist, title, info)
+        if old_path and old_path != path:
+            conn.execute("DELETE FROM track WHERE path=?", (old_path,))
+            conn.commit()
+    except Exception as e:
+        log("WARN    %s is in the library but could not be re-indexed: %s" % (path, e))
+
+
+def do_action(cfg, name, action):
+    """Run one quarantine action. Returns the library path it landed at (None for discard)."""
+    if action not in ACTIONS:
+        raise ApiError(400, "action must be one of: %s" % ", ".join(ACTIONS))
+    held, side = resolve_held(cfg, name)
+    meta = load_sidecar(side)
+    reason = meta.get("reason")
+    score = meta.get("score")
+    m = meta.get("matched") if isinstance(meta.get("matched"), dict) else {}
+    matched = m.get("path") if isinstance(m.get("path"), str) else None
+    orig = meta.get("original_path") if isinstance(meta.get("original_path"), str) else held
+    dest = old = None
+
+    if action == "discard":
+        os.unlink(held)
+    elif action == "restore":
+        rel = os.path.relpath(os.path.abspath(orig), cfg.staging) if os.path.isabs(orig) else None
+        if not rel or rel == "." or rel.startswith(".." + os.sep) or rel == ".." or os.path.isabs(rel):
+            raise ApiError(400, "original_path is not inside staging: %r" % orig)
+        dest = os.path.join(cfg.library, rel)
+        if not inside(cfg.library, dest):
+            raise ApiError(400, "destination escapes the library: %r" % dest)
+        if os.path.lexists(dest):
+            raise ApiError(409, "destination already exists: %s" % dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        move_file(held, dest)
+    else:  # replace
+        if not matched:
+            raise ApiError(400, "this item has no matched library file to replace")
+        if not inside(cfg.library, matched) or os.path.islink(matched):
+            raise ApiError(400, "matched file is not inside the library: %r" % matched)
+        if not os.path.isfile(matched):
+            raise ApiError(409, "matched file no longer exists: %s" % matched)
+        # Keep the held file's own extension: a FLAC must not land under a .mp3 name.
+        dest = os.path.splitext(matched)[0] + os.path.splitext(held)[1]
+        if dest == matched:
+            # Never remove the old file first: move_file ends in os.replace(), so the old
+            # content disappears only at the instant the new content is fully in place.
+            move_file(held, dest)
+        else:
+            if os.path.lexists(dest):
+                raise ApiError(409, "destination already exists: %s" % dest)
+            move_file(held, dest)
+            old = matched
+            os.unlink(matched)  # only after the new copy is fully in place
+
+    try:
+        os.unlink(side)
+    except OSError as e:
+        log("WARN    acted on %s but could not remove its sidecar: %s" % (name, e))
+
+    conn = None
+    try:
+        conn = fp_lib.open_db(cfg.db)
+        if dest:
+            reindex(conn, dest, old)
+        try:
+            fp_lib.log_decision(conn, orig, action, reason, score, matched, dest,
+                                "user action on quarantined %s" % name)
+        except Exception as e:
+            log("WARN    could not write decision row: %s" % e)
+    except Exception as e:
+        log("WARN    could not open index %s after %s: %s" % (cfg.db, action, e))
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    line = "%-10s %-9s score=%s  %s" % (
+        action.upper(), reason, "  -  " if score is None else "%.3f" % score, name)
+    if dest:
+        line += "  ->  %s" % dest
+    if action == "replace":
+        line += "  (replaced %s)" % matched
+    log(line)
+    return dest
+
+
+class QuarantineHandler(BaseHTTPRequestHandler):
+    server_version = "neontune-fp-gate/1.0"
+    cfg = None  # set by start_http()
+
+    def _send(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, code, msg):
+        self._send(code, {"status": "error", "error": msg})
+
+    def log_message(self, fmt, *args):
+        log("HTTP    %s %s" % (self.address_string(), fmt % args))
+
+    def do_GET(self):
+        try:
+            path = self.path.split("?", 1)[0]
+            if path == "/health":
+                self._send(200, {"status": "ok"})
+            elif path == "/api/quarantine":
+                # the list exposes file names, library paths and scores: admin-only like the
+                # actions. Missing credentials are a 403 too (nothing to tell an anonymous caller).
+                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                u, t, s = (qs.get(k, [""])[0] for k in ("u", "t", "s"))
+                if not (u and t and s) or not is_admin(self.cfg.navidrome, u, t, s):
+                    log("DENY    list user=%r: admin required" % u)
+                    self._error(403, "admin required")
+                    return
+                self._send(200, {"status": "ok", "items": list_quarantine(self.cfg)})
+            else:
+                self._error(404, "not found")
+        except Exception as e:
+            log("ERROR   GET %s: %s" % (self.path, e))
+            traceback.print_exc()
+            try:
+                self._error(500, "internal error: %s" % e)
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            self._post()
+        except Exception as e:
+            log("ERROR   POST %s: %s" % (self.path, e))
+            traceback.print_exc()
+            try:
+                self._error(500, "internal error: %s" % e)
+            except Exception:
+                pass
+
+    def _post(self):
+        if self.path.split("?", 1)[0] != "/api/quarantine/action":
+            self._error(404, "not found")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            self._error(400, "missing or oversized body")
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._error(400, "invalid JSON")
+            return
+        if not isinstance(req, dict):
+            self._error(400, "invalid JSON")
+            return
+
+        u, t, s = req.get("u"), req.get("t"), req.get("s")
+        if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
+            self._error(400, "u, t and s are required")
+            return
+        if not is_admin(self.cfg.navidrome, u, t, s):
+            log("DENY    user=%r: admin required" % u)
+            self._error(403, "admin required")
+            return
+
+        name, action = req.get("name"), req.get("action")
+        try:
+            with ACTION_LOCK:
+                do_action(self.cfg, name, action)
+        except ApiError as e:
+            log("REJECT  user=%r %s %r: %s" % (u, action, name, e.msg))
+            self._error(e.code, e.msg)
+            return
+        except OSError as e:
+            log("ERROR   user=%r %s %r: %s" % (u, action, name, e))
+            self._error(500, "%s failed: %s" % (action, e.strerror or e))
+            return
+        self._send(200, {"status": "ok", "action": action, "name": name})
+
+
+def start_http(cfg):
+    """Start the quarantine API in a daemon thread. Returns the server, or None if disabled or
+    the port cannot be bound (the gate keeps running either way)."""
+    if cfg.http_port <= 0:
+        log("http: disabled (FP_HTTP_PORT=%s)" % cfg.http_port)
+        return None
+    handler = type("Handler", (QuarantineHandler,), {"cfg": cfg})
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), handler)
+    except OSError as e:
+        log("ERROR   http: cannot listen on :%d (%s); quarantine API disabled" % (cfg.http_port, e))
+        return None
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, name="fp-http", daemon=True).start()
+    log("http: quarantine API listening on :%d (NAVIDROME_URL=%s)" % (cfg.http_port, cfg.navidrome))
+    return server
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="fingerprint arrival gate")
     ap.add_argument("--once", action="store_true", help="one pass over what is ready, then exit")
@@ -365,6 +731,7 @@ def main(argv=None):
         n = gate.run_pass(once=True)
         log("once: %d file(s) decided" % n)
         return 0
+    start_http(cfg)
     while True:
         try:
             gate.run_pass()

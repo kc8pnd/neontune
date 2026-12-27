@@ -1081,6 +1081,36 @@ body:not(.has-track) #nowplaying { display: none; }
 .dup-dialog-actions button.dup-btn-danger { border-color: var(--secondary); color: var(--secondary); }
 .dup-dialog-actions button.dup-btn-danger:hover:not(:disabled) { background: rgba(255,0,170,0.1); box-shadow: 0 0 16px rgba(255,0,170,0.2); }
 .dup-dialog-actions button:disabled { opacity: 0.4; cursor: not-allowed; filter: grayscale(1); }
+/* ── Quarantine (fp-gate held downloads) ── */
+.nav-badge {
+  margin-left: auto; min-width: 20px; padding: 1px 7px; border-radius: 10px;
+  background: rgba(0,240,255,0.1); color: var(--primary); font-size: 0.65rem;
+  letter-spacing: 0; text-align: center; line-height: 1.5;
+}
+.quarantine-note { color: var(--text-dim); font-size: 0.75rem; margin: 0 0 12px; }
+.q-card {
+  display: flex; gap: 16px; align-items: flex-start; justify-content: space-between;
+  padding: 14px 16px; margin-bottom: 10px; background: var(--card-bg);
+  border: 1px solid var(--card-border); border-radius: 10px;
+}
+.q-card.q-missing { opacity: 0.5; }
+.q-info { min-width: 0; flex: 1; }
+.q-name { color: var(--primary); font-weight: bold; overflow-wrap: anywhere; margin-bottom: 6px; }
+.q-tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+.q-reason { font-size: 0.65rem; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--text-dim);
+  color: var(--text-dim); text-transform: uppercase; letter-spacing: 1px; }
+.q-reason.duplicate { border-color: var(--secondary); color: var(--secondary); background: rgba(255,0,170,0.08); }
+.q-reason.related { border-color: var(--accent); color: var(--accent); background: rgba(255,170,0,0.08); }
+.q-meta { color: var(--text-dim); font-size: 0.75rem; overflow-wrap: anywhere; }
+.q-match { color: var(--text); font-size: 0.8rem; margin-bottom: 2px; }
+.q-gone { color: var(--secondary); }
+.q-msg { color: var(--text-dim); font-size: 0.7rem; margin-top: 6px; padding: 6px 8px; background: rgba(0,0,0,0.3);
+  border-radius: 6px; overflow-wrap: anywhere; }
+.q-card .dup-dialog-actions { margin-top: 0; flex-shrink: 0; flex-direction: column; align-items: stretch; }
+@media (max-width: 768px) {
+  .q-card { flex-direction: column; }
+  .q-card .dup-dialog-actions { flex-direction: row; align-self: flex-end; }
+}
 .deemix-search-bar { display: flex; gap: 8px; margin-bottom: 16px; }
 .deemix-search-bar input {
   flex: 1; padding: 10px 14px; background: rgba(0,0,0,0.4);
@@ -1684,6 +1714,11 @@ body:not(.has-track) #nowplaying { display: none; }
         <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="8" x2="20" y2="8" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="0.5"/><line x1="4" y1="16" x2="20" y2="16" stroke="currentColor" stroke-width="0.5"/></svg>
         PLAYLISTS
       </button>
+      <button class="nav-item" data-view="quarantine">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><polygon points="12,4 20,8 20,13 12,20 4,13 4,8" fill="none" stroke="currentColor" stroke-width="1"/><line x1="12" y1="8" x2="12" y2="13" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>
+        QUARANTINE
+        <span class="nav-badge" id="quarantine-badge" style="display:none"></span>
+      </button>
       <button class="nav-item" data-view="soulseek">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="5" cy="7" r="1.5" fill="currentColor"/><circle cx="19" cy="7" r="1.5" fill="currentColor"/><circle cx="5" cy="17" r="1.5" fill="currentColor"/><circle cx="19" cy="17" r="1.5" fill="currentColor"/></svg>
         SOULSEEK
@@ -1752,6 +1787,12 @@ body:not(.has-track) #nowplaying { display: none; }
     <div class="view" id="view-recent">
       <div class="section-header"><h2>Latest Tracks</h2><span id="recent-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
       <div id="recent-grid"></div>
+    </div>
+
+    <!-- Quarantine View: downloads the fingerprint gate held back -->
+    <div class="view" id="view-quarantine">
+      <div class="section-header"><h2>Quarantine</h2><span id="quarantine-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
+      <div id="quarantine-list"></div>
     </div>
 
     <!-- Latest Artists View -->
@@ -1942,6 +1983,10 @@ const state = {
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
   arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
+  quarantine: [], // fp-gate held downloads (GET /fp-api/api/quarantine, admin-only)
+  quarantineAdminOnly: false, // last list request got 403 (signed-in user is not an admin)
+  quarantineError: null,
+  quarantineBusy: false,
   pendingReplacements: [], // "Download & replace" choices waiting for the new copy to land
   currentView: 'home',
   albums: [],
@@ -2066,6 +2111,7 @@ function switchView(name) {
   if (name === 'playlists') renderPlaylistGrid();
   if (name === 'genres') { $('genre-grid').innerHTML = spinner(); loadGenres().then(renderGenreGrid); }
   if (name === 'deemix') deezerEnterView();
+  if (name === 'quarantine') { $('quarantine-list').innerHTML = spinner(); loadQuarantine().then(renderQuarantine); }
 }
 document.querySelectorAll('.nav-item').forEach(b => {
   b.addEventListener('click', () => switchView(b.dataset.view));
@@ -2110,7 +2156,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '13';
+const NEONTUNE_BUILD = '14';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2293,6 +2339,7 @@ async function signIn(serverUrl, auth) {
   renderHome();
   renderAlbumGrid();
   setTimeout(renderArtistIndex, 500);
+  refreshQuarantineBadge();
 }
 // Reloading drops everything belonging to the old user at once: audio, queue,
 // library data, Soulseek session, timers and requests still in flight.
@@ -2735,6 +2782,140 @@ async function deleteTrack(song, btn) {
     btn.disabled = false; btn.textContent = '🗑';
     return false;
   }
+}
+
+/* ── Quarantine ──
+   Downloads the fingerprint arrival gate (neontune-fp-gate) held back instead of
+   moving them into the library. The list (it shows library paths) and every action
+   are admin-only: the gate re-checks u/t/s against Navidrome. A 403 is the normal
+   answer for non-admins, not an error: the list stays empty and the badge hidden. */
+async function loadQuarantine() {
+  if (!state.auth) { // not signed in: nothing to send
+    state.quarantine = [];
+    state.quarantineError = null;
+    state.quarantineAdminOnly = false;
+    setQuarantineBadge();
+    return state.quarantine;
+  }
+  try {
+    var q = '?u=' + encodeURIComponent(state.auth.username)
+          + '&t=' + encodeURIComponent(state.auth.token)
+          + '&s=' + encodeURIComponent(state.auth.salt);
+    const res = await fetch('/fp-api/api/quarantine' + q, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403) {
+      state.quarantine = [];
+      state.quarantineError = null;
+      state.quarantineAdminOnly = true;
+    } else {
+      if (!res.ok || data.status !== 'ok') throw new Error(data.error || ('HTTP ' + res.status));
+      state.quarantine = data.items || [];
+      state.quarantineError = null;
+      state.quarantineAdminOnly = false;
+    }
+  } catch (e) {
+    state.quarantineError = e.message;
+  }
+  setQuarantineBadge();
+  return state.quarantine;
+}
+function setQuarantineBadge() {
+  const b = $('quarantine-badge');
+  const n = (state.quarantine || []).filter(i => !i.missing_file).length;
+  b.textContent = n;
+  b.style.display = n ? '' : 'none';
+}
+async function refreshQuarantineBadge() {
+  if (!state.signedIn) return;
+  await loadQuarantine();
+  // keep an open view in step with the badge
+  if (state.currentView === 'quarantine' && !state.quarantineBusy) renderQuarantine();
+}
+function qHumanName(name) { return String(name || '').split('__').join(' / '); }
+function qTime(s) { return s ? String(s).replace('T', ' ').slice(0, 19) : ''; }
+function renderQuarantine() {
+  const list = $('quarantine-list');
+  const items = state.quarantine || [];
+  if (state.quarantineAdminOnly) {
+    list.innerHTML = '<p class="quarantine-note" style="text-align:center;padding:20px;">Only an admin can view held downloads.</p>';
+    $('quarantine-count').textContent = '';
+    return;
+  }
+  if (state.quarantineError && !items.length) {
+    list.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">Could not load the quarantine: ' + esc(state.quarantineError) + '</p>';
+    $('quarantine-count').textContent = '';
+    return;
+  }
+  const live = items.filter(i => !i.missing_file).length;
+  $('quarantine-count').textContent = live + ' held';
+  if (!items.length) {
+    list.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">Nothing held. Every download made it into the library.</p>';
+    return;
+  }
+  let html = state.isAdmin ? '' : '<p class="quarantine-note">Only an admin can keep, restore or replace held files.</p>';
+  items.forEach((it, i) => {
+    const reason = ['duplicate', 'related'].includes(it.reason) ? it.reason : 'error';
+    const m = it.matched;
+    const tags = ['<span class="q-reason ' + reason + '">' + esc(it.reason || 'error') + '</span>'];
+    if (typeof it.score === 'number') tags.push('<span class="q-meta">' + Math.round(it.score * 100) + '% match</span>');
+    if (it.size) tags.push('<span class="q-meta">' + esc(fmtSize(it.size)) + '</span>');
+    if (it.decided_at) tags.push('<span class="q-meta">held ' + esc(qTime(it.decided_at)) + '</span>');
+    let match = '';
+    if (m && (m.artist || m.title || m.path)) {
+      match = '<div class="q-match">Matches: ' + esc((m.artist || '?') + ' — ' + (m.title || '?')) + '</div>'
+        + '<div class="q-meta">' + esc(m.path || '') + '</div>'
+        + (m.exists ? '' : '<div class="q-meta q-gone">The matched file no longer exists in the library.</div>');
+    }
+    let msg = '';
+    if (it.message) {
+      const t = String(it.message);
+      msg = '<div class="q-msg" title="' + esc(t) + '">' + esc(t.length > 300 ? t.slice(0, 300) + '…' : t) + '</div>';
+    }
+    if (it.missing_file) msg += '<div class="q-meta q-gone">The held file is gone (already handled?); nothing to act on.</div>';
+    const dis = (!state.isAdmin || it.missing_file) ? ' disabled title="' + (state.isAdmin ? 'Held file is missing' : 'Admins only') + '"' : '';
+    let btns = '<button class="dup-btn-dim" data-q="' + i + '" data-action="discard"' + dis + '>Keep existing</button>'
+      + '<button data-q="' + i + '" data-action="restore"' + dis + '>Keep both</button>';
+    if (m && m.exists) btns += '<button class="dup-btn-danger" data-q="' + i + '" data-action="replace"' + dis + '>Replace existing</button>';
+    html += '<div class="q-card' + (it.missing_file ? ' q-missing' : '') + '"><div class="q-info">'
+      + '<div class="q-name">' + esc(qHumanName(it.name)) + '</div>'
+      + '<div class="q-tags">' + tags.join('') + '</div>'
+      + match + msg
+      + '</div><div class="dup-dialog-actions">' + btns + '</div></div>';
+  });
+  list.innerHTML = html;
+  list.querySelectorAll('button[data-action]').forEach(btn => {
+    btn.addEventListener('click', () => quarantineAction(items[parseInt(btn.dataset.q)], btn.dataset.action, btn));
+  });
+}
+async function quarantineAction(item, action, btn) {
+  if (!state.isAdmin || !state.auth || !item || btn.disabled) return;
+  const label = qHumanName(item.name);
+  const m = item.matched || {};
+  if (action === 'discard' && !confirm('Delete the held copy of "' + label + '"?\n\n'
+      + 'The track you already have stays. This cannot be undone.')) return;
+  if (action === 'replace' && !confirm('Replace "' + (m.path || 'the existing file') + '"\nwith the held copy of "' + label + '"?\n\n'
+      + 'The existing file is overwritten. This cannot be undone.')) return;
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = '…';
+  state.quarantineBusy = true;
+  try {
+    const res = await fetch('/fp-api/api/quarantine/action', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
+                             name: item.name, action: action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== 'ok') throw new Error(data.error || ('HTTP ' + res.status));
+    toast(({ discard: 'Deleted held copy: ', restore: 'Kept both: ', replace: 'Replaced with: ' })[action] + label, 'success');
+  } catch (e) {
+    toast('Quarantine ' + action + ' failed: ' + e.message, 'error');
+    btn.disabled = false; btn.textContent = orig;
+  } finally {
+    state.quarantineBusy = false;
+  }
+  await loadQuarantine();
+  renderQuarantine();
 }
 
 /* ── Playback ── */
@@ -4102,6 +4283,9 @@ buildExtFilterBar();
 
 // Start progress bar updater
 setInterval(updateProgress, 500);
+
+// Quarantine badge: a held download nobody notices is the failure this exists to fix
+setInterval(refreshQuarantineBadge, 60000);
 
 /* ── Auto-connect on server change ── */
 let slskdAutoConnectTimer;
