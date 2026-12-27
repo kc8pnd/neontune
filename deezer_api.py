@@ -47,6 +47,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -608,13 +609,13 @@ class TTLCache:
         self._lock = threading.Lock()
         self._data = {}
 
-    def get(self, key):
+    def get(self, key, default=None):
         with self._lock:
             hit = self._data.get(key)
             if hit and hit[0] > time.time():
                 return hit[1]
             self._data.pop(key, None)
-            return None
+            return default
 
     def put(self, key, value):
         with self._lock:
@@ -627,20 +628,27 @@ class TTLCache:
 
 
 _deezer_cache = TTLCache(DEEZER_CACHE_TTL)
+# Album release years never change, so they get their own long-lived cache instead of sharing (and
+# evicting) the 300 s chart cache. Values are the parsed year, or None for "no usable date".
+_album_cache = TTLCache(604800, max_items=4096)   # 7 days
+_genre_name_cache = TTLCache(604800, max_items=256)
+DEEZER_FANOUT = 8   # concurrent /album calls; Deezer allows ~50 requests / 5 s
+CURATED_MAX_TRACKS = 100
 
 
 class DeezerError(Exception):
     pass
 
 
-def deezer_get(path, **params):
-    """GET the public Deezer API, cached. Raises DeezerError."""
+def deezer_get(path, cache=True, **params):
+    """GET the public Deezer API, cached unless cache=False. Raises DeezerError."""
     url = DEEZER_API_BASE + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    hit = _deezer_cache.get(url)
-    if hit is not None:
-        return hit
+    if cache:
+        hit = _deezer_cache.get(url)
+        if hit is not None:
+            return hit
     try:
         with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -649,7 +657,8 @@ def deezer_get(path, **params):
     if isinstance(data, dict) and data.get("error"):
         err = data["error"]
         raise DeezerError(err.get("message", "error") if isinstance(err, dict) else str(err))
-    _deezer_cache.put(url, data)
+    if cache:
+        _deezer_cache.put(url, data)
     return data
 
 
@@ -678,15 +687,170 @@ def deezer_genres():
     return {"genres": [g for g in deezer_get("/genre").get("data", []) if g.get("id")]}
 
 
-def deezer_genre_chart(genre_id, kind, limit=100):
-    """Genre-scoped charts.
+_MISS = object()
+
+
+def deezer_album_year(album_id):
+    """Release year of an album from '/album/{id}' (the only source of release_date), or None.
+
+    Cached for 7 days in _album_cache, including None for an album with no usable date. A failed
+    request is NOT cached, so a transient error does not hide the year for a week.
+    """
+    key = str(album_id)
+    hit = _album_cache.get(key, _MISS)
+    if hit is not _MISS:
+        return hit
+    try:
+        data = deezer_get("/album/%s" % album_id, cache=False)
+    except DeezerError:
+        return None
+    year = None
+    date = data.get("release_date") if isinstance(data, dict) else None
+    if isinstance(date, str) and len(date) >= 4 and date[:4].isdigit():
+        year = int(date[:4]) or None   # Deezer uses 0000-00-00 for "unknown"
+    _album_cache.put(key, year)
+    return year
+
+
+def _album_years(album_ids):
+    """{album_id: year-or-None} for distinct ids, at most DEEZER_FANOUT requests in flight."""
+    ids = list(dict.fromkeys(i for i in album_ids if i is not None))
+    if not ids:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(DEEZER_FANOUT, len(ids))) as pool:
+        return dict(zip(ids, pool.map(deezer_album_year, ids)))
+
+
+def _in_decades(year, decades):
+    # Unknown year is kept: never silently drop a result we cannot date.
+    return year is None or (year // 10 * 10) in decades
+
+
+def deezer_genre_chart(genre_id, kind, limit=100, decades=None):
+    """Genre-scoped charts, optionally filtered to decades (list of start years, e.g. [1990]).
 
     NOTE: '/genre/{id}/artists' is broken upstream — it returns the same global artist list for
     every id — and '/genre/{id}/albums|tracks' do not exist at all. The '/chart/{id}/...' routes are
     the ones that actually filter by genre.
+
+    Chart items carry no release_date, so filtering costs one '/album/{id}' per distinct album
+    (cached 7 days). The year is the album's release date — a reissue or compilation counts as its
+    reissue year — so the filter is approximate.
     """
     data = deezer_get("/chart/%s/%s" % (genre_id, kind), limit=limit).get("data", [])
-    return {kind: data}
+    if not decades:
+        return {kind: data}
+    decades = frozenset(decades)
+    key = ("chart-filtered", str(genre_id), kind, limit, tuple(sorted(decades)))
+    hit = _deezer_cache.get(key)
+    if hit is not None:
+        return hit
+    if kind == "albums":
+        album_id = lambda item: item.get("id")
+    else:
+        album_id = lambda item: (item.get("album") or {}).get("id")
+    years = _album_years(album_id(item) for item in data)
+    out = []
+    for item in data:
+        year = years.get(album_id(item))
+        if _in_decades(year, decades):
+            out.append(dict(item, release_year=year))
+    result = {kind: out}
+    _deezer_cache.put(key, result)
+    return result
+
+
+def decade_label(start):
+    """1990 -> '90s', 2000 -> '00s'."""
+    return "%02ds" % (start % 100)
+
+
+def _norm(text):
+    """Case/punctuation-folded words: "90's Hip-Hop & R&B" -> '90s hip hop and r and b'."""
+    text = (text or "").lower().replace("'", "").replace("\u2019", "").replace("&", " and ")
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def _has_phrase(norm_title, phrase):
+    return bool(phrase) and (" %s " % phrase) in (" %s " % norm_title)
+
+
+def deezer_genre_name(genre_id):
+    key = str(genre_id)
+    hit = _genre_name_cache.get(key)
+    if hit is not None:
+        return hit
+    name = deezer_get("/genre/%s" % genre_id).get("name") or ""
+    if name:
+        _genre_name_cache.put(key, name)
+    return name
+
+
+def _pick_playlist(playlists, start, genre_name):
+    """First playlist titled with both the decade and the genre; else the first with the decade.
+
+    A title without the decade token is never picked — it would be labelled as the wrong decade.
+    """
+    decade_tokens = (decade_label(start), "%ds" % start)
+    # "Rap/Hip Hop" -> either half counts as the genre token.
+    genre_tokens = [t for t in (_norm(part) for part in genre_name.split("/")) if t]
+    fallback = None
+    for p in playlists:
+        title = _norm(p.get("title"))
+        if not any(_has_phrase(title, t) for t in decade_tokens):
+            continue
+        if any(_has_phrase(title, g) for g in genre_tokens):
+            return p
+        if fallback is None:
+            fallback = p
+    return fallback
+
+
+def deezer_genre_curated(genre_id, decades):
+    """Deezer's own curated decade playlists for a genre ("90s Metal" etc.).
+
+    One playlist per decade, tracks capped at CURATED_MAX_TRACKS and de-duplicated by track id
+    across decades. A decade with no matching playlist is skipped.
+    """
+    if not decades:
+        return {"playlists": []}
+    genre_name = deezer_genre_name(genre_id)
+    if not genre_name:
+        return {"playlists": []}
+    seen = set()
+    out = []
+    for start in sorted(set(decades)):
+        found = deezer_get("/search/playlist", q="%s %s" % (decade_label(start), genre_name),
+                           limit=25).get("data", [])
+        pl = _pick_playlist(found, start, genre_name)
+        if not pl or not pl.get("id"):
+            continue
+        tracks = deezer_get("/playlist/%s/tracks" % pl["id"],
+                            limit=CURATED_MAX_TRACKS).get("data", [])
+        unique = []
+        for t in tracks[:CURATED_MAX_TRACKS]:
+            tid = t.get("id")
+            if tid is None or tid in seen:
+                continue
+            seen.add(tid)
+            unique.append(t)
+        if unique:
+            out.append({"title": pl.get("title") or "", "id": pl["id"], "decade": start,
+                        "tracks": unique})
+    return {"playlists": out}
+
+
+def parse_decades(raw):
+    """'1990,2000' -> [1990, 2000]. Raises ValueError on anything that is not a decade start."""
+    out = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit() or len(part) != 4 or int(part) % 10 or not 1900 <= int(part) <= 2090:
+            raise ValueError(part)
+        out.append(int(part))
+    return sorted(set(out))
 
 
 def search_deezer(q):
@@ -1239,7 +1403,7 @@ function deleteHist(artist,title,el){
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
 _ID_PATH = re.compile(r"^/api/deezer/(artist|album)/(\d{1,20})$")
-_GENRE_PATH = re.compile(r"^/api/deezer/genre/(\d{1,20})/(albums|tracks)$")
+_GENRE_PATH = re.compile(r"^/api/deezer/genre/(\d{1,20})/(albums|tracks|curated)$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1315,7 +1479,16 @@ class Handler(BaseHTTPRequestHandler):
             self._deezer(lambda _a: deezer_genres(), None)
         elif _GENRE_PATH.match(path):
             _gid, _kind = _GENRE_PATH.match(path).groups()
-            self._deezer(lambda a: deezer_genre_chart(a[0], a[1]), (_gid, _kind))
+            try:
+                _dec = parse_decades(urllib.parse.parse_qs(parsed.query).get("decades", [""])[0])
+            except ValueError:
+                self._error(400, "decades must be comma-separated decade start years, e.g. 1990,2000")
+                return
+            if _kind == "curated":
+                self._deezer(lambda a: deezer_genre_curated(a[0], a[1]), (_gid, _dec))
+            else:
+                self._deezer(lambda a: deezer_genre_chart(a[0], a[1], decades=a[2]),
+                             (_gid, _kind, _dec))
         elif _ID_PATH.match(path):
             kind, item_id = _ID_PATH.match(path).groups()
             self._deezer(deezer_artist if kind == "artist" else deezer_album, item_id)

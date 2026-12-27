@@ -1190,6 +1190,9 @@ body:not(.has-track) #nowplaying { display: none; }
 }
 .deemix-genre-kind:hover { color: var(--text); }
 .deemix-genre-kind.active { border-color: var(--accent); color: var(--accent); background: rgba(255,170,0,0.08); }
+.dz-decade-note { color: var(--text-dim); font-size: 0.68rem; margin: -4px 0 12px; }
+.dz-curated { margin-top: 18px; }
+.dz-curated .section-header h2 { font-size: 0.85rem; }
 .deemix-q-item {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
   border-bottom: 1px solid rgba(255,170,0,0.04); font-size: 0.8rem;
@@ -1983,6 +1986,7 @@ const state = {
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
   arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
+  dzDecades: [], // Deezer genre decade filter: selected decade start years (session only, not persisted)
   quarantine: [], // fp-gate held downloads (GET /fp-api/api/quarantine, admin-only)
   quarantineAdminOnly: false, // last list request got 403 (signed-in user is not an admin)
   quarantineError: null,
@@ -2156,7 +2160,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '14';
+const NEONTUNE_BUILD = '15';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -4528,7 +4532,7 @@ function dzTrackRow(t, inline) {
 }
 
 function dzAlbumNode(a) {
-  const year = a.release_date ? a.release_date.split('-')[0] : '';
+  const year = a.release_date ? a.release_date.split('-')[0] : (a.release_year ? String(a.release_year) : '');
   let h = '<div class="deemix-album-node">';
   h += '<button class="deemix-album-header" data-album-id="' + esc(String(a.id)) + '" aria-expanded="false">';
   h += '<span class="deemix-album-toggle">▶</span>';
@@ -4558,10 +4562,20 @@ function dzArtistNode(a) {
    service). '/genre/{id}/artists' is broken upstream, so there is no
    artists-by-genre view. */
 let dzGenreList = null;        // cached /deezer/genres list
-const dzGenreData = {};        // genre id -> { albums: [...], tracks: [...] }
+const dzGenreData = {};        // genre id -> { 'albums|<decades>': [...], 'tracks|<decades>': [...], 'curated|<decades>': [...] }
 let dzGenreOpen = null;        // id of the genre currently shown, null on the grid
 
 let dzGenreLoading = false;
+
+/* Decade chips. The service takes decade start years; '' = no filter. */
+const DZ_DECADES = ['60s', '70s', '80s', '90s', '00s', '10s', '20s'];
+// 'YYYYs' -> YYYY; 'NNs' -> 19NN, except 00s/10s/20s which are 2000+ (century rolled below 1950).
+function dzDecadeStart(label) {
+  if (/^\d{4}s$/.test(label)) return parseInt(label.slice(0, 4), 10);
+  const y = 1900 + parseInt(label.slice(0, 2), 10);
+  return y < 1950 ? y + 100 : y;
+}
+function dzDecadeKey() { return state.dzDecades.slice().sort().join(','); }
 
 async function dzLoadGenres() {
   const box = $('deemix-genres');
@@ -4605,9 +4619,72 @@ function dzOpenGenre(id, name) {
     + '<div class="deemix-genre-kinds">'
     + '<button class="deemix-genre-kind active" data-genre-kind="albums">Albums</button>'
     + '<button class="deemix-genre-kind" data-genre-kind="tracks">Tracks</button></div>'
+    + '<div class="slskd-ext-filterbar dz-decade-bar">' + DZ_DECADES.map(function(label) {
+        const start = dzDecadeStart(label);
+        return '<span class="slskd-ext-pill dz-pill' + (state.dzDecades.includes(start) ? ' active' : '')
+          + '" data-decade="' + start + '">' + label + '</span>';
+      }).join('') + '</div>'
+    + '<div class="dz-decade-note"></div>'
     + '<div class="deemix-genre-pane" data-genre-pane="albums"></div>'
-    + '<div class="deemix-genre-pane" data-genre-pane="tracks" style="display:none;"></div>';
+    + '<div class="deemix-genre-pane" data-genre-pane="tracks" style="display:none;"></div>'
+    + '<div class="dz-curated"></div>';
+  dzSyncDecadeUi();
   dzShowGenreKind(id, 'albums');
+  dzLoadCurated(id);
+}
+
+function dzSyncDecadeUi() {
+  const box = $('deemix-genres');
+  box.querySelectorAll('.dz-pill').forEach(function(p) {
+    p.classList.toggle('active', state.dzDecades.includes(Number(p.dataset.decade)));
+  });
+  const note = box.querySelector('.dz-decade-note');
+  if (note) note.textContent = state.dzDecades.length
+    ? 'Year filter uses album release dates — reissues and compilations count as their reissue year, so it is approximate.'
+    : '';
+}
+
+function dzToggleDecade(start) {
+  const i = state.dzDecades.indexOf(start);
+  if (i >= 0) state.dzDecades.splice(i, 1); else state.dzDecades.push(start);
+  dzSyncDecadeUi();
+  if (dzGenreOpen == null) return;
+  const active = $('deemix-genres').querySelector('.deemix-genre-kind.active');
+  dzShowGenreKind(dzGenreOpen, active ? active.dataset.genreKind : 'albums');
+  dzLoadCurated(dzGenreOpen);
+}
+
+/* Deezer's own curated decade playlists ("90s Metal"), headed with the
+   playlist title so the source is visible. A failure here only affects this
+   block — never the chart above it, and no toast. */
+async function dzLoadCurated(id) {
+  const box = $('deemix-genres').querySelector('.dz-curated');
+  if (!box) return;
+  const key = dzDecadeKey();
+  box.dataset.want = key;
+  if (!key) { box.innerHTML = ''; return; }
+  const cache = dzGenreData[id] || (dzGenreData[id] = {});
+  const render = function(playlists) {
+    if (box.dataset.want !== key || !box.isConnected) return;
+    box.innerHTML = !playlists.length
+      ? '<p style="color:var(--text-dim);padding:8px 0;font-size:0.75rem;">No curated Deezer playlist found for these decades.</p>'
+      : playlists.map(function(pl) {
+          return '<div class="section-header"><h2>CURATED — ' + esc(pl.title || '') + '</h2>'
+            + '<span style="color:var(--text-dim);font-size:0.7rem;">Deezer playlist · ' + pl.tracks.length + ' tracks</span></div>'
+            + pl.tracks.map(t => dzTrackRow(t, false)).join('');
+        }).join('');
+  };
+  if (cache['curated|' + key]) { render(cache['curated|' + key]); return; }
+  box.innerHTML = spinner();
+  try {
+    const d = await dzFetch('deezer/genre/' + encodeURIComponent(id) + '/curated?decades=' + key);
+    cache['curated|' + key] = (d && d.playlists) || [];
+    render(cache['curated|' + key]);
+  } catch (err) {
+    if (box.dataset.want === key && box.isConnected) {
+      box.innerHTML = '<p style="color:var(--secondary);padding:8px 0;font-size:0.75rem;">Curated playlists failed: ' + esc(err.message) + '</p>';
+    }
+  }
 }
 
 async function dzShowGenreKind(id, kind) {
@@ -4615,26 +4692,34 @@ async function dzShowGenreKind(id, kind) {
   box.querySelectorAll('.deemix-genre-kind').forEach(function(b) { b.classList.toggle('active', b.dataset.genreKind === kind); });
   box.querySelectorAll('.deemix-genre-pane').forEach(function(p) { p.style.display = p.dataset.genrePane === kind ? 'block' : 'none'; });
   const pane = box.querySelector('.deemix-genre-pane[data-genre-pane="' + kind + '"]');
-  if (!pane || pane.dataset.loaded || pane.dataset.loading) return;
+  if (!pane) return;
+  // Pane state is keyed by the decade selection: a chip toggle makes the
+  // loaded/in-flight key stale, so the pane re-fetches; a stale response is dropped.
+  const dkey = dzDecadeKey();
+  if (pane.dataset.loaded === dkey || pane.dataset.loading === dkey) return;
+  const ckey = kind + '|' + dkey;
   const cache = dzGenreData[id] || (dzGenreData[id] = {});
   const render = function(items) {
     pane.innerHTML = !items.length
-      ? '<p style="text-align:center;color:var(--text-dim);padding:20px;">Nothing in this chart.</p>'
+      ? '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + (dkey ? 'Nothing in this chart for the selected decades.' : 'Nothing in this chart.') + '</p>'
       : kind === 'albums' ? items.map(dzAlbumNode).join('') : items.map(t => dzTrackRow(t, false)).join('');
-    pane.dataset.loaded = '1';
+    pane.dataset.loaded = dkey;
   };
-  if (cache[kind]) { render(cache[kind]); return; }
-  pane.dataset.loading = '1';
+  delete pane.dataset.loaded;
+  if (cache[ckey]) { delete pane.dataset.loading; render(cache[ckey]); return; }
+  pane.dataset.loading = dkey;
   pane.innerHTML = spinner();
   try {
-    const d = await dzFetch('deezer/genre/' + encodeURIComponent(id) + '/' + kind);
-    cache[kind] = (d && d[kind]) || [];
-    if (pane.isConnected) render(cache[kind]);
+    const d = await dzFetch('deezer/genre/' + encodeURIComponent(id) + '/' + kind + (dkey ? '?decades=' + dkey : ''));
+    cache[ckey] = (d && d[kind]) || [];
+    if (pane.isConnected && pane.dataset.loading === dkey) render(cache[ckey]);
   } catch (err) {
-    pane.innerHTML = '<p style="color:var(--secondary);padding:8px 20px;">' + esc(err.message) + '</p>';
-    toast('Genre ' + kind + ' failed: ' + err.message, 'error');
+    if (pane.dataset.loading === dkey) {
+      pane.innerHTML = '<p style="color:var(--secondary);padding:8px 20px;">' + esc(err.message) + '</p>';
+      toast('Genre ' + kind + ' failed: ' + err.message, 'error');
+    }
   } finally {
-    delete pane.dataset.loading;
+    if (pane.dataset.loading === dkey) delete pane.dataset.loading;
   }
 }
 
@@ -4798,6 +4883,12 @@ async function deemixRowClick(e) {
   if (genreKind) {
     e.stopPropagation();
     if (dzGenreOpen != null) dzShowGenreKind(dzGenreOpen, genreKind.dataset.genreKind);
+    return;
+  }
+  const decadePill = e.target.closest('.dz-pill[data-decade]');
+  if (decadePill) {
+    e.stopPropagation();
+    dzToggleDecade(Number(decadePill.dataset.decade));
     return;
   }
   if (e.target.closest('.deemix-genre-back')) {
