@@ -84,6 +84,8 @@ pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); 
   border: 1px solid rgba(255,170,0,0.3); border-radius: 4px; padding: 6px 8px; white-space: pre-wrap;
   word-break: break-all; user-select: all; }
 .cmd { margin-top: 6px; text-align: left; }
+.clientlink { margin-top: 14px; font-size: 0.85rem; }
+.clientlink a { color: var(--secondary); text-shadow: 0 0 6px rgba(255,0,170,0.5); }
 </style>
 </head>
 <body>
@@ -171,12 +173,14 @@ pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); 
         <dt>Tracks</dt><dd id="ssTracks">—</dd>
         <dt>Scanning</dt><dd id="ssScan">—</dd>
       </dl>
+      <!--client-link-->
       <button id="ssSettings">SETTINGS</button>
     </div>
   </section>
 
   <!-- ── Settings (admin) ── -->
   <section id="vSettings" class="hide">
+    <!--client-link-->
     <div class="card" id="setCard"></div>
     <div class="card">
       <h2>Users</h2>
@@ -248,12 +252,8 @@ async function api(method, path, body, withAuth = true) {
   }
   return j;
 }
-async function scanStatus() {
-  const r = await fetch('/rest/getScanStatus?f=json&' + credQs());
-  const j = await r.json();
-  const sr = j['subsonic-response'];
-  if (sr.status !== 'ok') throw new Error(sr.error ? sr.error.message : 'scan status failed');
-  return sr.scanStatus;
+async function scanStatus() {   // /api/scan, so progress works even with the Subsonic API off
+  return (await api('GET', '/api/scan')).scanStatus;
 }
 function msg(id, text, ok) { const m = $(id); m.textContent = text || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
 function show(view) {
@@ -369,13 +369,18 @@ const GROUPS = [
     ['scan.watch', 'Detect folder changes', 'Poll folder timestamps and scan when files are added, removed or renamed. In-place tag edits are only seen by the scheduled scan.'],
     ['scan.watch_interval', 'Folder check interval (seconds)', 'How often folder changes are checked.'],
     ['scanner.workers', 'Scanner workers', 'ffprobe processes run in parallel.'],
-    ['analysis.peaks_enabled', 'Waveforms', 'Decode each track once to draw its waveform (a second, slower pass).']]],
+    ['analysis.peaks_enabled', 'Waveforms', 'Decode each track once to draw its waveform (a second, slower pass).'],
+    ['analysis.loudness_enabled', 'Measure loudness', 'Measure each track\u2019s loudness in the same pass (no extra decode) to compute ReplayGain. Measured once per file.']]],
+  ['Connections', [
+    ['api.subsonic_enabled', 'Allow Subsonic API connections', 'Apps such as Symfonium, DSub and the neontune player connect through the Subsonic API. Turning this off disconnects them all; this web page keeps working so you can turn it back on.'],
+    ['ui.client_url', 'Music client link', 'Address of the neontune web player, shown as a link on this page and the status page. Leave empty to hide the link.']]],
   ['Playback', [
     ['transcoding.enabled', 'Transcoding', 'Convert on the fly when a client asks for a lower bitrate or another format.'],
     ['transcoding.default_downsampling_format', 'Default downsampling format', 'Format used when a client asks for a lower bitrate without naming one.'],
     ['transcoding.bitrates', 'Bitrates (kbps)', 'Default bitrate per output format; 0 = lossless.'],
     ['transcoding.max_concurrent', 'Max concurrent transcodes', '0 = no limit.'],
     ['replaygain.enabled', 'ReplayGain', 'Send ReplayGain values to clients.'],
+    ['replaygain.source', 'ReplayGain source', 'computed = Neon-Core\u2019s own loudness measurement (also covers files with no ReplayGain tags), falling back to the tags; tags = only the values written in the files.'],
     ['downloads.enabled', 'Downloads', 'Allow clients to download original files.']]],
 ];
 let settingsDoc = null;
@@ -458,7 +463,11 @@ async function saveSettings() {
     }
   } catch (e) { return msg('setMsg', 'Invalid value: ' + e.message); }
   if (!Object.keys(body).length) return msg('setMsg', 'Nothing changed.', true);
-  try { await api('PUT', '/api/settings', body); await renderSettings(); msg('setMsg', 'Saved: ' + Object.keys(body).join(', '), true); }
+  try {
+    await api('PUT', '/api/settings', body);
+    if ('ui.client_url' in body) { location.reload(); return; }   // the link is rendered by the server
+    await renderSettings(); msg('setMsg', 'Saved: ' + Object.keys(body).join(', '), true);
+  }
   catch (e) { msg('setMsg', e.message); }
 }
 function renderUsers(users) {

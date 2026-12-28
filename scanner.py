@@ -8,10 +8,13 @@ Two passes, in a background thread so the HTTP server keeps serving:
    tracks, artists, genres, album/artist rollups, missing flags and art
    reference counts in ONE transaction, so a client never sees an album whose
    song_count disagrees with its tracks.
-2. **Peaks pass** (`analysis.peaks_enabled`). Decode each present track whose
-   waveform peaks are missing or stale, with fp_lib's decoder and
-   peaks_from_wav, and commit per track. Interrupting it loses nothing: the
-   next pass picks up where this one stopped.
+2. **Analysis pass** (`analysis.peaks_enabled`, `analysis.loudness_enabled`). For each
+   present track whose waveform peaks or loudness measurement is missing or stale:
+   ONE ffmpeg decode with two outputs (fp_lib's mono 11025 Hz WAV for the peaks, and
+   the ebur128 filter on the full-rate audio for integrated loudness / true peak /
+   LRA), committed per track. Then the computed album gains are refreshed.
+   Interrupting it loses nothing: the next pass picks up where this one stopped, and
+   a track already measured is never measured again unless its file changes.
 
 ffprobe returns tag keys in the FILE's own case (`genre` in an MP3, `GENRE` in a
 FLAC). Every lookup here goes through a lower-cased map. A case-sensitive lookup
@@ -429,11 +432,117 @@ def fp_lib_peaks(path):
 
 
 # ---------------------------------------------------------------------------
+# Loudness (SPEC §8.5): ebur128 over the decoded audio → computed ReplayGain
+# ---------------------------------------------------------------------------
+RG_REFERENCE_LUFS = -18.0       # ReplayGain 2.0 reference; what matched the library's loudgain tags
+SILENCE_LUFS = -70.0            # ebur128's absolute gate: I == -70 means "nothing measured"
+
+_EBU_NUM = r"(-?(?:\d+(?:\.\d+)?|inf))"
+
+
+def parse_ebur128(stderr):
+    """Parse ffmpeg's ebur128 SUMMARY block. Returns (lufs, true_peak_dbfs, lra).
+
+    The trap: ebur128 also prints one progress line per frame, and the `I:` on the early
+    ones is the -70 LUFS floor before any audio is measured. A search for the first `I:`
+    returns -70 for every file. So this anchors on the LAST `Summary:` and reads the values
+    after it. Raises ValueError when there is no summary (ffmpeg failed or was cut short).
+    A peak of `-inf` (digital silence) comes back as None."""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    at = stderr.rfind("Summary:")
+    if at < 0:
+        raise ValueError("no ebur128 Summary block in ffmpeg output")
+    tail = stderr[at:]
+
+    def grab(label):
+        m = re.search(r"^\s*" + label + r":\s*" + _EBU_NUM, tail, re.M)
+        if not m:
+            return None
+        v = float(m.group(1))
+        return None if v in (float("inf"), float("-inf")) else v
+    lufs = grab("I")
+    if lufs is None:
+        raise ValueError("ebur128 Summary has no integrated loudness (I:)")
+    return lufs, grab("Peak"), grab("LRA")
+
+
+def track_gain_from_lufs(lufs):
+    """ReplayGain 2.0 track gain in dB: -18 - LUFS, rounded to 0.01. None for silence/unmeasured."""
+    if lufs is None or lufs <= SILENCE_LUFS:
+        return None
+    return round(RG_REFERENCE_LUFS - lufs, 2)
+
+
+def linear_peak(dbfs):
+    """ReplayGain stores peak as a LINEAR ratio (1.0 = full scale), not dB."""
+    if dbfs is None:
+        return None
+    return round(10 ** (dbfs / 20.0), 6)
+
+
+def album_lufs(tracks):
+    """Duration-weighted ENERGY mean of track loudness: E_i = 10^(L_i/10),
+    L = 10*log10(sum(E_i*d_i)/sum(d_i)). An approximation of measuring the album as one stream
+    (BS.1770 gating is applied per track, not over the album). `tracks` = [(lufs, duration)].
+    Tracks without a measurement, silent ones and zero durations are left out."""
+    num = den = 0.0
+    for lufs, dur in tracks:
+        if lufs is None or lufs <= SILENCE_LUFS or not dur or dur <= 0:
+            continue
+        num += (10 ** (lufs / 10.0)) * dur
+        den += dur
+    if den <= 0:
+        return None
+    return 10 * __import__("math").log10(num / den)
+
+
+EBUR128_ARGS = ["-af", "ebur128=peak=true", "-f", "null", "-"]
+
+
+def ffmpeg_loudness(path, timeout=600):
+    """ebur128 over the file on its own (used only when peaks are not also wanted)."""
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", path,
+                          "-map", "0:a:0", *EBUR128_ARGS],
+                         capture_output=True, timeout=timeout, check=True, stdin=subprocess.DEVNULL)
+    return parse_ebur128(out.stderr)
+
+
+def fp_lib_analyze(path, want_peaks, want_loudness, timeout=900):
+    """The default analysis: ONE decode of the file. With both wanted, one ffmpeg run has two
+    outputs: (1) fp_lib's WAV, with exactly fp_lib.decode's options (mono, 11025 Hz, s16le), for
+    byte-identical peaks; (2) ebur128 on the full-rate, all-channel audio. ebur128 does NOT run on
+    the 11025 Hz mono WAV: a mono downmix and the lost high band (which K-weighting boosts) would
+    shift the loudness. Returns {"peaks": (bytes, buckets) | None, "loudness": (lufs, tp, lra) | None}."""
+    import tempfile
+    import fp_lib
+    if want_loudness and not want_peaks:
+        return {"peaks": None, "loudness": ffmpeg_loudness(path)}
+    if want_peaks and not want_loudness:
+        return {"peaks": fp_lib_peaks(path), "loudness": None}
+    fd, wav = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-y", "-i", path,
+             "-map", "0:a:0", "-ac", "1", "-ar", str(fp_lib.SR), "-c:a", "pcm_s16le", wav,
+             "-map", "0:a:0", *EBUR128_ARGS],
+            capture_output=True, timeout=timeout, check=True, stdin=subprocess.DEVNULL)
+        return {"peaks": (fp_lib.peaks_from_wav(wav, fp_lib.PEAK_BUCKETS), fp_lib.PEAK_BUCKETS),
+                "loudness": parse_ebur128(out.stderr)}
+    finally:
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Settings and folders
 # ---------------------------------------------------------------------------
 DEFAULTS = {"library.paths": ["/music"], "library.follow_symlinks": False,
             "library.ignore_dot_folders": True, "scanner.workers": 4, "album.pid": "legacy",
-            "analysis.peaks_enabled": True, "scan.watch": False, "scan.watch_interval": 60,
+            "analysis.peaks_enabled": True, "analysis.loudness_enabled": True, "scan.watch": False, "scan.watch_interval": 60,
             "library.browse_root": "/"}
 
 
@@ -520,11 +629,19 @@ class ScanAborted(Exception):
 
 
 class Scanner:
-    def __init__(self, db_path, probe=None, extract_art=None, decode_peaks=None, clock=time.time):
+    def __init__(self, db_path, probe=None, extract_art=None, decode_peaks=None, clock=time.time,
+                 measure_loudness=None, analyze=None):
         self.db_path = db_path
         self.probe = probe or ffprobe
         self.extract_art = extract_art or ffmpeg_extract_art
         self.decode_peaks = decode_peaks or fp_lib_peaks
+        self.measure_loudness = measure_loudness or ffmpeg_loudness
+        if analyze is not None:
+            self.analyze = analyze
+        elif decode_peaks is None and measure_loudness is None:
+            self.analyze = fp_lib_analyze           # one decode for both (production)
+        else:                                       # tests: compose the injected tools
+            self.analyze = self._composed_analyze
         self.clock = clock
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -626,8 +743,10 @@ class Scanner:
             self.last_result = result
             self._set(scanning=False, phase="peaks")
             settings = read_settings(conn)
-            if settings.get("analysis.peaks_enabled", True):
-                self._peaks_pass(conn, full)
+            want_p = bool(settings.get("analysis.peaks_enabled", True))
+            want_l = bool(settings.get("analysis.loudness_enabled", True))
+            if want_p or want_l:
+                self._analysis_pass(conn, full, want_p, want_l)
             return result
         finally:
             self._set(scanning=False, phase="idle")
@@ -1009,41 +1128,126 @@ class Scanner:
                 conn.execute("DELETE FROM annotation WHERE user_id = ? AND item_type = 'album' AND item_id = ?",
                              (a["user_id"], old))
 
-    # --- peaks pass (resumable) --------------------------------------------
-    def _peaks_pass(self, conn, full):
+    # --- analysis pass: peaks + loudness (resumable) ----------------------
+    def _composed_analyze(self, path, want_peaks, want_loudness):
+        out = {"peaks": None, "loudness": None, "errors": {}}
+        if want_peaks:
+            try:
+                out["peaks"] = self.decode_peaks(path)
+            except Exception as e:  # noqa: BLE001
+                out["errors"]["peaks"] = str(e)[:500]
+        if want_loudness:
+            try:
+                out["loudness"] = self.measure_loudness(path)
+            except Exception as e:  # noqa: BLE001
+                out["errors"]["loudness"] = str(e)[:500]
+        return out
+
+    def _analysis_pass(self, conn, full, want_peaks, want_loudness):
+        """Per present track, work out what is missing and do only that:
+        - stale (size/mtime differ from the analysed ones): everything is redone;
+        - peaks wanted and NULL (and no stored error, or a full scan): peaks;
+        - loudness wanted and never measured (and no stored error, or a full scan): loudness.
+        A measured track is never measured again until its file changes. Each track commits on
+        its own, so an interrupted pass resumes where it stopped."""
         roots = {r[0]: r[1] for r in conn.execute("SELECT id, path FROM music_folder")}
+        f = 1 if full else 0
         todo = conn.execute(
-            "SELECT t.id, t.folder_id, t.path, t.size, t.mtime_ns FROM track t "
+            "SELECT t.id, t.folder_id, t.path, t.size, t.mtime_ns, a.track_id AS have, "
+            " a.analyzed_size, a.analyzed_mtime_ns, a.peaks IS NOT NULL AS has_peaks, a.error, "
+            " a.loudness_at, a.loudness_error FROM track t "
             "LEFT JOIN track_analysis a ON a.track_id = t.id WHERE t.missing = 0 AND ("
             " a.track_id IS NULL OR a.analyzed_size IS NOT t.size OR a.analyzed_mtime_ns IS NOT t.mtime_ns"
-            " OR (a.peaks IS NULL AND (a.error IS NULL OR ?))) ORDER BY t.seq", (1 if full else 0,)).fetchall()
+            " OR (? AND a.peaks IS NULL AND (a.error IS NULL OR ?))"
+            " OR (? AND a.loudness_at IS NULL AND (a.loudness_error IS NULL OR ?))) ORDER BY t.seq",
+            (int(want_peaks), f, int(want_loudness), f)).fetchall()
         self._set(analysisPending=len(todo), analysisDone=0)
         done = 0
-        for r in todo:
-            if self._interrupt_requested():
-                log.info("peaks pass interrupted with %d left; it resumes after the next scan",
-                         len(todo) - done)
-                return
-            path = os.path.join(roots.get(r["folder_id"], ""), r["path"])
-            peaks, buckets, err = None, 1000, None
-            try:
-                peaks, buckets = self.decode_peaks(path)
-            except Exception as e:  # noqa: BLE001 — stored, retried on the next full scan
-                err = str(e)[:500]
-            conn.execute(
-                "INSERT INTO track_analysis(track_id, peaks, buckets, analyzed_size, analyzed_mtime_ns, "
-                "analyzed_at, error) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET "
-                "peaks = excluded.peaks, buckets = excluded.buckets, "
-                "fingerprint = CASE WHEN analyzed_size IS excluded.analyzed_size AND "
-                "  analyzed_mtime_ns IS excluded.analyzed_mtime_ns THEN fingerprint ELSE NULL END, "
-                "sonic_code = CASE WHEN analyzed_size IS excluded.analyzed_size AND "
-                "  analyzed_mtime_ns IS excluded.analyzed_mtime_ns THEN sonic_code ELSE NULL END, "
-                "analyzed_size = excluded.analyzed_size, analyzed_mtime_ns = excluded.analyzed_mtime_ns, "
-                "analyzed_at = excluded.analyzed_at, error = excluded.error",
-                (r["id"], peaks, buckets, r["size"], r["mtime_ns"], int(self.clock()), err))
-            done += 1
-            self._set(analysisPending=len(todo) - done, analysisDone=done)
+        try:
+            for r in todo:
+                if self._interrupt_requested():
+                    log.info("analysis pass interrupted with %d left; it resumes after the next scan",
+                             len(todo) - done)
+                    return
+                self._analyze_one(conn, r, roots, full, want_peaks, want_loudness)
+                done += 1
+                self._set(analysisPending=len(todo) - done, analysisDone=done)
+        finally:
+            if want_loudness:
+                self._album_loudness(conn)
 
+    def _analyze_one(self, conn, r, roots, full, want_peaks, want_loudness):
+        stale = (r["have"] is None or r["analyzed_size"] != r["size"]
+                 or r["analyzed_mtime_ns"] != r["mtime_ns"])
+        do_p = want_peaks and (stale or (not r["has_peaks"] and (r["error"] is None or full)))
+        do_l = want_loudness and (stale or (r["loudness_at"] is None
+                                            and (r["loudness_error"] is None or full)))
+        path = os.path.join(roots.get(r["folder_id"], ""), r["path"])
+        res, errs = {"peaks": None, "loudness": None}, {}
+        if do_p or do_l:
+            try:
+                res = self.analyze(path, do_p, do_l)
+                errs = res.get("errors") or {}
+            except Exception as e:  # noqa: BLE001 — stored, retried on the next full scan
+                msg = str(e)[:500]
+                errs = {k: msg for k, on in (("peaks", do_p), ("loudness", do_l)) if on}
+        now = int(self.clock())
+        cur = conn.execute("SELECT * FROM track_analysis WHERE track_id = ?", (r["id"],)).fetchone()
+        row = dict(cur) if cur is not None and not stale else {}
+        row.update(track_id=r["id"], analyzed_size=r["size"], analyzed_mtime_ns=r["mtime_ns"])
+        if stale:   # the file changed: nothing measured on the old bytes survives
+            row.update(peaks=None, buckets=1000, fingerprint=None, fp_duration=None, sonic_code=None,
+                       error=None, loudness_lufs=None, true_peak_dbfs=None, loudness_range=None,
+                       loudness_at=None, loudness_error=None, rg_track_gain_c=None,
+                       rg_track_peak_c=None, rg_album_gain_c=None, rg_album_peak_c=None)
+        if do_p:
+            pk = res.get("peaks")
+            row["peaks"], row["buckets"] = (pk if pk else (None, row.get("buckets") or 1000))
+            row["error"] = errs.get("peaks")
+            row["analyzed_at"] = now
+        if do_l:
+            ld = res.get("loudness")
+            if ld and "loudness" not in errs:
+                lufs, tp, lra = ld
+                row.update(loudness_lufs=lufs, true_peak_dbfs=tp, loudness_range=lra, loudness_at=now,
+                           loudness_error=None, rg_track_gain_c=track_gain_from_lufs(lufs),
+                           rg_track_peak_c=linear_peak(tp))
+            else:
+                row.update(loudness_error=errs.get("loudness") or "no measurement", loudness_at=None)
+        cols = list(row)
+        conn.execute(
+            f"INSERT INTO track_analysis({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+            f"ON CONFLICT(track_id) DO UPDATE SET "
+            + ", ".join(f"{c} = excluded.{c}" for c in cols if c != "track_id"),
+            [row[c] for c in cols])
+
+    def _album_loudness(self, conn):
+        """rg_album_gain_c / rg_album_peak_c for every album from its present, measured tracks
+        (SPEC §8.5: duration-weighted energy mean — an approximation). One transaction."""
+        rows = conn.execute(
+            "SELECT t.album_id, t.duration, a.track_id, a.loudness_lufs, a.rg_track_peak_c "
+            "FROM track t JOIN track_analysis a ON a.track_id = t.id "
+            "WHERE t.missing = 0 AND a.loudness_at IS NOT NULL").fetchall()
+        by_album = defaultdict(list)
+        for r in rows:
+            by_album[r["album_id"]].append(r)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for album, rs in by_album.items():
+                L = album_lufs([(r["loudness_lufs"], r["duration"]) for r in rs])
+                gain = track_gain_from_lufs(L) if L is not None else None
+                peaks = [r["rg_track_peak_c"] for r in rs if r["rg_track_peak_c"] is not None]
+                peak = max(peaks) if peaks else None
+                conn.executemany("UPDATE track_analysis SET rg_album_gain_c = ?, rg_album_peak_c = ? "
+                                 "WHERE track_id = ?", [(gain, peak, r["track_id"]) for r in rs])
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+
+    # kept for callers/tests that name the old pass
+    def _peaks_pass(self, conn, full):
+        return self._analysis_pass(conn, full, True, False)
 
 def validate_library_paths(value):
     """library.paths: non-empty list of absolute, existing, readable directories, no duplicate,

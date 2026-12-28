@@ -52,7 +52,7 @@ import scanner
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
 SERVER_TYPE = os.environ.get("SERVER_TYPE", "neon-core")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 log = logging.getLogger("neon-core")
 
@@ -157,7 +157,12 @@ CREATE TABLE IF NOT EXISTS track_analysis (
   track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE ON UPDATE CASCADE,
   peaks BLOB, buckets INTEGER NOT NULL DEFAULT 1000, fingerprint TEXT, fp_duration REAL,
   sonic_code BLOB, analyzed_size INTEGER, analyzed_mtime_ns INTEGER, analyzed_at INTEGER,
-  error TEXT);
+  error TEXT,
+  -- loudness measurement (SPEC §8.5): ebur128 over the decoded audio. The tag-derived
+  -- track.rg_* columns are never overwritten; the computed gains sit here beside them.
+  loudness_lufs REAL, true_peak_dbfs REAL, loudness_range REAL, loudness_at INTEGER,
+  loudness_error TEXT, rg_track_gain_c REAL, rg_track_peak_c REAL, rg_album_gain_c REAL,
+  rg_album_peak_c REAL);
 
 CREATE TABLE IF NOT EXISTS "user" (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
@@ -271,6 +276,7 @@ def init_db(db_path, music_dir="/music"):
     with conn:
         _upgrade_v1_user_table(conn)
         conn.executescript(SCHEMA)
+        _upgrade_v3_loudness(conn)
         defaults = {
             "schema_version": str(SCHEMA_VERSION),
             "hmac_secret": secrets.token_hex(32),
@@ -292,6 +298,19 @@ def init_db(db_path, music_dir="/music"):
             conn.execute("INSERT OR IGNORE INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, '')",
                          (k, json.dumps(default), now))
     return conn
+
+
+LOUDNESS_COLUMNS = (("loudness_lufs", "REAL"), ("true_peak_dbfs", "REAL"), ("loudness_range", "REAL"),
+                    ("loudness_at", "INTEGER"), ("loudness_error", "TEXT"), ("rg_track_gain_c", "REAL"),
+                    ("rg_track_peak_c", "REAL"), ("rg_album_gain_c", "REAL"), ("rg_album_peak_c", "REAL"))
+
+
+def _upgrade_v3_loudness(conn):
+    """schema v4: the loudness measurement columns on track_analysis (additive)."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(track_analysis)")}
+    for col, typ in LOUDNESS_COLUMNS:
+        if col not in have:
+            conn.execute(f"ALTER TABLE track_analysis ADD COLUMN {col} {typ}")
 
 
 def _upgrade_v2_track_unique(conn):
@@ -453,6 +472,10 @@ def reset_password(conn, pwkey, username=None):
 # ---------------------------------------------------------------------------
 _DURATION_RE = __import__("re").compile(r"^(\d+[smhd])+$")
 
+# The neontune web client as served by its nginx (cyberpunk.conf, host port 8082). An admin can
+# change or clear it in the settings page; "" hides the link.
+DEFAULT_CLIENT_URL = "http://172.16.16.246:8082/"
+
 SETTINGS_SCHEMA = {
     "scan.schedule": {"type": "duration", "default": "1h"},
     "scan.watch": {"type": "bool", "default": False},
@@ -472,12 +495,17 @@ SETTINGS_SCHEMA = {
     "scanner.workers": {"type": "int", "default": 4, "min": 1, "max": 16},
     "album.pid": {"type": "enum", "default": "legacy", "allowed": ["legacy", "0.65"]},
     "analysis.peaks_enabled": {"type": "bool", "default": True},
+    "analysis.loudness_enabled": {"type": "bool", "default": True},
+    "replaygain.source": {"type": "enum", "default": "computed", "allowed": ["computed", "tags"]},
+    "api.subsonic_enabled": {"type": "bool", "default": True},
+    "ui.client_url": {"type": "url", "default": DEFAULT_CLIENT_URL},
     "scan.watch_interval": {"type": "int", "default": 60, "min": 10, "max": 3600},
     "library.browse_root": {"type": "abspath", "default": "/"},
 }
 # Changing these re-keys or re-roots the library: the change schedules a scan.
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
-                    "library.ignore_dot_folders": False, "album.pid": True}   # True = full scan
+                    "library.ignore_dot_folders": False, "album.pid": True,
+                    "analysis.loudness_enabled": False}   # True = full scan
 
 
 def validate_setting(key, value):
@@ -519,6 +547,16 @@ def validate_setting(key, value):
                 raise ValueError(f"{key}.{fmt} must be in {spec['min']}..{spec['max']} kbps")
             out[fmt] = br
         return out
+    if t == "url":
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+        value = value.strip()
+        if value == "":
+            return ""
+        u = urlsplit(value)
+        if u.scheme not in ("http", "https") or not u.netloc or any(c in value for c in "\x00\r\n<>\"'` "):
+            raise ValueError(f'{key} must be "" or an http(s) URL such as "http://host:8082/"')
+        return value
     if t == "abspath":
         if not isinstance(value, str) or not os.path.isabs(value) or "\x00" in value:
             raise ValueError(f"{key} must be an absolute path")
@@ -939,6 +977,41 @@ class App:
             r = self.db.execute("SELECT v FROM settings WHERE k = 'library.browse_root'").fetchone()
         return json.loads(r[0]) if r else "/"
 
+    def setting(self, key):
+        with self.db_lock:
+            r = self.db.execute("SELECT v FROM settings WHERE k = ?", (key,)).fetchone()
+        return json.loads(r[0]) if r else SETTINGS_SCHEMA[key]["default"]
+
+    def replay_gain_for(self, track_id):
+        """The `replayGain` object for one song, from the settings and the stored values (SPEC §8.2)."""
+        with self.db_lock:
+            t = self.db.execute("SELECT rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak "
+                                "FROM track WHERE id = ?", (track_id,)).fetchone()
+            a = self.db.execute("SELECT rg_track_gain_c, rg_track_peak_c, rg_album_gain_c, rg_album_peak_c "
+                                "FROM track_analysis WHERE track_id = ?", (track_id,)).fetchone()
+        if t is None:
+            raise ApiError(70, "Song not found")
+        return replay_gain_object(dict(t), dict(a) if a else None, source=self.setting("replaygain.source"),
+                                  enabled=self.setting("replaygain.enabled"))
+
+
+def replay_gain_object(tags, computed, source="computed", enabled=True):
+    """SPEC §8.2/§8.5. Per pair (track, album): with source=computed and a computed gain present,
+    serve the computed gain AND the computed (true) peak; otherwise the tag gain and tag peak.
+    Gain and peak always come from the same source. NULL fields are omitted; disabled → {}."""
+    if not enabled:
+        return {}
+    out = {}
+    for kind in ("track", "album"):
+        g, pk = tags.get(f"rg_{kind}_gain"), tags.get(f"rg_{kind}_peak")
+        if source == "computed" and computed and computed.get(f"rg_{kind}_gain_c") is not None:
+            g, pk = computed[f"rg_{kind}_gain_c"], computed.get(f"rg_{kind}_peak_c")
+        if g is not None:
+            out[f"{kind}Gain"] = g
+        if pk is not None:
+            out[f"{kind}Peak"] = pk
+    return out
+
 
 MIN_PASSWORD_LEN = 8
 NO_AUTH = {"getOpenSubsonicExtensions"}
@@ -964,6 +1037,16 @@ def ui_html():
         with open(path, "rb") as f:
             _UI_CACHE.update(mtime=st.st_mtime_ns, data=f.read())
     return _UI_CACHE["data"]
+
+
+def client_link_html(app):
+    """The link to the music client (setting ui.client_url), rendered into the page by the server.
+    Unset, or before onboarding: nothing at all (no dead link)."""
+    url = app.setting("ui.client_url") if app.user_count() else ""
+    if not url:
+        return ""
+    return (f'<div class="clientlink" id="clientLink"><a href={quoteattr(url)} rel="noopener noreferrer">'
+            f'Open the music client &#8594;</a> <span class="hint">{escape(url)}</span></div>')
 
 
 def iso(epoch):
@@ -1119,6 +1202,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.app.settings_doc())
             if path == "/api/settings" and m == "PUT":
                 return self._json(200, self.app.put_settings(body, user))
+            if path == "/api/scan" and m == "GET":     # the web UI's progress poll, works with /rest/ off
+                return self._json(200, {"scanStatus": self.app.scan_status()["scanStatus"]})
             if path == "/api/scan" and m == "POST":
                 full = bool((body or {}).get("fullScan", False)) if isinstance(body, dict) else False
                 return self._json(200, {"scanStatus": self.app.start_scan(full)["scanStatus"]})
@@ -1139,7 +1224,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
 
     def _ui(self):
-        data = ui_html()
+        data = ui_html().replace(b"<!--client-link-->", client_link_html(self.app).encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -1178,6 +1263,12 @@ class Handler(BaseHTTPRequestHandler):
         known = handler is not None or name in TIER_C or name in DISABLED or name in NOT_YET
         if not known:
             return self._status_only(404)
+        if not self.app.setting("api.subsonic_enabled"):
+            # SPEC §6.10: the whole /rest/ surface is off. Subsonic-style failure, code 0
+            # (generic error), HTTP 200, before credentials; /api/ and the web UI are unaffected.
+            return self._send(envelope(error=ApiError(
+                0, "The Subsonic API is disabled on this server (setting api.subsonic_enabled). "
+                   "An admin can turn it back on in the Neon-Core web UI.")), p)
         if name in NO_AUTH:
             return self._send(envelope(handler(p, None)), p)
         try:

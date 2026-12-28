@@ -279,6 +279,14 @@ existing `/rest/` one. Until both exist, call the API directly on the Neon-Core 
 
 **4.8 Web UI.** `http://172.16.16.246:$PORT/` shows the status page (server, version, `/music`, track count), not
 onboarding. `/settings` signs in as `admin` and shows the settings; as `Brady` it says "not an administrator".
+The status and settings pages link to the music client ("Open the music client →", setting `ui.client_url`,
+default `http://172.16.16.246:8082/`); check it opens neontune. **Leave "Allow Subsonic API connections" on**: turning
+it off disconnects Symfonium, neontune and the sidecars (§4.9), by design.
+
+**4.8a Computed ReplayGain** (SPEC §8.5). The loudness measurement runs in the background after the scan, about 22
+minutes for the library; `waveformPending` in `getScanStatus` counts down to 0. Then run the SPEC §11.9 "Computed
+ReplayGain" queries: every present track measured, and computed vs tag gain within 0.1 dB on the tagged tracks.
+`replaygain.source` stays `computed` (default) so the 89 untagged tracks get a gain; `tags` restores the old values.
 
 **4.9 Sidecars still work** (they reach `:4533`, so this applies after cutover only). Delete-track in the admin
 UI succeeds, which exercises `getScanStatus` and `startScan`. The fp-gate quarantine page loads (`ping`). The
