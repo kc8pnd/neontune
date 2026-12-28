@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0a0a1a">
+<meta name="referrer" content="no-referrer">
+<title>NEON●CORE</title>
+<style>
+/* Neon-Core's own page (SPEC §6.8): onboarding, status, settings. Self-contained:
+   inline CSS/JS, no build step, no framework, no external requests. Styled after neontune. */
+:root {
+  --bg: #0a0a1a; --bg2: #1a1a2e; --primary: #00f0ff; --secondary: #ff00aa; --accent: #ffaa00;
+  --text: #c0c0c0; --text-dim: #6a6a8a; --card-bg: rgba(26,26,46,0.7);
+  --card-border: rgba(0,240,255,0.3); --ok: #00ff88; --bad: #ff4466;
+  --font: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { min-height: 100%; font-family: var(--font); color: var(--text);
+  background: linear-gradient(135deg, var(--bg), var(--bg2)); background-attachment: fixed; }
+body::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 9999;
+  background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.12) 2px, rgba(0,0,0,0.12) 4px); }
+main { max-width: 860px; margin: 0 auto; padding: 32px 18px 80px; }
+h1 { font-size: 1.6rem; letter-spacing: 0.2em; color: var(--primary);
+  text-shadow: 0 0 8px var(--primary), 0 0 24px rgba(0,240,255,0.4); margin-bottom: 4px; }
+h1 .dot { color: var(--secondary); text-shadow: 0 0 8px var(--secondary); }
+h2 { font-size: 1rem; color: var(--secondary); letter-spacing: 0.12em; margin: 0 0 12px; text-transform: uppercase; }
+h3 { font-size: 0.85rem; color: var(--accent); letter-spacing: 0.1em; margin: 18px 0 8px; text-transform: uppercase; }
+.sub { color: var(--text-dim); font-size: 0.8rem; margin-bottom: 24px; }
+.card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px;
+  padding: 20px; margin-bottom: 18px; box-shadow: 0 0 18px rgba(0,240,255,0.06); }
+label { display: block; font-size: 0.78rem; color: var(--text-dim); margin: 12px 0 4px; }
+input[type=text], input[type=password], select {
+  width: 100%; padding: 9px 10px; background: rgba(10,10,26,0.9); color: var(--text);
+  border: 1px solid var(--card-border); border-radius: 4px; font-family: var(--font); font-size: 0.9rem; }
+input:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 8px rgba(0,240,255,0.4); }
+button { font-family: var(--font); font-size: 0.82rem; letter-spacing: 0.08em; cursor: pointer;
+  padding: 8px 16px; border-radius: 4px; border: 1px solid var(--primary); color: var(--primary);
+  background: rgba(0,240,255,0.08); margin: 14px 8px 0 0; }
+button:hover { background: rgba(0,240,255,0.18); box-shadow: 0 0 10px rgba(0,240,255,0.4); }
+button.alt { border-color: var(--secondary); color: var(--secondary); background: rgba(255,0,170,0.08); }
+button.small { padding: 4px 10px; margin: 0 0 0 6px; font-size: 0.72rem; }
+button:disabled { opacity: 0.4; cursor: default; }
+.msg { margin-top: 12px; font-size: 0.8rem; min-height: 1em; }
+.msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
+.steps { display: flex; gap: 8px; margin-bottom: 18px; font-size: 0.72rem; }
+.steps span { flex: 1; padding: 6px; border-bottom: 2px solid var(--text-dim); color: var(--text-dim); }
+.steps span.on { border-color: var(--primary); color: var(--primary); }
+.steps span.done { border-color: var(--ok); color: var(--ok); }
+.hint { font-size: 0.75rem; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
+.hint b { color: var(--accent); font-weight: normal; }
+.kv { display: grid; grid-template-columns: 180px 1fr; gap: 6px 12px; font-size: 0.85rem; }
+.kv dt { color: var(--text-dim); } .kv dd { color: var(--text); word-break: break-all; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 0; border-bottom: 1px solid rgba(0,240,255,0.08); }
+.row .what { flex: 1; } .row .what .name { font-size: 0.85rem; }
+.row .what .desc { font-size: 0.72rem; color: var(--text-dim); margin-top: 2px; }
+.row .ctl { min-width: 200px; text-align: right; }
+.row .ctl select, .row .ctl input[type=text] { width: 200px; }
+.tag { display: inline-block; font-size: 0.65rem; padding: 1px 6px; border-radius: 3px; margin-left: 6px;
+  border: 1px solid var(--accent); color: var(--accent); vertical-align: middle; }
+.tag.full { border-color: var(--secondary); color: var(--secondary); }
+.browser { border: 1px solid var(--card-border); border-radius: 4px; max-height: 320px; overflow: auto; margin-top: 8px; }
+.browser .cur { padding: 8px 10px; font-size: 0.78rem; background: rgba(0,240,255,0.06);
+  border-bottom: 1px solid var(--card-border); display: flex; justify-content: space-between; gap: 8px; }
+.browser .d { padding: 7px 10px; font-size: 0.82rem; display: flex; justify-content: space-between;
+  cursor: pointer; border-bottom: 1px solid rgba(0,240,255,0.05); }
+.browser .d:hover { background: rgba(0,240,255,0.08); }
+.browser .d.no { color: var(--text-dim); cursor: default; }
+.browser .d .n { color: var(--accent); font-size: 0.75rem; }
+.bar { height: 6px; background: rgba(0,240,255,0.1); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+.bar i { display: block; height: 100%; width: 30%; background: var(--primary);
+  box-shadow: 0 0 8px var(--primary); animation: slide 1.4s infinite ease-in-out; }
+@keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+.hide { display: none !important; }
+nav { float: right; font-size: 0.75rem; } nav a { color: var(--primary); margin-left: 14px; cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+td { padding: 7px 4px; border-bottom: 1px solid rgba(0,240,255,0.08); }
+td.r { text-align: right; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <nav id="nav" class="hide"><a id="navStatus">STATUS</a><a id="navSettings">SETTINGS</a><a id="navOut">SIGN OUT</a></nav>
+  <h1>NEON<span class="dot">●</span>CORE</h1>
+  <div class="sub" id="sub">music server</div>
+
+  <!-- ── Onboarding (served while the user table is empty) ── -->
+  <section id="vOnboard" class="hide">
+    <div class="steps"><span id="st1">1 · ADMIN ACCOUNT</span><span id="st2">2 · LIBRARY FOLDER</span><span id="st3">3 · SCAN</span></div>
+
+    <div class="card" id="ob1">
+      <h2>Create the admin account</h2>
+      <div class="hint">No users exist yet. This first account is an administrator. This form only works
+        until an account exists; after that it is closed for good.</div>
+      <label for="obUser">Username</label><input type="text" id="obUser" autocomplete="username" maxlength="64">
+      <label for="obPw">Password (at least 8 characters)</label><input type="password" id="obPw" autocomplete="new-password">
+      <label for="obPw2">Confirm password</label><input type="password" id="obPw2" autocomplete="new-password">
+      <button id="obCreate">CREATE ADMIN</button>
+      <div class="msg" id="obMsg1"></div>
+    </div>
+
+    <div class="card hide" id="ob2">
+      <h2>Choose the library folder</h2>
+      <div class="hint">Neon-Core runs in a container and only sees folders mounted into it.
+        The host folder <b>/mnt/music/media</b> is mounted at <b>/music</b>; <b>/data</b> is Neon-Core's own data.
+        Host paths such as /mnt/music/media do not exist in here. The number beside each folder is how many
+        audio files it holds directly.</div>
+      <label for="obPath">Library folder</label><input type="text" id="obPath" value="/music">
+      <div class="browser" id="obBrowser"></div>
+      <button id="obUsePath">USE THIS FOLDER</button>
+      <div class="msg" id="obMsg2"></div>
+    </div>
+
+    <div class="card hide" id="ob3">
+      <h2>Scan the library</h2>
+      <div class="hint">The scan reads tags from every file. You can finish now; it keeps running in the background.</div>
+      <dl class="kv" style="margin-top:14px">
+        <dt>State</dt><dd id="scState">—</dd>
+        <dt>Files seen</dt><dd id="scCount">0</dd>
+        <dt>Folders</dt><dd id="scFolders">0</dd>
+        <dt>Elapsed</dt><dd id="scElapsed">0s</dd>
+      </dl>
+      <div class="bar hide" id="scBar"><i></i></div>
+      <button id="obScan">SCAN NOW</button><button class="alt" id="obFinish">FINISH</button>
+      <div class="msg" id="obMsg3"></div>
+    </div>
+  </section>
+
+  <!-- ── Sign in (admin pages) ── -->
+  <section id="vLogin" class="hide">
+    <div class="card">
+      <h2>Sign in</h2>
+      <div class="hint">Use your Neon-Core (or former Navidrome) account. The password is never stored:
+        the browser keeps a salted token, exactly like the neontune client.</div>
+      <label for="liUser">Username</label><input type="text" id="liUser" autocomplete="username">
+      <label for="liPw">Password</label><input type="password" id="liPw" autocomplete="current-password">
+      <button id="liGo">SIGN IN</button>
+      <div class="msg" id="liMsg"></div>
+      <div class="hint" style="margin-top:14px">Locked out? On the Docker host run
+        <b>docker exec neon-core python3 /app/neon_core.py --reset-password &lt;username&gt;</b>
+        and read the new password from <b>docker logs neon-core</b>.</div>
+    </div>
+  </section>
+
+  <!-- ── Status (served once a user exists) ── -->
+  <section id="vStatus" class="hide">
+    <div class="card">
+      <h2>Server status</h2>
+      <dl class="kv">
+        <dt>Server</dt><dd id="ssName">—</dd>
+        <dt>Version</dt><dd id="ssVer">—</dd>
+        <dt>Library</dt><dd id="ssPath">—</dd>
+        <dt>Tracks</dt><dd id="ssTracks">—</dd>
+        <dt>Scanning</dt><dd id="ssScan">—</dd>
+      </dl>
+      <button id="ssSettings">SETTINGS</button>
+    </div>
+  </section>
+
+  <!-- ── Settings (admin) ── -->
+  <section id="vSettings" class="hide">
+    <div class="card" id="setCard"></div>
+    <div class="card">
+      <h2>Users</h2>
+      <div class="hint">Reset prints a new random password to the server console
+        (<b>docker logs neon-core</b>). It is never shown here.</div>
+      <table id="usersTbl"></table>
+      <div class="msg" id="usMsg"></div>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+// ── md5 + makeAuth: the same code as neontune's index.html (Subsonic token auth) ──
+function md5(str) {
+  const bytes = new TextEncoder().encode(str);
+  const n = bytes.length;
+  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+  words[n >> 2] |= 0x80 << ((n % 4) * 8);
+  words[words.length - 2] = n * 8;
+  const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (let off = 0; off < words.length; off += 16) {
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      const round = i >> 4;
+      let f, g;
+      if (round === 0)      { f = (b & c) | (~b & d); g = i; }
+      else if (round === 1) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+      else if (round === 2) { f = b ^ c ^ d;          g = (3 * i + 5) % 16; }
+      else                  { f = c ^ (b | ~d);       g = (7 * i) % 16; }
+      const k = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+      const sum = (a + f + k + words[off + g]) | 0;
+      const s = shifts[round][i % 4];
+      a = d; d = c; c = b;
+      b = (b + ((sum << s) | (sum >>> (32 - s)))) | 0;
+    }
+    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+  }
+  return Array.from(new Uint8Array(new Uint32Array([a0, b0, c0, d0]).buffer))
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function makeAuth(username, password) {
+  const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+  return { username: username, salt: salt, token: md5(password + salt) };
+}
+
+const $ = id => document.getElementById(id);
+const AUTH_KEY = 'neoncore_auth';   // {username, salt, token}; never the password
+let auth = null;
+try { auth = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (e) { auth = null; }
+function saveAuth(a) { auth = a; if (a) localStorage.setItem(AUTH_KEY, JSON.stringify(a)); else localStorage.removeItem(AUTH_KEY); }
+function credQs() {
+  return auth ? 'u=' + encodeURIComponent(auth.username) + '&t=' + auth.token + '&s=' + auth.salt
+              + '&v=1.16.1&c=neon-core-ui' : '';
+}
+async function api(method, path, body, withAuth = true) {
+  const sep = path.includes('?') ? '&' : '?';
+  const url = path + (withAuth && auth ? sep + credQs() : '');
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch(url, opt);
+  let j = null; try { j = await r.json(); } catch (e) { j = null; }
+  if (!r.ok || (j && j.error)) {
+    const e = new Error((j && j.error && j.error.message) || ('HTTP ' + r.status));
+    e.code = j && j.error ? j.error.code : null; throw e;
+  }
+  return j;
+}
+async function scanStatus() {
+  const r = await fetch('/rest/getScanStatus?f=json&' + credQs());
+  const j = await r.json();
+  const sr = j['subsonic-response'];
+  if (sr.status !== 'ok') throw new Error(sr.error ? sr.error.message : 'scan status failed');
+  return sr.scanStatus;
+}
+function msg(id, text, ok) { const m = $(id); m.textContent = text || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+function show(view) {
+  for (const v of ['vOnboard', 'vLogin', 'vStatus', 'vSettings']) $(v).classList.toggle('hide', v !== view);
+  $('nav').classList.toggle('hide', view === 'vOnboard' || view === 'vLogin' || !auth);
+}
+function el(tag, attrs, ...kids) {   // DOM builder: text always via textContent (no HTML injection)
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+function fmtElapsed(ns) { const s = Math.floor((ns || 0) / 1e9); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
+
+// ── directory browser ──
+async function renderBrowser(boxId, inputId, path) {
+  const box = $(boxId); box.textContent = 'loading…';
+  let d;
+  try { d = await api('GET', '/api/browse?path=' + encodeURIComponent(path || '')); }
+  catch (e) { box.textContent = ''; box.append(el('div', { class: 'cur', text: 'Cannot browse: ' + e.message })); return; }
+  box.textContent = '';
+  $(inputId).value = d.path;
+  const cur = el('div', { class: 'cur' },
+    el('span', { text: d.path + '  ·  ' + d.total + ' audio file' + (d.total === 1 ? '' : 's') + ' here' }),
+    d.parent ? el('button', { class: 'small', text: '↑ UP', onclick: () => renderBrowser(boxId, inputId, d.parent) }) : null);
+  box.append(cur);
+  if (d.mounts && d.mounts.length) box.append(el('div', { class: 'd no', text: 'mounted folders: ' + d.mounts.join('  ') }));
+  for (const x of d.directories) {
+    const row = el('div', { class: 'd' + (x.readable ? '' : ' no') },
+      el('span', { text: (x.symlink ? '↪ ' : '▸ ') + x.name }),
+      el('span', { class: 'n', text: x.readable ? (x.audioCount + ' ♪') : 'unreadable' }));
+    if (x.readable && x.path) row.addEventListener('click', () => renderBrowser(boxId, inputId, x.path));
+    box.append(row);
+  }
+  if (!d.directories.length) box.append(el('div', { class: 'd no', text: '(no subfolders)' }));
+  if (d.truncated) box.append(el('div', { class: 'd no', text: 'showing the first ' + d.cap + ' of ' + d.directoryCount + ' folders' }));
+}
+
+// ── onboarding ──
+function steps(n) {
+  for (let i = 1; i <= 3; i++) {
+    $('st' + i).className = i < n ? 'done' : (i === n ? 'on' : '');
+    $('ob' + i).classList.toggle('hide', i !== n);
+  }
+}
+$('obCreate').onclick = async () => {
+  const u = $('obUser').value.trim(), p = $('obPw').value, p2 = $('obPw2').value;
+  if (!u) return msg('obMsg1', 'Enter a username.');
+  if (!p.trim()) return msg('obMsg1', 'Enter a password.');
+  if (p.length < 8) return msg('obMsg1', 'The password must be at least 8 characters.');
+  if (p !== p2) return msg('obMsg1', 'The passwords do not match.');
+  try {
+    await api('POST', '/api/onboarding', { username: u, password: p, passwordConfirm: p2 }, false);
+    saveAuth(makeAuth(u, p));
+    $('obPw').value = $('obPw2').value = '';
+    steps(2); renderBrowser('obBrowser', 'obPath', '/music');
+  } catch (e) { msg('obMsg1', e.code === 50 ? 'Onboarding is closed: an account already exists. Sign in instead.' : e.message); }
+};
+$('obUsePath').onclick = async () => {
+  try {
+    await api('PUT', '/api/settings', { 'library.paths': [$('obPath').value.trim()] });
+    steps(3);
+  } catch (e) { msg('obMsg2', e.message); }
+};
+let pollTimer = null;
+async function pollScan() {
+  try {
+    const s = await scanStatus();
+    $('scState').textContent = s.scanning ? 'scanning (' + (s.scanType || 'quick') + ')' : (s.error ? 'error: ' + s.error : (s.lastScan ? 'done' : 'idle'));
+    $('scCount').textContent = s.count || 0; $('scFolders').textContent = s.folderCount || 0;
+    $('scElapsed').textContent = fmtElapsed(s.elapsedTime);
+    $('scBar').classList.toggle('hide', !s.scanning);
+    if (!s.scanning && !s.scanQueued) { clearInterval(pollTimer); pollTimer = null; }
+  } catch (e) { msg('obMsg3', e.message); }
+}
+$('obScan').onclick = async () => {
+  try {
+    await api('POST', '/api/scan', { fullScan: false });
+    msg('obMsg3', 'Scan started.', true);
+    if (!pollTimer) pollTimer = setInterval(pollScan, 1000);
+    pollScan();
+  } catch (e) { msg('obMsg3', e.message); }
+};
+$('obFinish').onclick = () => { if (pollTimer) clearInterval(pollTimer); route(); };
+
+// ── sign in ──
+$('liGo').onclick = async () => {
+  const u = $('liUser').value.trim(), p = $('liPw').value;
+  if (!u || !p) return msg('liMsg', 'Enter username and password.');
+  const a = makeAuth(u, p);
+  saveAuth(a);
+  try { await api('GET', '/api/settings'); $('liPw').value = ''; route('settings'); }
+  catch (e) { saveAuth(null); msg('liMsg', e.code === 50 ? 'This account is not an administrator.' : e.message); }
+};
+$('navOut').onclick = () => { saveAuth(null); route(); };
+$('navStatus').onclick = () => route('status');
+$('navSettings').onclick = $('ssSettings').onclick = () => route('settings');
+
+// ── settings ──
+const SCHEDULES = [['', 'Off'], ['15m', 'Every 15 minutes'], ['1h', 'Hourly'], ['6h', 'Every 6 hours'], ['24h', 'Daily']];
+const GROUPS = [
+  ['Library', [
+    ['library.paths', 'Library folders', 'Folders Neon-Core scans, as seen inside the container (/music = host /mnt/music/media).'],
+    ['library.browse_root', 'Folder browser root', 'The folder picker cannot leave this folder.'],
+    ['library.follow_symlinks', 'Follow symlinks', 'Walk into symlinked folders and files while scanning.'],
+    ['library.ignore_dot_folders', 'Ignore hidden folders', 'Skip folders whose name starts with a dot.'],
+    ['album.pid', 'Album grouping rule', 'legacy = Navidrome\u2019s pre-0.65 rule (keeps album IDs); 0.65 merges albums split by release date.']]],
+  ['Scanning', [
+    ['scan.schedule', 'Scan frequency', 'How often a quick scan runs on its own.'],
+    ['scan.watch', 'Detect folder changes', 'Poll folder timestamps and scan when files are added, removed or renamed. In-place tag edits are only seen by the scheduled scan.'],
+    ['scan.watch_interval', 'Folder check interval (seconds)', 'How often folder changes are checked.'],
+    ['scanner.workers', 'Scanner workers', 'ffprobe processes run in parallel.'],
+    ['analysis.peaks_enabled', 'Waveforms', 'Decode each track once to draw its waveform (a second, slower pass).']]],
+  ['Playback', [
+    ['transcoding.enabled', 'Transcoding', 'Convert on the fly when a client asks for a lower bitrate or another format.'],
+    ['transcoding.default_downsampling_format', 'Default downsampling format', 'Format used when a client asks for a lower bitrate without naming one.'],
+    ['transcoding.bitrates', 'Bitrates (kbps)', 'Default bitrate per output format; 0 = lossless.'],
+    ['transcoding.max_concurrent', 'Max concurrent transcodes', '0 = no limit.'],
+    ['replaygain.enabled', 'ReplayGain', 'Send ReplayGain values to clients.'],
+    ['downloads.enabled', 'Downloads', 'Allow clients to download original files.']]],
+];
+let settingsDoc = null;
+function control(key, spec, val) {
+  if (key === 'scan.schedule') {
+    const sel = el('select', { 'data-k': key });
+    const known = SCHEDULES.some(([v]) => v === val);
+    for (const [v, t] of SCHEDULES) sel.append(el('option', { value: v, text: t }));
+    if (!known) sel.append(el('option', { value: val, text: 'Custom: ' + val }));
+    sel.value = val; return sel;
+  }
+  if (spec.type === 'bool') {
+    const sel = el('select', { 'data-k': key });
+    sel.append(el('option', { value: 'true', text: 'On' }), el('option', { value: 'false', text: 'Off' }));
+    sel.value = String(val); return sel;
+  }
+  if (spec.type === 'enum') {
+    const sel = el('select', { 'data-k': key });
+    for (const v of spec.allowed) sel.append(el('option', { value: v, text: v }));
+    sel.value = val; return sel;
+  }
+  if (spec.type === 'paths') {
+    const wrap = el('span');
+    const inp = el('input', { type: 'text', 'data-k': key, id: 'setPaths' });
+    inp.value = (val || []).join(', ');
+    wrap.append(inp, el('button', { class: 'small', text: 'BROWSE', onclick: () => {
+      $('setBrowser').classList.remove('hide'); renderBrowser('setBrowser', 'setPaths', (val || ['/music'])[0]); } }));
+    return wrap;
+  }
+  const inp = el('input', { type: 'text', 'data-k': key });
+  inp.value = typeof val === 'object' ? JSON.stringify(val) : String(val);
+  return inp;
+}
+function readControl(key, spec, e) {
+  const v = e.value.trim();
+  if (spec.type === 'bool') return v === 'true';
+  if (spec.type === 'int') return parseInt(v, 10);
+  if (spec.type === 'paths') return v.split(',').map(s => s.trim()).filter(Boolean);
+  if (spec.type === 'bitrates') return JSON.parse(v);
+  return v;
+}
+function fmtDefault(spec) {
+  const d = spec.default;
+  if (spec.type === 'bool') return d ? 'On' : 'Off';
+  if (d === '') return 'Off';
+  return typeof d === 'object' ? JSON.stringify(d) : String(d);
+}
+async function renderSettings() {
+  settingsDoc = await api('GET', '/api/settings');
+  const card = $('setCard'); card.textContent = '';
+  card.append(el('h2', { text: 'Settings' }),
+    el('div', { class: 'hint', text: 'Tags: “rescan” = saving a change queues a quick scan; “full rescan” = it re-reads every file.' }));
+  const seen = new Set();
+  const addRow = (key, title, desc) => {
+    const spec = settingsDoc.schema[key]; if (!spec) return; seen.add(key);
+    const val = key in settingsDoc.settings ? settingsDoc.settings[key] : spec.default;
+    const r = settingsDoc.rescanOnChange[key];
+    const name = el('div', { class: 'name', text: title });
+    if (r) name.append(el('span', { class: 'tag' + (r === 'full' ? ' full' : ''), text: r === 'full' ? 'full rescan' : 'rescan' }));
+    card.append(el('div', { class: 'row' },
+      el('div', { class: 'what' }, name, el('div', { class: 'desc', text: desc + '  Default: ' + fmtDefault(spec) + '.' })),
+      el('div', { class: 'ctl' }, control(key, spec, val))));
+    if (key === 'library.paths') card.append(el('div', { class: 'browser hide', id: 'setBrowser' }));
+  };
+  for (const [g, rows] of GROUPS) { card.append(el('h3', { text: g })); for (const [k, t, d] of rows) addRow(k, t, d); }
+  const rest = Object.keys(settingsDoc.schema).filter(k => !seen.has(k));
+  if (rest.length) { card.append(el('h3', { text: 'Other' })); for (const k of rest) addRow(k, k, ''); }
+  card.append(el('button', { text: 'SAVE', onclick: saveSettings }),
+    el('button', { class: 'alt', text: 'SCAN NOW', onclick: () => api('POST', '/api/scan', { fullScan: false }).then(() => msg('setMsg', 'Scan started.', true), e => msg('setMsg', e.message)) }),
+    el('div', { class: 'msg', id: 'setMsg' }));
+  renderUsers(settingsDoc.users);
+}
+async function saveSettings() {
+  const body = {};
+  try {
+    for (const e of document.querySelectorAll('#setCard [data-k]')) {
+      const k = e.getAttribute('data-k'), spec = settingsDoc.schema[k];
+      const v = readControl(k, spec, e);
+      if (JSON.stringify(v) !== JSON.stringify(settingsDoc.settings[k])) body[k] = v;
+    }
+  } catch (e) { return msg('setMsg', 'Invalid value: ' + e.message); }
+  if (!Object.keys(body).length) return msg('setMsg', 'Nothing changed.', true);
+  try { await api('PUT', '/api/settings', body); await renderSettings(); msg('setMsg', 'Saved: ' + Object.keys(body).join(', '), true); }
+  catch (e) { msg('setMsg', e.message); }
+}
+function renderUsers(users) {
+  const t = $('usersTbl'); t.textContent = '';
+  for (const u of users) {
+    t.append(el('tr', {},
+      el('td', { text: u.username + (u.isAdmin ? '  (admin)' : '') }),
+      el('td', { class: 'r' },
+        el('button', { class: 'small', text: u.isAdmin ? 'REVOKE ADMIN' : 'MAKE ADMIN', onclick: async () => {
+          try { await api('PUT', '/api/users/' + encodeURIComponent(u.username), { isAdmin: !u.isAdmin }); renderSettings(); }
+          catch (e) { msg('usMsg', e.message); } } }),
+        el('button', { class: 'small alt', text: 'RESET PASSWORD', onclick: async () => {
+          if (!confirm('Reset the password of ' + u.username + '? The new one is printed to docker logs neon-core.')) return;
+          try { const r = await api('POST', '/api/users/' + encodeURIComponent(u.username) + '/reset-password');
+                msg('usMsg', r.message, true); }
+          catch (e) { msg('usMsg', e.message); } } }))));
+  }
+}
+
+// ── routing ──
+async function route(want) {
+  let st;
+  try { st = await api('GET', '/api/state', undefined, false); }
+  catch (e) { $('sub').textContent = 'cannot reach the server: ' + e.message; return; }
+  $('sub').textContent = st.server + ' ' + st.version;
+  if (st.needsOnboarding) { saveAuth(null); show('vOnboard'); steps(1); return; }
+  if (want === 'settings' || location.pathname === '/settings') {
+    if (!auth) { show('vLogin'); return; }
+    try { await renderSettings(); show('vSettings'); }
+    catch (e) { if (e.code === 40 || e.code === 50 || e.code === 10) { saveAuth(null); show('vLogin'); msg('liMsg', e.message); } else $('sub').textContent = e.message; }
+    return;
+  }
+  $('ssName').textContent = st.server; $('ssVer').textContent = st.version;
+  $('ssPath').textContent = (st.libraryPaths || []).join(', ');
+  $('ssTracks').textContent = st.trackCount; $('ssScan').textContent = st.scanning ? 'yes' : 'no';
+  show('vStatus');
+}
+route();
+</script>
+</body>
+</html>

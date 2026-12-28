@@ -59,7 +59,8 @@ compose file `compose.yaml`) and is updated with *Sync from Git*. That has three
    first rehearsal (§1 step 4a) before relying on either.
 
 > **Status of this build:** `neon_core.py` is a **skeleton**. It implements `ping`,
-> `getOpenSubsonicExtensions`, `getScanStatus` and a no-op `startScan`. All other Tier A/B endpoints return
+> `getOpenSubsonicExtensions`, `getScanStatus`, `startScan` (the real scanner), `getWaveform`, the admin API,
+> its own web UI with first-run onboarding (§5), and password reset (§6). All other Tier A/B endpoints return
 > HTTP 501. Rehearsal is safe now. **Do not run §2 Cutover until every check in §4 Verify passes against the
 > rehearsal port.** With the skeleton, checks 4.2–4.5 fail by design.
 
@@ -119,6 +120,11 @@ docker compose run --rm --no-deps \
 docker restart neon-core
 docker logs --tail=20 neon-core            # expect: music dir /music (exists), data dir /data, port 4533
 docker port neon-core                      # expect: 4533/tcp -> 0.0.0.0:4534
+#     Onboarding must be CLOSED now (the migration created the users). Until step 3 ran, the
+#     web UI on :4534 offered "create the admin account" to anyone who could reach the port,
+#     so check nobody used it: needsOnboarding false, and only the 5 Navidrome users exist.
+curl -s http://172.16.16.246:4534/api/state    # expect "needsOnboarding": false
+#     (and the user list in §4.7: exactly admin, Dad, Brady, Liam, gigatest)
 
 # 4a. Once only: find out which NEON_CORE_PORT source wins (the UNKNOWN above).
 #     Leave the Dockhand UI at NEON_CORE_PORT=4534, write a different value into .env, then Sync from Git:
@@ -271,6 +277,58 @@ admin). Keep gating the bar on `getScanStatus` as today: it stays admin-only. Th
 the nginx location in `cyberpunk.conf` that proxies `/neon-api/` → `http://172.16.16.246:4533/api/` next to the
 existing `/rest/` one. Until both exist, call the API directly on the Neon-Core port.
 
-**4.8 Sidecars still work** (they reach `:4533`, so this applies after cutover only). Delete-track in the admin
+**4.8 Web UI.** `http://172.16.16.246:$PORT/` shows the status page (server, version, `/music`, track count), not
+onboarding. `/settings` signs in as `admin` and shows the settings; as `Brady` it says "not an administrator".
+
+**4.9 Sidecars still work** (they reach `:4533`, so this applies after cutover only). Delete-track in the admin
 UI succeeds, which exercises `getScanStatus` and `startScan`. The fp-gate quarantine page loads (`ping`). The
 Deezer page loads (`getScanStatus`).
+
+## 5. Neon-Core's web UI and onboarding
+
+Neon-Core serves its own page at `/` (SPEC §6.8): onboarding while no user exists, then a status page, and an admin
+settings page at `/settings` (scan frequency, "detect folder changes", transcoding, library folders with a folder
+browser, users with make/revoke admin and reset password).
+
+- **Onboarding is reached on Neon-Core's port directly:** `http://172.16.16.246:4534/` during rehearsal
+  (`:4533` after cutover). It is only offered while the user table is empty, i.e. on a fresh install that skips
+  the migration. With the migration (§1 step 3) there are users and onboarding is closed for good.
+- **The folder browser sees the container, not the host.** `/music` inside is `/mnt/music/media` on the host;
+  `/data` is `/mnt/music/neon-core-data`. `/mnt/music/...` does not exist inside the container.
+- **nginx.** `cyberpunk.conf` proxies only `/rest/` today. To reach the UI through nginx (`:8082`), add locations
+  next to the `/rest/` one, pointing at the same upstream (`http://172.16.16.246:4533`): the page itself (for
+  example `location = /neon-core/` → `proxy_pass http://172.16.16.246:4533/;`) and its API
+  (`location /api/` → `proxy_pass http://172.16.16.246:4533/api/;`, or the `/neon-api/` prefix from §4.7, in which
+  case the page's `/api/` calls need that prefix too). The page uses absolute `/api/` and `/rest/` paths, so it
+  works as-is only when served at the root of a host/port. Until that config exists, use the Neon-Core port directly.
+  That config change is a separate task.
+
+## 6. Locked out — reset a password from the Docker host
+
+Needs no login, works when every admin is locked out (SPEC §6.9):
+
+```sh
+docker exec neon-core python3 /app/neon_core.py --reset-password admin   # a named user
+docker exec neon-core python3 /app/neon_core.py --reset-password         # the first admin
+docker logs --tail=10 neon-core                                          # the block is also here
+```
+
+It prints a block like:
+
+```
+================================================================
+  PASSWORD RESET — user: admin
+  New password:  Xy7#kP2mQ9vLr4Tn
+  Shown ONCE. Change it after signing in.
+================================================================
+```
+
+The new password is in `docker logs` until the log rotates, and anyone with Docker access on the host can read it.
+That is the deliberate trade-off for a recovery path. If the container is not running, use
+`docker compose run --rm --no-deps neon-core python3 /app/neon_core.py --reset-password admin` from the stack
+directory (`"/opt/dockhand/data/stacks/AMD Downloader/neontune"`); the password then appears only in that command's
+output. An admin who can still sign in can reset another user from `/settings` → Users → RESET PASSWORD; the
+password goes to `docker logs neon-core`, never to the browser.
+
+Neon-Core has no change-password path yet (`changePassword` returns 501), so despite the block's wording the
+printed password stays in use until one exists. Store it in a password manager.

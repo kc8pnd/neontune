@@ -16,7 +16,12 @@ the Navidrome -> Neon-Core seam end to end:
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
     GET /api/users, PUT /api/users/<username>;
   * the library scanner (scanner.py, SPEC §3) in a background thread: startScan /
-    getScanStatus report real progress; getWaveform serves the peaks pass's output.
+    getScanStatus report real progress; getWaveform serves the peaks pass's output;
+  * its own web UI at / (neon_ui.html): first-run onboarding (SPEC §6.8), status,
+    settings, a confined directory browser (GET /api/browse), and the folder watcher;
+  * password reset (SPEC §6.9): POST /api/users/<name>/reset-password, or with no login
+    at all: `python3 neon_core.py --reset-password [username]`. The new password is
+    printed ONLY to stdout (docker logs), never logged or returned.
 
 Stdlib only (plus the vendored aes_gcm.py). Config by environment:
   NEON_CORE_MUSIC         library root           (default /music)
@@ -394,6 +399,55 @@ def load_password_key(data_dir, conn=None, create=True):
 
 
 # ---------------------------------------------------------------------------
+# Password reset — SPEC §6.9
+# ---------------------------------------------------------------------------
+_PW_CLASSES = ("ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "#%+=@*-_")
+
+
+def generate_password(length=20):
+    """A random password from a mixed alphabet (secrets), with every class present.
+    Look-alike characters (0/O, 1/l/I) are left out because it is read off a console."""
+    if length < 16:
+        raise ValueError("generated passwords are at least 16 characters")
+    alphabet = "".join(_PW_CLASSES)
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(length))
+        if all(any(c in cls for c in pw) for cls in _PW_CLASSES):
+            return pw
+
+
+def print_reset_block(username, password, stream=None):
+    """The ONE place a reset password is shown: stdout (docker logs), flushed."""
+    bar = "=" * 64
+    text = (f"{bar}\n  PASSWORD RESET — user: {username}\n  New password:  {password}\n"
+            f"  Shown ONCE. Change it after signing in.\n{bar}\n")
+    out = stream or sys.stdout
+    out.write(text)
+    out.flush()
+    return text
+
+
+def reset_password(conn, pwkey, username=None):
+    """Set a fresh random password for `username` (default: the first admin by id).
+    Returns (username, password). Stores it only encrypted, the same PasswordKey.seal path
+    the migration uses. Raises LookupError when there is no such user."""
+    with conn:
+        if username:
+            row = conn.execute('SELECT id, username FROM "user" WHERE username = ?', (username,)).fetchone()
+        else:
+            row = conn.execute('SELECT id, username FROM "user" WHERE is_admin = 1 ORDER BY id LIMIT 1'
+                               ).fetchone()
+        if row is None:
+            raise LookupError(f"no user {username!r}" if username else "no admin user exists")
+        pw = generate_password()
+        conn.execute('UPDATE "user" SET password_enc = ? WHERE id = ?', (pwkey.seal(pw), row[0]))
+    with _fail_lock:   # a locked-out user must be able to sign in right away
+        for k in [k for k in _fails if k[1] == "u:" + row[1]]:
+            del _fails[k]
+    return row[1], pw
+
+
+# ---------------------------------------------------------------------------
 # Settings — SPEC §2.16 / §6.7
 # ---------------------------------------------------------------------------
 _DURATION_RE = __import__("re").compile(r"^(\d+[smhd])+$")
@@ -417,6 +471,8 @@ SETTINGS_SCHEMA = {
     "scanner.workers": {"type": "int", "default": 4, "min": 1, "max": 16},
     "album.pid": {"type": "enum", "default": "legacy", "allowed": ["legacy", "0.65"]},
     "analysis.peaks_enabled": {"type": "bool", "default": True},
+    "scan.watch_interval": {"type": "int", "default": 60, "min": 10, "max": 3600},
+    "library.browse_root": {"type": "abspath", "default": "/"},
 }
 # Changing these re-keys or re-roots the library: the change schedules a scan.
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
@@ -462,6 +518,12 @@ def validate_setting(key, value):
                 raise ValueError(f"{key}.{fmt} must be in {spec['min']}..{spec['max']} kbps")
             out[fmt] = br
         return out
+    if t == "abspath":
+        if not isinstance(value, str) or not os.path.isabs(value) or "\x00" in value:
+            raise ValueError(f"{key} must be an absolute path")
+        if not os.path.isdir(value):
+            raise ValueError(f"{key}: {value!r} is not an existing directory")
+        return os.path.normpath(value)
     if t == "paths":
         return scanner.validate_library_paths(value)
     raise ValueError(f"{key}: unsupported type")
@@ -565,6 +627,8 @@ class App:
         if scan_on_start:
             self.scanner.request(full=False, reason="startup")
         threading.Thread(target=self._schedule_loop, name="neon-core-schedule", daemon=True).start()
+        self.watcher = scanner.DirWatcher(self.db_path, self.scanner)
+        threading.Thread(target=self.watcher.loop, name="neon-core-watch", daemon=True).start()
 
     @staticmethod
     def _seconds(dur):
@@ -591,8 +655,8 @@ class App:
                 return
             pw = os.environ.get("NEONCORE_PASSWORD", "")
             if not pw:
-                log.warning("no user in neon-core.db and NEONCORE_PASSWORD is unset: every "
-                            "authenticated call will fail until migrate_navidrome.py runs")
+                log.warning("no user in neon-core.db: open http://<host>:<port>/ to onboard "
+                            "(create the first admin), or run migrate_navidrome.py")
                 return
             name = os.environ.get("NEONCORE_USERNAME", "admin")
             self.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
@@ -751,6 +815,7 @@ class App:
                 "schema": {k: {kk: vv for kk, vv in v.items()} for k, v in SETTINGS_SCHEMA.items()},
                 "users": [{"username": u["username"], "name": u["name"],
                            "isAdmin": bool(u["is_admin"])} for u in users],
+                "rescanOnChange": {k: ("full" if v else "quick") for k, v in RESCAN_ON_CHANGE.items()},
                 "scan": self.scan_status()["scanStatus"]}
 
     def put_settings(self, body, admin):
@@ -813,9 +878,103 @@ class App:
         return {"user": self._user_json(row)}
 
 
+    # --- onboarding, public state, browser, reset (SPEC §6.8, §6.9) ----
+    def user_count(self):
+        with self.db_lock:
+            return self.db.execute('SELECT count(*) FROM "user"').fetchone()[0]
+
+    def public_state(self):
+        """What the UI needs before sign-in. No secrets: name, version, onboarding flag,
+        library paths and the present-track count (the status page)."""
+        with self.db_lock:
+            users = self.db.execute('SELECT count(*) FROM "user"').fetchone()[0]
+            tracks = self.db.execute("SELECT count(*) FROM track WHERE missing = 0").fetchone()[0]
+            r = self.db.execute("SELECT v FROM settings WHERE k = 'library.paths'").fetchone()
+            done = self.meta("onboarding_done")
+        return {"server": "Neon-Core", "type": SERVER_TYPE, "version": SERVER_VERSION,
+                "needsOnboarding": users == 0, "onboardingDone": bool(done),
+                "libraryPaths": json.loads(r[0]) if r else [], "trackCount": tracks,
+                "scanning": self.scanner.snapshot()["scanning"]}
+
+    def onboard(self, body):
+        """Create the first admin. The ONLY credential-less user creation: allowed while the user
+        table is empty, re-checked inside the inserting transaction (BEGIN IMMEDIATE takes the
+        write lock, so a concurrent onboarding, migration or CLI cannot slip in between)."""
+        if not isinstance(body, dict):
+            raise ApiError(0, "body must be a JSON object")
+        username = str(body.get("username") or "").strip()
+        password = body.get("password")
+        if not username or len(username) > 64 or any(ord(c) < 32 for c in username):
+            raise ApiError(0, "username must be 1-64 printable characters")
+        if not isinstance(password, str) or not password.strip():
+            raise ApiError(0, "password must not be blank")
+        if len(password) < MIN_PASSWORD_LEN:
+            raise ApiError(0, f"password must be at least {MIN_PASSWORD_LEN} characters")
+        if "passwordConfirm" in body and body["passwordConfirm"] != password:
+            raise ApiError(0, "password and confirmation do not match")
+        sealed = self.pwkey.seal(password)
+        with self.db_lock:
+            if self.db.in_transaction:
+                self.db.commit()
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                n = self.db.execute('SELECT count(*) FROM "user"').fetchone()[0]
+                done = self.db.execute("SELECT v FROM meta WHERE k = 'onboarding_done'").fetchone()
+                if n or (done and done[0]):
+                    raise ApiError(50, "onboarding is closed: a user already exists")
+                self.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
+                                'VALUES (?, ?, 1, ?)', (username, sealed, int(time.time())))
+                self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('onboarding_done', ?)",
+                                (str(int(time.time())),))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+        log.info("onboarding: first admin %r created", username)
+        return {"ok": True, "username": username}
+
+    def browse_root(self):
+        with self.db_lock:
+            r = self.db.execute("SELECT v FROM settings WHERE k = 'library.browse_root'").fetchone()
+        return json.loads(r[0]) if r else "/"
+
+    def reset_user_password(self, username, admin):
+        try:
+            name, pw = reset_password(self.db, self.pwkey, username)
+        except LookupError:
+            raise ApiError(70, "User not found")
+        print_reset_block(name, pw)
+        log.info("password of %s reset by %s (new password printed to the console only)",
+                 name, admin["username"])
+        return {"ok": True, "username": name,
+                "message": "A new random password was printed to the Neon-Core console "
+                           "(docker logs neon-core). It is shown there once."}
+
+
+MIN_PASSWORD_LEN = 8
 NO_AUTH = {"getOpenSubsonicExtensions"}
 
 API_HTTP_STATUS = {10: 401, 40: 401, 43: 401, 44: 401, 50: 403, 70: 404, 0: 400}
+
+
+_REDACT = __import__("re").compile(r"(?i)([?&](?:p|t|s|apiKey|password)=)[^&\s\"]*")
+
+
+def _redact(line):
+    """Never log credentials: p, t, s and apiKey query values are masked."""
+    return _REDACT.sub(r"\1***", line)
+
+
+_UI_CACHE = {}
+
+
+def ui_html():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "neon_ui.html")
+    st = os.stat(path)
+    if _UI_CACHE.get("mtime") != st.st_mtime_ns:
+        with open(path, "rb") as f:
+            _UI_CACHE.update(mtime=st.st_mtime_ns, data=f.read())
+    return _UI_CACHE["data"]
 
 
 def iso(epoch):
@@ -876,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
     app = None  # set in main()
 
     def log_message(self, fmt, *args):
-        log.info("%s %s", self.address_string(), fmt % args)
+        log.info("%s %s", self.address_string(), _redact(fmt % args))
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -951,12 +1110,26 @@ class Handler(BaseHTTPRequestHandler):
                     body = json.loads(raw)
                 except ValueError:
                     raise ApiError(0, "body is not valid JSON")
+            m = self.command
+            # public: needed before anyone can sign in (SPEC §6.8)
+            if path == "/api/state" and m == "GET":
+                return self._json(200, self.app.public_state())
+            if path == "/api/onboarding" and m == "POST":
+                return self._json(200, self.app.onboard(body))
+            no_users = self.app.user_count() == 0
+            if path == "/api/browse" and m == "GET" and no_users:
+                return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
             if not any(k in p for k in ("u", "apiKey")):
                 raise ApiError(10, "Required parameter is missing: u (or apiKey)")
             user = self.app.authenticate(p, self.client_address[0])
             if not user["is_admin"]:
                 raise ApiError(50, "User not authorized: admin only")
-            m = self.command
+            if path == "/api/browse" and m == "GET":
+                return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
+            if path.startswith("/api/users/") and path.endswith("/reset-password") and m == "POST":
+                from urllib.parse import unquote
+                name = unquote(path[len("/api/users/"):-len("/reset-password")])
+                return self._json(200, self.app.reset_user_password(name, user))
             if path == "/api/settings" and m == "GET":
                 return self._json(200, self.app.settings_doc())
             if path == "/api/settings" and m == "PUT":
@@ -971,6 +1144,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.app.set_admin(unquote(path[len("/api/users/"):]),
                                                           body, user))
             return self._json(404, {"error": {"code": 70, "message": "no such API endpoint"}})
+        except scanner.BrowseError as e:
+            return self._json(e.http, {"error": {"code": e.code, "message": str(e)}})
         except ApiError as e:
             return self._json(API_HTTP_STATUS.get(e.code, 400),
                               {"error": {"code": e.code, "message": e.message}})
@@ -978,10 +1153,24 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("error in %s %s", self.command, path)
             return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
 
+    def _ui(self):
+        data = ui_html()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path.startswith("/api/"):
             return self.do_api()
+        if url.path in ("/", "/index.html", "/settings", "/onboarding"):
+            return self._ui()   # one page; it asks /api/state which view to show
         parts = url.path.rstrip("/").split("/")
         if len(parts) < 3 or parts[-2] != "rest":
             return self._status_only(404)
@@ -1025,11 +1214,48 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(envelope(error=ApiError(0, f"internal error: {e}")), p)
 
 
-def main():
+def cli_reset_password(data_dir, music_dir, username=None, stream=None):
+    """`neon_core.py --reset-password [username]`: no login needed (SPEC §6.9). Opens the DB
+    directly with the configured password key, prints the block to stdout, and also to the
+    server process's stdout (/proc/1/fd/1) when run with `docker exec`, so it lands in
+    `docker logs neon-core` too. Returns the process exit code."""
+    db_path = os.path.join(data_dir, "neon-core.db")
+    if not os.path.exists(db_path):
+        print(f"no database at {db_path}; nothing to reset. Open the web UI to onboard.", file=sys.stderr)
+        return 2
+    conn = init_db(db_path, music_dir)
+    pk = load_password_key(data_dir, conn)
+    try:
+        name, pw = reset_password(conn, pk, username)
+    except LookupError as e:
+        print(f"reset failed: {e}. With no users at all, open the web UI to onboard.", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    text = print_reset_block(name, pw, stream)
+    if stream is None and os.getpid() != 1:
+        try:   # docker exec: also write to the container's main stdout → `docker logs`
+            with open("/proc/1/fd/1", "w") as f:
+                f.write(text)
+                f.flush()
+        except OSError:
+            pass
+    return 0
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description="Neon-Core server")
+    ap.add_argument("--reset-password", nargs="?", const="", metavar="USERNAME",
+                    help="set a new random password for USERNAME (default: the first admin), "
+                         "print it to stdout, and exit. Needs no login.")
+    args = ap.parse_args(argv)
     logging.basicConfig(level=os.environ.get("NEON_CORE_LOGLEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     music = os.path.abspath(os.environ.get("NEON_CORE_MUSIC", "/music"))
     data = os.path.abspath(os.environ.get("NEON_CORE_DATA", "/data"))
+    if args.reset_password is not None:
+        return cli_reset_password(data, music, args.reset_password or None)
     port = int(os.environ.get("NEON_CORE_PORT", "4533"))
     os.makedirs(data, exist_ok=True)
     log.info("neon-core %s starting", SERVER_VERSION)

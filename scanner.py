@@ -433,7 +433,8 @@ def fp_lib_peaks(path):
 # ---------------------------------------------------------------------------
 DEFAULTS = {"library.paths": ["/music"], "library.follow_symlinks": False,
             "library.ignore_dot_folders": True, "scanner.workers": 4, "album.pid": "legacy",
-            "analysis.peaks_enabled": True}
+            "analysis.peaks_enabled": True, "scan.watch": False, "scan.watch_interval": 60,
+            "library.browse_root": "/"}
 
 
 def read_settings(conn):
@@ -1071,3 +1072,201 @@ def validate_library_paths(value):
         out.append(n)
         real.append(r)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Directory browser (SPEC §6.8.3): read-only, subdirectories only, confined to a root
+# ---------------------------------------------------------------------------
+BROWSE_CAP = 500
+CONTAINER_HINT = ("Neon-Core runs in a container and only sees what is mounted into it. "
+                  "The host folder /mnt/music/media is mounted at /music; /data is Neon-Core's "
+                  "own data folder. Host paths such as /mnt/music/media do not exist in here.")
+
+
+class BrowseError(Exception):
+    def __init__(self, message, code=0, http=400):
+        super().__init__(message)
+        self.code, self.http = code, http
+
+
+def is_audio_name(name):
+    return not name.startswith(".") and os.path.splitext(name)[1].lower() in AUDIO_EXTS
+
+
+def count_audio(directory):
+    """Audio files DIRECTLY in `directory` (not recursive), by extension, case-insensitive.
+    Dot-files are not counted (the scanner skips them too). Never opens a file."""
+    n = 0
+    try:
+        with os.scandir(directory) as it:
+            for e in it:
+                try:
+                    if is_audio_name(e.name) and e.is_file():
+                        n += 1
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return n
+
+
+def _inside(path_real, root_real):
+    return path_real == root_real or os.path.commonpath([path_real, root_real]) == root_real
+
+
+def _visible_mounts(root_real):
+    """Best effort: the mount points the container sees under the browse root, so the UI can
+    say "these are your mounts". System mounts are left out."""
+    out = set()
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 5:
+                    continue
+                mp = parts[4].replace("\\040", " ")
+                if mp == "/" or mp.split("/")[1] in ("proc", "sys", "dev", "etc", "run", "tmp"):
+                    continue
+                if os.path.isdir(mp) and _inside(os.path.realpath(mp), root_real):
+                    out.add(mp)
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def browse(root, path=""):
+    """List the subdirectories of `path` (default: the root). Raises BrowseError on a malformed
+    path (400), a path outside the root (403, code 50) or a missing directory (404, code 70).
+    Returns names, paths, readability and DIRECT audio-file counts, never file names or bytes."""
+    root = root or "/"
+    if not isinstance(path, str):
+        raise BrowseError("path must be a string")
+    if "\x00" in path or "\x00" in root:
+        raise BrowseError("path must not contain NUL")
+    if "\\" in path:
+        raise BrowseError("path must not contain a backslash")
+    if path and not path.startswith("/"):
+        raise BrowseError("path must be absolute")
+    if ".." in path.split("/"):
+        raise BrowseError("path must not contain '..'")
+    root_real = os.path.realpath(root)
+    target = path or root
+    real = os.path.realpath(target)           # resolves every symlink in the request
+    if not _inside(real, root_real):
+        raise BrowseError(f"{path!r} is outside the browse root {root!r}", code=50, http=403)
+    if not os.path.isdir(real):
+        raise BrowseError(f"{path!r} is not a directory", code=70, http=404)
+    if not os.access(real, os.R_OK | os.X_OK):
+        raise BrowseError(f"{path!r} is not readable", code=50, http=403)
+
+    entries, seen = [], 0
+    with os.scandir(real) as it:
+        raw = sorted(it, key=lambda e: e.name.casefold())
+    for e in raw:
+        try:
+            link = e.is_symlink()
+            if link:
+                dest = os.path.realpath(e.path)
+                if not _inside(dest, root_real) or not os.path.isdir(dest):
+                    continue                  # never follow a symlink out of the root
+            elif not e.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        seen += 1
+        if len(entries) >= BROWSE_CAP:
+            continue
+        try:
+            e.name.encode("utf-8")
+            name, usable = e.name, True
+        except UnicodeEncodeError:            # undecodable bytes in the directory name
+            name, usable = e.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace"), False
+        readable = usable and os.access(e.path, os.R_OK | os.X_OK)
+        entries.append({"name": name, "path": e.path if usable else None, "readable": readable,
+                        "audioCount": count_audio(e.path) if readable else None,
+                        "hidden": e.name.startswith("."), "symlink": link})
+    parent = None if real == root_real else os.path.dirname(real)
+    return {"root": root_real, "path": real, "parent": parent, "total": count_audio(real) or 0,
+            "directories": entries, "directoryCount": seen, "truncated": seen > len(entries),
+            "cap": BROWSE_CAP, "mounts": _visible_mounts(root_real), "hint": CONTAINER_HINT}
+
+
+# ---------------------------------------------------------------------------
+# Folder watcher (SPEC §3.2, scan.watch): a directory-mtime poller, no inotify
+# ---------------------------------------------------------------------------
+class DirWatcher:
+    """Every scan.watch_interval seconds, stat every DIRECTORY under each library root and
+    compare mtimes. A directory's mtime changes when an entry is added, removed or renamed in
+    it, so that is what this catches. Rewriting an existing file's tags in place does NOT change
+    its directory's mtime and is not caught; the scheduled scan picks that up.
+    On a change it requests a QUICK scan. While a scan runs it only remembers the change and
+    fires once the scanner is idle."""
+
+    def __init__(self, db_path, scanner_obj, settings=None):
+        self.db_path = db_path
+        self.scanner = scanner_obj
+        self._settings = settings          # tests may inject a callable returning a dict
+        self.baseline = None
+        self.baseline_key = None
+        self.pending = False
+        self.stop = threading.Event()
+
+    def settings(self):
+        if self._settings:
+            return {**DEFAULTS, **self._settings()}
+        conn = sqlite3.connect(self.db_path, timeout=30)
+        try:
+            return read_settings(conn)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def snapshot(roots, ignore_dot=True, follow=False):
+        snap = {}
+        for root in roots:
+            for dirpath, dirnames, _ in os.walk(root, followlinks=follow, onerror=lambda e: None):
+                try:
+                    snap[dirpath] = os.stat(dirpath).st_mtime_ns
+                except OSError:
+                    continue
+                dirnames[:] = [d for d in dirnames
+                               if not (ignore_dot and d.startswith("."))
+                               and (follow or not os.path.islink(os.path.join(dirpath, d)))]
+        return snap
+
+    def tick(self):
+        """One poll. Returns 'off', 'baseline', 'unchanged', 'deferred' or 'requested'."""
+        cfg = self.settings()
+        if not cfg.get("scan.watch"):
+            self.baseline, self.pending = None, False
+            return "off"
+        roots = list(cfg.get("library.paths") or [])
+        key = (tuple(roots), bool(cfg.get("library.ignore_dot_folders")),
+               bool(cfg.get("library.follow_symlinks")))
+        snap = self.snapshot(roots, key[1], key[2])
+        if self.baseline is None or key != self.baseline_key:
+            # first poll, or the roots changed (the settings change already queued a scan)
+            self.baseline, self.baseline_key = snap, key
+            return "baseline"
+        if snap != self.baseline:
+            self.pending = True
+        self.baseline = snap
+        if not self.pending:
+            return "unchanged"
+        if self.scanner.busy():
+            return "deferred"
+        self.scanner.request(full=False, reason="watch")
+        self.pending = False
+        return "requested"
+
+    def loop(self):
+        while not self.stop.is_set():
+            interval = 60
+            try:
+                interval = int(self.settings().get("scan.watch_interval") or 60)
+                r = self.tick()
+                if r == "requested":
+                    log.info("watch: library folders changed, quick scan requested")
+            except Exception:
+                log.exception("watch: poll failed")
+            self.stop.wait(max(10, interval))
