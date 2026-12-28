@@ -15,6 +15,9 @@ the Navidrome -> Neon-Core seam end to end:
     NEON_CORE_PASSWORD_KEY, Navidrome-compatible envelope;
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
     GET /api/users, PUT /api/users/<username>;
+  * the browse-and-play layer (library.py): browsing, search3/search2 (empty-query fast sync),
+    stream (ORIGINAL only, full Range support — SPEC §5.2a), getCoverArt, stars, scrobble,
+    now playing, playlists (read), album/song lists — SPEC §4.3.4 lists what is live;
   * the library scanner (scanner.py, SPEC §3) in a background thread: startScan /
     getScanStatus report real progress; getWaveform serves the peaks pass's output;
   * its own web UI at / (neon_ui.html): first-run onboarding (SPEC §6.8), status,
@@ -47,7 +50,9 @@ from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
 import aes_gcm
+import library
 import scanner
+from library import ApiError, LibraryMixin, Params
 
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
@@ -578,7 +583,8 @@ EXTENSIONS = [
     ("formPost", [1]),
     ("songLyrics", [1, 2]),
     ("indexBasedQueue", [1]),
-    ("transcoding", [1]),
+    # ("transcoding", [1]) — NOT advertised while getTranscodeDecision/getTranscodeStream are 501
+    # (SPEC §5.2a): a client that sees it calls getTranscodeDecision before playing and fails.
     ("playbackReport", [1]),
     ("topSongsByArtistId", [1]),
     ("apiKeyAuthentication", [1]),
@@ -613,13 +619,7 @@ NOT_YET = {
     "getSimilarSongs2", "getBookmarks", "createBookmark", "deleteBookmark",
     "getInternetRadioStations", "createInternetRadioStation", "updateInternetRadioStation",
     "deleteInternetRadioStation", "getUsers",
-}
-
-
-class ApiError(Exception):
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code, self.message = code, message
+} - library.IMPLEMENTED   # the browse-and-play layer (library.py) is live; the rest stays 501
 
 
 # ---------------------------------------------------------------------------
@@ -650,7 +650,7 @@ def _record_fail(key):
 
 
 
-class App:
+class App(LibraryMixin):
     def __init__(self, music_dir, data_dir, port):
         self.music_dir, self.data_dir, self.port = music_dir, data_dir, port
         self.db_path = os.path.join(data_dir, "neon-core.db")
@@ -1065,7 +1065,7 @@ def _xml_scalar(v):
 def _xml_elem(name, value):
     if isinstance(value, dict):
         attrs = "".join(f" {k}={quoteattr(_xml_scalar(v))}" for k, v in value.items()
-                        if not isinstance(v, (dict, list)))
+                        if not isinstance(v, (dict, list)) and v != "")   # empty → omitted (§4.1)
         kids = "".join(_xml_node(k, v) for k, v in value.items() if isinstance(v, (dict, list)))
         return f"<{name}{attrs}>{kids}</{name}>" if kids else f"<{name}{attrs}/>"
     return f"<{name}>{escape(_xml_scalar(value))}</{name}>"
@@ -1255,11 +1255,9 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(n) if n else b""
             if "application/x-www-form-urlencoded" in (self.headers.get("Content-Type") or ""):
                 pairs += parse_qsl(raw.decode("utf-8", "replace"), keep_blank_values=True)
-        p = {}
-        for k, v in pairs:
-            p.setdefault(k, v)  # first value wins; skeleton endpoints take no repeats
+        p = Params(pairs, self.headers, self.command)   # p[k] = first value; p.getall(k) = repeats
 
-        handler = getattr(self.app, "ep_" + name, None)
+        handler = getattr(self.app, "ep_" + name, None) or getattr(self.app, "bin_" + name, None)
         known = handler is not None or name in TIER_C or name in DISABLED or name in NOT_YET
         if not known:
             return self._status_only(404)
@@ -1280,6 +1278,8 @@ class Handler(BaseHTTPRequestHandler):
             user = self.app.authenticate(p, self.client_address[0])
             if name in DISABLED or name in NOT_YET:
                 return self._status_only(501)
+            if name in library.BINARY:   # stream / getCoverArt write their own response
+                return handler(p, user, self)
             payload = handler(p, user) or {}
             headers = payload.pop("__headers__", None)
             return self._send(envelope(payload), p, headers)

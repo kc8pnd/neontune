@@ -6,6 +6,6 @@ RUN apk add --no-cache ffmpeg
 WORKDIR /app
 # The migration script ships in the same image so it can run with
 # `docker compose run --rm neon-core python3 /app/migrate_navidrome.py ...`.
-COPY neon_core.py aes_gcm.py scanner.py fp_lib.py migrate_navidrome.py neon_ui.html /app/
+COPY neon_core.py library.py aes_gcm.py scanner.py fp_lib.py migrate_navidrome.py neon_ui.html /app/
 EXPOSE 4533
 CMD ["python3", "/app/neon_core.py"]
