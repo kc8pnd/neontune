@@ -10,14 +10,19 @@ the Navidrome -> Neon-Core seam end to end:
   * serves /rest/<endpoint>[.view] with the standard subsonic-response envelope:
       ping, getOpenSubsonicExtensions (no credentials), getScanStatus, startScan (stub);
   * every other known endpoint answers with its documented status (SPEC §4.4-§4.6)
-    or HTTP 501 while it is not yet implemented here; unknown names get 404.
+    or HTTP 501 while it is not yet implemented here; unknown names get 404;
+  * multi-user: passwords are stored AES-256-GCM encrypted (SPEC §6.4) under
+    NEON_CORE_PASSWORD_KEY, Navidrome-compatible envelope;
+  * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
+    GET /api/users, PUT /api/users/<username>.
 
-Stdlib only. Config by environment:
-  NEON_CORE_MUSIC   library root           (default /music)
-  NEON_CORE_DATA    data dir               (default /data)
-  NEON_CORE_PORT    listen port            (default 4533 — the container port, always)
-  NEONCORE_USERNAME first-start username   (default admin)
-  NEONCORE_PASSWORD first-start password   (only used when the user table is empty)
+Stdlib only (plus the vendored aes_gcm.py). Config by environment:
+  NEON_CORE_MUSIC         library root           (default /music)
+  NEON_CORE_DATA          data dir               (default /data)
+  NEON_CORE_PORT          listen port            (default 4533 — the container port, always)
+  NEON_CORE_PASSWORD_KEY  password encryption key (else $NEON_CORE_DATA/password.key, created once)
+  NEONCORE_USERNAME       first-start admin name (default admin)
+  NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
 import hashlib
 import hmac
@@ -33,10 +38,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
+import aes_gcm
+
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
 SERVER_TYPE = os.environ.get("SERVER_TYPE", "neon-core")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 log = logging.getLogger("neon-core")
 
@@ -143,8 +150,13 @@ CREATE TABLE IF NOT EXISTS track_analysis (
   error TEXT);
 
 CREATE TABLE IF NOT EXISTS "user" (
-  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
-  email TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+  password_enc TEXT, email TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0,
+  nd_user_id TEXT UNIQUE, created INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS settings (
+  k TEXT PRIMARY KEY, v TEXT NOT NULL, updated INTEGER NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '');
 
 CREATE TABLE IF NOT EXISTS player (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES "user"(id),
@@ -246,6 +258,7 @@ def init_db(db_path, music_dir="/music"):
         pass
     conn = connect(db_path)
     with conn:
+        _upgrade_v1_user_table(conn)
         conn.executescript(SCHEMA)
         defaults = {
             "schema_version": str(SCHEMA_VERSION),
@@ -260,7 +273,161 @@ def init_db(db_path, music_dir="/music"):
             conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES (?, ?)", (k, v))
         conn.execute("INSERT OR IGNORE INTO music_folder(id, name, path) VALUES (1, 'Music', ?)",
                      (music_dir,))
+        conn.execute("UPDATE meta SET v=? WHERE k='schema_version' AND CAST(v AS INTEGER) < ?",
+                     (str(SCHEMA_VERSION), SCHEMA_VERSION))
+        now = int(time.time())
+        for k, spec in SETTINGS_SCHEMA.items():
+            conn.execute("INSERT OR IGNORE INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, '')",
+                         (k, json.dumps(spec["default"]), now))
     return conn
+
+
+def _upgrade_v1_user_table(conn):
+    """schema v1 kept a clear-text `password` column on a single-user table. Rename it so
+    SCHEMA recreates the v2 table; the rows are re-encrypted by load_password_key()."""
+    cols = [r[1] for r in conn.execute('PRAGMA table_info("user")')]
+    if "password" in cols and "password_enc" not in cols:
+        # Keep other tables' REFERENCES "user" pointing at the (new) "user" table: SQLite
+        # rewrites them on RENAME unless foreign_keys is OFF and legacy_alter_table is ON.
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("PRAGMA legacy_alter_table=ON")
+        conn.execute('ALTER TABLE "user" RENAME TO user_v1')
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+# ---------------------------------------------------------------------------
+# Password encryption — SPEC §6.4
+# ---------------------------------------------------------------------------
+_KEY_CHECK_MSG = b"neon-core password key check"
+
+
+class PasswordKey:
+    """The derived AES-256 key plus open/seal helpers and a small plaintext cache."""
+
+    def __init__(self, passphrase, source):
+        self.key = aes_gcm.derive_key(passphrase)
+        self.source = source
+        self.check = hmac.new(self.key, _KEY_CHECK_MSG, hashlib.sha256).hexdigest()
+        self._cache = {}
+        self._lock = threading.Lock()
+
+    def seal(self, plaintext):
+        return aes_gcm.encrypt_password(self.key, plaintext)
+
+    def open(self, password_enc):
+        with self._lock:
+            hit = self._cache.get(password_enc)
+        if hit is not None:
+            return hit
+        pw = aes_gcm.decrypt_password(self.key, password_enc)
+        with self._lock:
+            if len(self._cache) > 1024:
+                self._cache.clear()
+            self._cache[password_enc] = pw
+        return pw
+
+
+def load_password_key(data_dir, conn=None, create=True):
+    """NEON_CORE_PASSWORD_KEY, else <data_dir>/password.key (created once, mode 0600).
+    With `conn`: verify against meta.password_key_check (set it on first use) and refuse
+    a changed key, because a changed key locks every user out (SPEC §6.4)."""
+    env = os.environ.get("NEON_CORE_PASSWORD_KEY", "")
+    if env:
+        if env == aes_gcm.NAVIDROME_DEFAULT_KEY:
+            raise SystemExit("NEON_CORE_PASSWORD_KEY must not be Navidrome's public default key")
+        pk = PasswordKey(env, "env NEON_CORE_PASSWORD_KEY")
+    else:
+        path = os.path.join(data_dir, "password.key")
+        if not os.path.exists(path):
+            if not create:
+                return None
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_hex(32) + "\n")
+        with open(path) as f:
+            pk = PasswordKey(f.read().strip(), path)
+    if conn is not None:
+        with conn:
+            row = conn.execute("SELECT v FROM meta WHERE k='password_key_check'").fetchone()
+            if row is None:
+                conn.execute("INSERT INTO meta(k, v) VALUES ('password_key_check', ?)", (pk.check,))
+            elif not hmac.compare_digest(row[0], pk.check):
+                raise SystemExit(
+                    "NEON_CORE_PASSWORD_KEY does not match the key this database was created with "
+                    "(meta.password_key_check). Starting would lock every user out; restore the "
+                    "original key or re-key offline (SPEC §6.4).")
+            # finish a v1 -> v2 upgrade: encrypt the old clear-text password
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='user_v1'").fetchone():
+                for r in conn.execute("SELECT * FROM user_v1").fetchall():
+                    conn.execute('INSERT OR IGNORE INTO "user"(id, username, password_enc, email, '
+                                 'is_admin, created) VALUES (?, ?, ?, ?, ?, ?)',
+                                 (r["id"], r["username"], pk.seal(r["password"]), r["email"],
+                                  r["is_admin"], r["created"]))
+                conn.execute("DROP TABLE user_v1")
+    return pk
+
+
+# ---------------------------------------------------------------------------
+# Settings — SPEC §2.16 / §6.7
+# ---------------------------------------------------------------------------
+_DURATION_RE = __import__("re").compile(r"^(\d+[smhd])+$")
+
+SETTINGS_SCHEMA = {
+    "scan.schedule": {"type": "duration", "default": "1h"},
+    "scan.watch": {"type": "bool", "default": False},
+    "transcoding.enabled": {"type": "bool", "default": True},
+    "transcoding.default_downsampling_format": {"type": "enum", "default": "opus",
+                                                "allowed": ["opus", "mp3", "aac"]},
+    "transcoding.bitrates": {"type": "bitrates",
+                             "default": {"mp3": 192, "opus": 128, "aac": 256, "flac": 0},
+                             "min": 32, "max": 512},
+    "transcoding.max_concurrent": {"type": "int", "default": 0, "min": 0, "max": 64},
+    "replaygain.enabled": {"type": "bool", "default": True},
+    "downloads.enabled": {"type": "bool", "default": True},
+}
+
+
+def validate_setting(key, value):
+    """Return the normalised value or raise ValueError with a human message."""
+    spec = SETTINGS_SCHEMA.get(key)
+    if spec is None:
+        raise ValueError(f"unknown setting {key!r}")
+    t = spec["type"]
+    if t == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false")
+        return value
+    if t == "int":
+        if not isinstance(value, int) or isinstance(value, bool) or \
+                not spec["min"] <= value <= spec["max"]:
+            raise ValueError(f"{key} must be an integer in {spec['min']}..{spec['max']}")
+        return value
+    if t == "enum":
+        if value not in spec["allowed"]:
+            raise ValueError(f"{key} must be one of {spec['allowed']}")
+        return value
+    if t == "duration":
+        if not isinstance(value, str) or (value and not _DURATION_RE.match(value)):
+            raise ValueError(f'{key} must be "" (off) or a duration such as "30m", "1h", "24h"')
+        return value
+    if t == "bitrates":
+        if not isinstance(value, dict):
+            raise ValueError(f"{key} must be an object {{format: kbps}}")
+        out = dict(spec["default"])
+        for fmt, br in value.items():
+            if fmt not in out:
+                raise ValueError(f"{key}: unknown format {fmt!r}")
+            if not isinstance(br, int) or isinstance(br, bool):
+                raise ValueError(f"{key}.{fmt} must be an integer")
+            if fmt == "flac":
+                if br != 0:
+                    raise ValueError(f"{key}.flac must be 0 (lossless)")
+            elif not spec["min"] <= br <= spec["max"]:
+                raise ValueError(f"{key}.{fmt} must be in {spec['min']}..{spec['max']} kbps")
+            out[fmt] = br
+        return out
+    raise ValueError(f"{key}: unsupported type")
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +523,8 @@ class App:
         self.db_path = os.path.join(data_dir, "neon-core.db")
         self.db = init_db(self.db_path, music_dir)
         self.db_lock = threading.Lock()
+        self.pwkey = load_password_key(data_dir, self.db)
+        log.info("password key: %s", self.pwkey.source)
         self._bootstrap_user()
 
     def _bootstrap_user(self):
@@ -368,8 +537,8 @@ class App:
                             "authenticated call will fail until migrate_navidrome.py runs")
                 return
             name = os.environ.get("NEONCORE_USERNAME", "admin")
-            self.db.execute('INSERT INTO "user"(id, username, password, is_admin, created) '
-                            'VALUES (1, ?, ?, 1, ?)', (name, pw, int(time.time())))
+            self.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
+                            'VALUES (?, ?, 1, ?)', (name, self.pwkey.seal(pw), int(time.time())))
             log.info("created user %r from NEONCORE_PASSWORD", name)
 
     def meta(self, k, default=""):
@@ -408,10 +577,17 @@ class App:
         with self.db_lock:
             row = self.db.execute('SELECT * FROM "user" WHERE username=?', (u,)).fetchone()
         ok = False
+        plain = None
+        if row is not None and row["password_enc"]:
+            try:
+                plain = self.pwkey.open(row["password_enc"])
+            except ValueError:
+                log.error("password of user %r does not decrypt with the configured key", u)
         if row is not None:
             if t is not None:
-                want = hashlib.md5((row["password"] + s).encode()).hexdigest()
-                ok = hmac.compare_digest(want, t.lower())
+                if plain is not None:
+                    want = hashlib.md5((plain + s).encode()).hexdigest()
+                    ok = hmac.compare_digest(want, t.lower())
             else:
                 if pw.startswith("enc:"):
                     try:
@@ -419,7 +595,7 @@ class App:
                     except ValueError:
                         pw = None
                 if pw is not None:
-                    ok = hmac.compare_digest(row["password"].encode(), pw.encode())
+                    ok = plain is not None and hmac.compare_digest(plain.encode(), pw.encode())
                     if not ok:  # API key as password
                         h = hashlib.sha256(pw.encode()).hexdigest()
                         with self.db_lock:
@@ -464,7 +640,9 @@ class App:
     def ep_startScan(self, p, user):
         if not user["is_admin"]:
             raise ApiError(50, "User not authorized")
-        full = str(p.get("fullScan", "false")).lower() == "true"
+        return self.start_scan(str(p.get("fullScan", "false")).lower() == "true")
+
+    def start_scan(self, full):
         now = int(time.time())
         # Stub: no scanner yet. Record an empty run so the status is coherent.
         with self.db_lock, self.db:
@@ -480,7 +658,71 @@ class App:
         return self.scan_status()
 
 
+    # --- admin JSON API (SPEC §6.7) ------------------------------------
+    def settings_doc(self):
+        with self.db_lock:
+            rows = self.db.execute("SELECT k, v FROM settings").fetchall()
+            users = self.db.execute('SELECT username, name, is_admin FROM "user" '
+                                    'ORDER BY username COLLATE NOCASE').fetchall()
+        vals = {r["k"]: json.loads(r["v"]) for r in rows if r["k"] in SETTINGS_SCHEMA}
+        return {"settings": vals,
+                "schema": {k: {kk: vv for kk, vv in v.items()} for k, v in SETTINGS_SCHEMA.items()},
+                "users": [{"username": u["username"], "name": u["name"],
+                           "isAdmin": bool(u["is_admin"])} for u in users],
+                "scan": self.scan_status()["scanStatus"]}
+
+    def put_settings(self, body, admin):
+        if not isinstance(body, dict) or not body:
+            raise ApiError(0, "body must be a non-empty JSON object {key: value}")
+        clean = {}
+        for k, v in body.items():
+            try:
+                clean[k] = validate_setting(k, v)
+            except ValueError as e:
+                raise ApiError(0, str(e))
+        now = int(time.time())
+        with self.db_lock, self.db:
+            for k, v in clean.items():
+                self.db.execute("INSERT INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, ?) "
+                                "ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated=excluded.updated, "
+                                "updated_by=excluded.updated_by",
+                                (k, json.dumps(v), now, admin["username"]))
+        log.info("settings changed by %s: %s", admin["username"], sorted(clean))
+        return self.settings_doc()
+
+    @staticmethod
+    def _user_json(r):
+        return {"username": r["username"], "name": r["name"], "email": r["email"],
+                "isAdmin": bool(r["is_admin"]), "hasPassword": bool(r["password_enc"]),
+                "created": iso(r["created"])}
+
+    def list_users(self):
+        with self.db_lock:
+            rows = self.db.execute('SELECT * FROM "user" ORDER BY username COLLATE NOCASE').fetchall()
+        return {"users": [self._user_json(r) for r in rows]}
+
+    def set_admin(self, username, body, admin):
+        if not isinstance(body, dict) or not isinstance(body.get("isAdmin"), bool):
+            raise ApiError(0, 'body must be {"isAdmin": true|false}')
+        flag = 1 if body["isAdmin"] else 0
+        with self.db_lock, self.db:
+            row = self.db.execute('SELECT * FROM "user" WHERE username=?', (username,)).fetchone()
+            if row is None:
+                raise ApiError(70, "User not found")
+            if not flag and row["is_admin"]:
+                others = self.db.execute('SELECT count(*) FROM "user" WHERE is_admin=1 AND id<>?',
+                                         (row["id"],)).fetchone()[0]
+                if others == 0:
+                    raise ApiError(0, "refusing to remove the last admin")
+            self.db.execute('UPDATE "user" SET is_admin=? WHERE id=?', (flag, row["id"]))
+            row = self.db.execute('SELECT * FROM "user" WHERE id=?', (row["id"],)).fetchone()
+        log.info("admin flag of %s set to %s by %s", username, bool(flag), admin["username"])
+        return {"user": self._user_json(row)}
+
+
 NO_AUTH = {"getOpenSubsonicExtensions"}
+
+API_HTTP_STATUS = {10: 401, 40: 401, 43: 401, 44: 401, 50: 403, 70: 404, 0: 400}
 
 
 def iso(epoch):
@@ -567,8 +809,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self._cors()
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "*")
+        if urlsplit(self.path).path.startswith("/api/"):
+            self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        else:
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -576,10 +822,71 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self):
+        if urlsplit(self.path).path.startswith("/api/"):
+            return self.do_api()
         self.do_GET()
+
+    def do_PUT(self):
+        if urlsplit(self.path).path.startswith("/api/"):
+            return self.do_api()
+        self._status_only(405)
+
+    def _json(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_api(self):
+        """Neon-Core's own admin JSON API (SPEC §6.7). Not Subsonic: no envelope."""
+        url = urlsplit(self.path)
+        path = url.path.rstrip("/")
+        p = dict(parse_qsl(url.query, keep_blank_values=True))
+        body = None
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1024 * 1024:
+            return self._json(413, {"error": {"code": 0, "message": "body too large"}})
+        raw = self.rfile.read(n) if n else b""
+        try:
+            if self.command in ("PUT", "POST") and raw:
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    raise ApiError(0, "body is not valid JSON")
+            if not any(k in p for k in ("u", "apiKey")):
+                raise ApiError(10, "Required parameter is missing: u (or apiKey)")
+            user = self.app.authenticate(p, self.client_address[0])
+            if not user["is_admin"]:
+                raise ApiError(50, "User not authorized: admin only")
+            m = self.command
+            if path == "/api/settings" and m == "GET":
+                return self._json(200, self.app.settings_doc())
+            if path == "/api/settings" and m == "PUT":
+                return self._json(200, self.app.put_settings(body, user))
+            if path == "/api/scan" and m == "POST":
+                full = bool((body or {}).get("fullScan", False)) if isinstance(body, dict) else False
+                return self._json(200, {"scanStatus": self.app.start_scan(full)["scanStatus"]})
+            if path == "/api/users" and m == "GET":
+                return self._json(200, self.app.list_users())
+            if path.startswith("/api/users/") and m == "PUT":
+                from urllib.parse import unquote
+                return self._json(200, self.app.set_admin(unquote(path[len("/api/users/"):]),
+                                                          body, user))
+            return self._json(404, {"error": {"code": 70, "message": "no such API endpoint"}})
+        except ApiError as e:
+            return self._json(API_HTTP_STATUS.get(e.code, 400),
+                              {"error": {"code": e.code, "message": e.message}})
+        except Exception as e:
+            log.exception("error in %s %s", self.command, path)
+            return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/api/"):
+            return self.do_api()
         parts = url.path.rstrip("/").split("/")
         if len(parts) < 3 or parts[-2] != "rest":
             return self._status_only(404)

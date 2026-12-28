@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Migrate user data from Navidrome's navidrome.db into Neon-Core's neon-core.db.
+"""Migrate every Navidrome user, with passwords, history and favorites, into neon-core.db.
 
     python3 migrate_navidrome.py --source /path/to/navidrome.db --target /data/neon-core.db \
-        [--user admin] [--merge-users] [--password ...] [--dry-run]
+        [--nd-password-key KEY] [--dry-run]
 
-What moves (SPEC §10.2, §10.5-§10.7): the user, annotations (stars / ratings / play
-counts on media_file, album and artist), scrobbles, playlists and their entries.
+What moves (SPEC §10.2, §10.5-§10.7), PER USER: the user (name, email, admin flag,
+password), annotations (stars / ratings / play counts on media_file, album and
+artist), scrobbles, playlists and their entries. Nothing is collapsed across users.
+
+Passwords (SPEC §6.4): Navidrome stores them AES-256-GCM encrypted under
+SHA-256(PasswordEncryptionKey or "just for obfuscation"). They are decrypted with
+that key and re-encrypted under Neon-Core's own NEON_CORE_PASSWORD_KEY (or the
+target dir's password.key). The report proves the round trip per user without
+printing any password: only truncated SHA-256 fingerprints of ciphertexts.
 
 Join key: the library-relative path. Neon-Core's track ID is deterministic,
 ID("tr", relpath) (SPEC §3.7), so the migration can address tracks before the
@@ -15,12 +22,14 @@ Safety:
   * The source is never opened in place. navidrome.db (+ -wal/-shm) is copied to a
     private temp dir, the copy is checkpointed and read from there.
   * Refuses any target under /mnt/music/navidrome-data (that dir is the rollback).
-  * Idempotent: annotations and playlists are upserted by key, playlist entries
-    and source='migrated' scrobbles are replaced wholesale. Re-running gives the
-    same rows. Run it BEFORE cutover — it overwrites migrated keys.
+  * Idempotent: users are upserted by username, annotations and playlists by key,
+    playlist entries and source='migrated' scrobbles are replaced wholesale.
+    Re-running gives the same rows (passwords get a fresh nonce, same plaintext).
+    Run it BEFORE cutover — it overwrites migrated keys and admin flags.
   * --dry-run computes everything and writes nothing (no target file is created).
 """
 import argparse
+import hmac
 import base64
 import hashlib
 import json
@@ -34,6 +43,9 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import aes_gcm  # noqa: E402  vendored pure-Python AES-256-GCM
 
 FORBIDDEN_ROOT = "/mnt/music/navidrome-data"
 
@@ -151,59 +163,99 @@ def strip_root(path, root):
     return path
 
 
+def fp(s):
+    """Fingerprint of a ciphertext string for the report (never of a plaintext)."""
+    return hashlib.sha256(s.encode("ascii")).hexdigest()[:16]
+
+
 class Report:
     def __init__(self):
         self.source = {}
-        self.moved = Counter()
+        self.users = {}            # username -> dict of counters
+        self.order = []
+        self.pw = []               # (username, lines)
         self.notes = []
         self.bad_paths = []
         self.orphans = defaultdict(list)
+        self.totals = Counter()
+
+    def user(self, name):
+        if name not in self.users:
+            self.users[name] = Counter()
+            self.order.append(name)
+        return self.users[name]
 
     def print(self, dry_run, target):
-        out = sys.stdout
-        print("=" * 72, file=out)
-        print("Navidrome → Neon-Core migration report" + ("  [DRY RUN — nothing written]"
-                                                         if dry_run else ""), file=out)
-        print(f"target: {target}", file=out)
-        print("-" * 72, file=out)
-        print("SOURCE (navidrome.db, all users unless noted)", file=out)
+        line = "=" * 78
+        print(line)
+        print("Navidrome → Neon-Core migration report" + ("  [DRY RUN — nothing written]" if dry_run else ""))
+        print(f"target: {target}")
+        print("-" * 78)
+        print("SOURCE (navidrome.db)")
         for k, v in self.source.items():
-            print(f"  {k:<44} {v}", file=out)
-        print("-" * 72, file=out)
+            print(f"  {k:<46} {v}")
+        print("-" * 78)
+        print("TOTALS")
+        for k in ("users", "admins", "scrobbles", "starred items", "playlists", "playlist entries"):
+            print(f"  {k:<46} {self.totals[k]}")
+        print("-" * 78)
+        cols = [("admin", "admin"), ("ann media_file", "src media_file"),
+                ("ann album", "src album"), ("ann artist", "src artist"),
+                ("★ tracks", "starred track"), ("★ albums", "starred album"),
+                ("★ artists", "starred artist"), ("scrobbles", "scrobble"),
+                ("playlists", "playlist"), ("pl entries", "playlist_entry")]
+        print("PER USER — source rows (Navidrome)")
+        print("  " + f"{'user':<10}" + "".join(f"{c[0]:>15}" for c in cols))
+        for u in self.order:
+            c = self.users[u]
+            print("  " + f"{u:<10}" + "".join(f"{c[k]:>15}" for _, k in cols))
         verb = "would write" if dry_run else "written"
-        print(f"ROWS MOVED PER NEON-CORE TABLE ({verb})", file=out)
-        for k in sorted(self.moved):
-            print(f"  {k:<44} {self.moved[k]}", file=out)
+        print(f"PER USER — Neon-Core rows ({verb})")
+        cols2 = [("ann track", "w track"), ("ann album", "w album"), ("ann artist", "w artist"),
+                 ("★ track", "w starred track"), ("★ album", "w starred album"),
+                 ("scrobble", "w scrobble"), ("scr orphan", "w scrobble orphan"),
+                 ("playlist", "w playlist"), ("pl entry", "w playlist_entry"),
+                 ("password", "w password")]
+        print("  " + f"{'user':<10}" + "".join(f"{c[0]:>12}" for c in cols2))
+        for u in self.order:
+            c = self.users[u]
+            print("  " + f"{u:<10}" + "".join(f"{c[k]:>12}" for _, k in cols2))
+        print("-" * 78)
+        print("PASSWORD ROUND TRIP (fingerprints = sha256(ciphertext)[:16]; no plaintext printed)")
+        for u, lines in self.pw:
+            print(f"  {u}")
+            for ln in lines:
+                print(f"    {ln}")
         if self.bad_paths:
-            print("-" * 72, file=out)
-            print(f"SKIPPED: {len(self.bad_paths)} undecodable / mojibake path(s)", file=out)
+            print("-" * 78)
+            print(f"SKIPPED: {len(self.bad_paths)} undecodable / mojibake path(s)")
             for mid, why, p, missing in self.bad_paths:
-                print(f"  media_file {mid} (missing={missing}): {why}", file=out)
-                print(f"    {printable(p)[:160]}", file=out)
+                print(f"  media_file {mid} (missing={missing}): {why}")
+                print(f"    {printable(p)[:160]}")
         if self.orphans:
-            print("-" * 72, file=out)
-            print("ORPHANS (source rows with no present target)", file=out)
+            print("-" * 78)
+            print("ORPHANS (source rows with no present target)")
             for k, items in self.orphans.items():
-                print(f"  {k}: {len(items)}", file=out)
-                for it in items[:50]:
-                    print(f"    {it}", file=out)
-                if len(items) > 50:
-                    print(f"    … {len(items) - 50} more", file=out)
+                print(f"  {k}: {len(items)}")
+                for it in items[:20]:
+                    print(f"    {it}")
+                if len(items) > 20:
+                    print(f"    … {len(items) - 20} more")
         if self.notes:
-            print("-" * 72, file=out)
-            print("NOTES", file=out)
+            print("-" * 78)
+            print("NOTES")
             for n in self.notes:
-                print(f"  - {n}", file=out)
-        print("=" * 72, file=out)
+                print(f"  - {n}")
+        print(line)
 
 
 def migrate(args):
     rep = Report()
     target = os.path.abspath(args.target)
-    if os.path.realpath(target).startswith(os.path.realpath(FORBIDDEN_ROOT) + "/") or \
-            os.path.realpath(os.path.dirname(target)) == os.path.realpath(FORBIDDEN_ROOT):
+    forbidden = os.path.realpath(FORBIDDEN_ROOT)
+    real_target_dir = os.path.realpath(os.path.dirname(target))
+    if real_target_dir == forbidden or real_target_dir.startswith(forbidden + "/"):
         sys.exit(f"refusing to write under {FORBIDDEN_ROOT}: it is Navidrome's rollback data")
-
     workdir = tempfile.mkdtemp(prefix="nd-migrate-")
     try:
         nd = open_source_copy(args.source, workdir)
@@ -212,43 +264,61 @@ def migrate(args):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _nc_key_for(args, target):
+    """The Neon-Core password key. Write mode: the real one (created if needed).
+    Dry run: env or an existing key file, else an ephemeral key (nothing is created)."""
+    from neon_core import PasswordKey, load_password_key
+    data_dir = os.path.dirname(target)
+    if not args.dry_run:
+        return None  # loaded after init_db so the key check lands in meta
+    if os.environ.get("NEON_CORE_PASSWORD_KEY"):
+        return load_password_key(data_dir, None, create=False)
+    if os.path.exists(os.path.join(data_dir, "password.key")):
+        return load_password_key(data_dir, None, create=False)
+    return PasswordKey(aes_gcm.os.urandom(32).hex(), "ephemeral (dry run; no key configured)")
+
+
 def _migrate(nd, args, rep, target):
     now = int(time.time())
     q = lambda sql, *a: nd.execute(sql, a).fetchall()
 
-    # ---- users (§10.2) --------------------------------------------------
-    users = q("SELECT id, user_name, name, email, is_admin, created_at FROM user ORDER BY user_name")
-    rep.source["users"] = len(users)
+    # ---- users + passwords (§10.2, §6.4) --------------------------------
+    nd_pass = args.nd_password_key or os.environ.get("ND_PASSWORDENCRYPTIONKEY") \
+        or aes_gcm.NAVIDROME_DEFAULT_KEY
+    nd_key = aes_gcm.derive_key(nd_pass)
+    rep.notes.append("Navidrome password key: " + ("default 'just for obfuscation'"
+                     if nd_pass == aes_gcm.NAVIDROME_DEFAULT_KEY else "custom (from option/env)"))
+    nc_key = _nc_key_for(args, target)
+    users = q("SELECT id, user_name, name, email, password, is_admin, created_at FROM user "
+              "ORDER BY created_at, user_name")
+    uname = {u["id"]: u["user_name"] for u in users}
+    plain = {}   # nd uid -> plaintext, kept in memory only
     for u in users:
-        rep.source[f"  user {u['user_name']} ({u['id']})"] = "admin" if u["is_admin"] else "user"
-    if args.user:
-        sel = [u for u in users if u["user_name"] == args.user]
-        if not sel:
-            sys.exit(f"--user {args.user!r} not found; have {[u['user_name'] for u in users]}")
-    else:
-        # default: the admin that owns playlists, else the first admin
-        owners = {r[0] for r in q("SELECT DISTINCT owner_id FROM playlist")}
-        sel = [u for u in users if u["is_admin"] and u["id"] in owners] or \
-              [u for u in users if u["is_admin"]] or users[:1]
-    me = sel[0]
-    src_uids = [u["id"] for u in users] if args.merge_users else [me["id"]]
-    rep.notes.append(f"Neon-Core user 1 = Navidrome user {me['user_name']!r} ({me['id']}).")
-    if args.merge_users:
-        rep.notes.append("--merge-users: annotations and scrobbles of ALL Navidrome users are "
-                         "merged into user 1 (earliest star, max rating, summed plays).")
-    else:
-        others = [u["user_name"] for u in users if u["id"] != me["id"]]
-        rep.notes.append(f"Neon-Core is single-user (SPEC §2.12): data of {others} is NOT "
-                         "migrated. Use --merge-users to fold it in.")
-    uid_ph = ",".join("?" * len(src_uids))
+        c = rep.user(u["user_name"])
+        c["admin"] = 1 if u["is_admin"] else 0
+        stored = u["password"] or ""
+        try:
+            raw = base64.b64decode(stored, validate=True)
+            pw = aes_gcm.decrypt_password(nd_key, stored)
+            plain[u["id"]] = pw
+            resealed = aes_gcm.encrypt_password(nd_key, pw, nonce=raw[:12])
+            rep.pw.append((u["user_name"], [
+                f"navidrome stored      {fp(stored)}  (GCM tag verified under the Navidrome key)",
+                f"re-sealed, same nonce {fp(resealed)}  identical: {hmac.compare_digest(resealed, stored)}",
+            ]))
+        except (ValueError, UnicodeDecodeError) as e:
+            rep.pw.append((u["user_name"], [f"FAILED to decrypt ({e}); imported with no password"]))
+            rep.notes.append(f"user {u['user_name']!r}: password did not decrypt; password_enc = NULL")
+    rep.source["users"] = len(users)
+    rep.totals["users"] = len(users)
+    rep.totals["admins"] = sum(1 for u in users if u["is_admin"])
 
     # ---- media_file → path map (§10.3) ----------------------------------
     roots = {r["id"]: r["path"] for r in q("SELECT id, path FROM library")}
-    mf = {}
-    bad_ids = set()
+    mf, bad_ids = {}, set()
     total = missing = 0
     for r in q("SELECT id, path, library_id, missing, title, artist, album, album_artist, "
-               "album_id, release_date FROM media_file"):
+               "album_id, release_date, mbz_album_id, tags FROM media_file"):
         total += 1
         missing += 1 if r["missing"] else 0
         rel = strip_root(r["path"] or "", roots.get(r["library_id"], ""))
@@ -266,7 +336,6 @@ def _migrate(nd, args, rep, target):
     rep.source["media_file bad paths (skipped)"] = len(bad_ids)
 
     def track_for(mid):
-        """→ (track_id, status) with status in present|returned|orphan|bad|unknown."""
         if mid in bad_ids:
             return None, "bad"
         m = mf.get(mid)
@@ -275,55 +344,54 @@ def _migrate(nd, args, rep, target):
         if not m["missing"]:
             return make_id("tr", m["rel"]), "present"
         if m["rel"] in present_paths or unicodedata.normalize("NFC", m["rel"]) in present_nfc:
-            return make_id("tr", m["rel"]), "returned"  # file came back at the same path
+            return make_id("tr", m["rel"]), "returned"
         return make_id("tr", m["rel"]), "orphan"
 
-    # ---- album keys per present track (§3.4.2, from Navidrome's tag values) ----
-    groups = defaultdict(list)
-    for m in present.values():
+    # ---- album keys: ALBUM_PID=legacy (SPEC §3.4.2) ---------------------
+    def albumversion(m):
+        try:
+            v = json.loads(m["tags"] or "{}").get("albumversion") or [""]
+            return v[0] if isinstance(v, list) else str(v)
+        except (ValueError, AttributeError):
+            return ""
+
+    def album_key(m):
+        mbz = (m["mbz_album_id"] or "").strip().lower()
+        if mbz:
+            return "pid1|mbz|" + mbz
         aname = N(m["album"]) or "[Unknown Album]"
         aa = N(m["album_artist"]) or N(m["artist"]) or "[Unknown Artist]"
-        gk = NK(aa) + "|" + NK(aname)
-        groups[gk].append((m, aname, aa, date_key(m["release_date"])))
-    track_album_key = {}
-    for gk, items in groups.items():
-        D = {d for _, _, _, d in items if d}
-        for m, aname, aa, d in items:
-            if aname == "[Unknown Album]":
-                k = "v2|" + NK(aa) + "|[unknown album]"
-            elif len(D) == 0:
-                k = "v2|" + gk + "|"
-            elif len(D) == 1:
-                k = "v2|" + gk + "|" + next(iter(D))
-            else:
-                k = "v2|" + gk + "|" + d
-            track_album_key[m["id"]] = k
+        return ("pid1|tag|" + NK(aa) + "\x1f" + NK(aname) + "\x1f" + NK(albumversion(m))
+                + "\x1f" + (m["release_date"] or "").strip())
+
     nd_album_tracks = defaultdict(list)
-    for mid, k in track_album_key.items():
-        nd_album_tracks[present[mid]["album_id"]].append(make_id("al", k))
+    nc_from_nd = defaultdict(set)
+    for m in present.values():
+        alid = make_id("al", album_key(m))
+        nd_album_tracks[m["album_id"]].append(alid)
+        nc_from_nd[alid].add(m["album_id"])
+    split = sum(1 for v in nd_album_tracks.values() if len(set(v)) > 1)
+    merged_nc = sum(1 for v in nc_from_nd.values() if len(v) > 1)
+    rep.notes.append(f"album grouping (ALBUM_PID=legacy): {len(nd_album_tracks)} ND albums with present "
+                     f"tracks → {len(nc_from_nd)} Neon-Core albums; ND albums split: {split}, "
+                     f"Neon-Core albums merging several ND albums: {merged_nc}"
+                     + ("  (bijective)" if not split and not merged_nc else "  (NOT bijective — check)"))
 
     def album_for(nd_album_id):
         ids = nd_album_tracks.get(nd_album_id)
         if not ids:
             return None
-        c = Counter(ids)
-        best = max(c.values())
-        return min(i for i, n in c.items() if n == best)
+        cnt = Counter(ids)
+        best = max(cnt.values())
+        return min(i for i, n in cnt.items() if n == best)
 
     artists = {r["id"]: r for r in q("SELECT id, name, missing FROM artist")}
     albums = {r["id"]: r for r in q("SELECT id, name, album_artist, release_date FROM album")}
 
-    # ---- annotations (§10.5) --------------------------------------------
-    for r in q("SELECT item_type, count(*) n, sum(starred) s, sum(play_count > 0) p, "
-               "sum(rating > 0) r FROM annotation GROUP BY item_type ORDER BY item_type"):
-        rep.source[f"annotation {r['item_type']}"] = (f"{r['n']} rows, {r['s']} starred, "
-                                                     f"{r['p']} played, {r['r']} rated")
-    for r in q("SELECT user_id, item_type, count(*) n, sum(starred) s FROM annotation "
-               "GROUP BY 1, 2 ORDER BY 1, 2"):
-        uname = next((u["user_name"] for u in users if u["id"] == r["user_id"]), r["user_id"])
-        rep.source[f"  annotation {r['item_type']} / {uname}"] = f"{r['n']} rows, {r['s']} starred"
-
-    merged = {}  # (item_type, item_id) → dict
+    # ---- annotations, per user (§10.5) ----------------------------------
+    for r in q("SELECT item_type, count(*) n, sum(starred) s FROM annotation GROUP BY 1 ORDER BY 1"):
+        rep.source[f"annotation {r['item_type']}"] = f"{r['n']} rows, {r['s']} starred"
+    merged = {}   # (nd uid, item_type, item_id) -> values
 
     def merge(key, starred_at, rating, play_count, play_date, rated_at):
         cur = merged.get(key)
@@ -339,83 +407,92 @@ def _migrate(nd, args, rep, target):
         cur["play_date"] = mx(cur["play_date"], play_date)
         cur["rated_at"] = mx(cur["rated_at"], rated_at)
 
-    ann_rows = q(f"SELECT user_id, item_type, item_id, play_count, play_date, rating, rated_at, "
-                 f"starred, starred_at FROM annotation WHERE user_id IN ({uid_ph}) "
-                 f"AND (starred = 1 OR rating > 0 OR play_count > 0)", *src_uids)
     skipped_types = Counter()
-    for a in ann_rows:
+    for a in q("SELECT user_id, item_type, item_id, play_count, play_date, rating, rated_at, "
+               "starred, starred_at FROM annotation ORDER BY user_id, item_type, item_id"):
+        who = uname.get(a["user_id"])
+        if who is None:
+            rep.orphans["annotation of an unknown user id"].append(a["user_id"])
+            continue
+        c = rep.user(who)
+        it, iid = a["item_type"], a["item_id"]
+        if it in ("media_file", "album", "artist"):
+            c["src " + it] += 1
+            if a["starred"]:
+                c["starred " + {"media_file": "track"}.get(it, it)] += 1
+                rep.totals["starred items"] += 1
+        if not (a["starred"] or (a["rating"] or 0) > 0 or (a["play_count"] or 0) > 0):
+            continue
         st = (to_epoch(a["starred_at"]) or now) if a["starred"] else None
         vals = (st, int(a["rating"] or 0), int(a["play_count"] or 0),
                 to_epoch(a["play_date"]), to_epoch(a["rated_at"]))
-        it, iid = a["item_type"], a["item_id"]
         if it == "media_file":
             tid, status = track_for(iid)
             if tid is None:
-                rep.orphans["annotation media_file skipped (bad path)"].append(iid)
+                rep.orphans["annotation media_file skipped (bad path)"].append(f"{who}: {iid}")
                 continue
             if status == "orphan":
                 rep.orphans["annotation media_file → stale file (kept by path ID)"].append(
-                    f"{'★ ' if st else ''}{printable(mf[iid]['rel'])[:100]}")
-            merge(("track", tid), *vals)
-            rep.moved["annotation[track] source rows"] += 1
+                    f"{who}: {'★ ' if st else ''}{printable(mf[iid]['rel'])[:90]}")
+            merge((a["user_id"], "track", tid), *vals)
         elif it == "album":
             alid = album_for(iid)
-            al = albums.get(iid)
             if alid is None:
+                al = albums.get(iid)
                 label = f"{al['album_artist']} — {al['name']} [{al['release_date']}]" if al else iid
                 rep.orphans["annotation album dropped (no present tracks)"].append(
-                    f"{'★ ' if st else ''}{printable(label)[:100]}")
+                    f"{who}: {'★ ' if st else ''}{printable(label)[:90]}")
                 continue
-            merge(("album", alid), *vals)
-            rep.moved["annotation[album] source rows"] += 1
+            merge((a["user_id"], "album", alid), *vals)
         elif it == "artist":
             ar = artists.get(iid)
             if ar is None or ar["missing"] or not N(ar["name"]):
                 rep.orphans["annotation artist dropped (missing artist)"].append(
-                    f"{'★ ' if st else ''}{printable(ar['name']) if ar else iid}")
+                    f"{who}: {'★ ' if st else ''}{printable(ar['name']) if ar else iid}")
                 continue
-            merge(("artist", make_id("ar", NK(ar["name"]))), *vals)
-            rep.moved["annotation[artist] source rows"] += 1
+            merge((a["user_id"], "artist", make_id("ar", NK(ar["name"]))), *vals)
         elif it == "playlist":
-            merge(("playlist", iid), *vals)
-            rep.moved["annotation[playlist] source rows"] += 1
+            merge((a["user_id"], "playlist", iid), *vals)
         else:
             skipped_types[it] += 1
     for it, n in skipped_types.items():
         rep.notes.append(f"annotation item_type {it!r}: {n} rows skipped (unknown type)")
-    for (it, _), v in merged.items():
-        rep.moved[f"annotation[{it}]"] += 1
+    for (uid, it, _), v in merged.items():
+        c = rep.user(uname[uid])
+        c["w " + it] += 1
         if v["starred_at"] is not None:
-            rep.moved[f"annotation[{it}] starred"] += 1
+            c["w starred " + it] += 1
 
-    # ---- playlists (§10.6) ----------------------------------------------
+    # ---- playlists, per owner (§10.6) -----------------------------------
     rep.source["playlists"] = q("SELECT count(*) FROM playlist")[0][0]
     rep.source["playlist_tracks"] = q("SELECT count(*) FROM playlist_tracks")[0][0]
     rep.source["playlist_tracks → missing=1 media_file"] = q(
         "SELECT count(*) FROM playlist_tracks pt JOIN media_file m ON m.id = pt.media_file_id "
         "WHERE m.missing = 1")[0][0]
-    rep.source["playlist_tracks → no media_file row"] = q(
-        "SELECT count(*) FROM playlist_tracks pt LEFT JOIN media_file m "
-        "ON m.id = pt.media_file_id WHERE m.id IS NULL")[0][0]
-    pls = q("SELECT id, name, comment, public, created_at, updated_at, song_count, path, sync, "
-            "rules, uploaded_image, external_image_url FROM playlist "
-            f"WHERE owner_id IN ({uid_ph}) ORDER BY name", *src_uids)
     pl_out, pe_out = [], []
-    for pl in pls:
+    for pl in q("SELECT id, name, comment, public, created_at, updated_at, song_count, path, sync, "
+                "rules, uploaded_image, external_image_url, owner_id FROM playlist ORDER BY owner_id, name"):
+        who = uname.get(pl["owner_id"])
+        if who is None:
+            rep.orphans["playlist with unknown owner (skipped)"].append(pl["name"])
+            continue
+        c = rep.user(who)
+        c["playlist"] += 1
+        c["w playlist"] += 1
         comment = pl["comment"] or ""
         if pl["rules"] and pl["rules"].strip() not in ("", "null", "{}"):
             comment = (comment + " [static copy]").strip()
-            rep.notes.append(f"smart playlist {pl['name']!r} imported as a static copy")
+            rep.notes.append(f"smart playlist {pl['name']!r} ({who}) imported as a static copy")
         if pl["path"] and pl["sync"]:
             rep.notes.append(f"file-backed playlist {pl['name']!r} ({pl['path']}) imported static")
         if pl["uploaded_image"] or pl["external_image_url"]:
             rep.notes.append(f"playlist {pl['name']!r}: custom image not migrated")
-        pl_out.append((pl["id"], safe_text(pl["name"]), safe_text(comment),
+        pl_out.append((pl["id"], pl["owner_id"], safe_text(pl["name"]), safe_text(comment),
                        1 if pl["public"] else 0,
                        to_epoch(pl["created_at"]) or now, to_epoch(pl["updated_at"]) or now))
         pos = visible = 0
-        for e in q("SELECT media_file_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY id",
-                   pl["id"]):
+        for e in q("SELECT media_file_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY id", pl["id"]):
+            c["playlist_entry"] += 1
             tid, status = track_for(e["media_file_id"])
             if tid is None:
                 rep.orphans["playlist entry skipped (bad/unknown path)"].append(
@@ -423,86 +500,111 @@ def _migrate(nd, args, rep, target):
                 continue
             if status == "orphan":
                 rep.orphans["playlist entry → stale file (kept, hidden until it returns)"].append(
-                    f"{pl['name']}: {printable(mf[e['media_file_id']]['rel'])[:90]}")
+                    f"{pl['name']}: {printable(mf[e['media_file_id']]['rel'])[:80]}")
             else:
                 visible += 1
             pe_out.append((pl["id"], pos, tid))
             pos += 1
+        c["w playlist_entry"] += pos
         if pos != pl["song_count"]:
-            rep.notes.append(f"playlist {pl['name']!r}: {pos} entries stored vs "
-                             f"song_count {pl['song_count']}")
-        rep.notes.append(f"playlist {pl['name']!r}: {pos} stored, {visible} visible")
-    rep.moved["playlist"] = len(pl_out)
-    rep.moved["playlist_entry"] = len(pe_out)
+            rep.notes.append(f"playlist {pl['name']!r}: {pos} stored vs song_count {pl['song_count']}")
+    rep.totals["playlists"] = len(pl_out)
+    rep.totals["playlist entries"] = len(pe_out)
 
-    # ---- scrobbles (§10.7) ----------------------------------------------
-    rep.source["scrobbles"] = q("SELECT count(*) FROM scrobbles")[0][0]
+    # ---- scrobbles, per user (§10.7) ------------------------------------
     sc_out = []
-    for s in q("SELECT s.id, s.media_file_id, s.submission_time FROM scrobbles s "
-               f"WHERE s.user_id IN ({uid_ph}) ORDER BY s.submission_time, s.id", *src_uids):
-        tid, status = track_for(s["media_file_id"])
-        m = mf.get(s["media_file_id"]) or {}
-        sc_out.append((tid if status in ("present", "returned") else None,
-                       to_epoch(s["submission_time"]) or now,
-                       safe_text(m.get("title")), safe_text(m.get("artist")),
-                       safe_text(m.get("album"))))
-    rep.moved["scrobble"] = len(sc_out)
-    rep.moved["scrobble (orphan, track_id NULL)"] = sum(1 for r in sc_out if r[0] is None)
+    for srow in q("SELECT id, media_file_id, user_id, submission_time FROM scrobbles "
+                  "ORDER BY submission_time, id"):
+        who = uname.get(srow["user_id"])
+        if who is None:
+            rep.orphans["scrobble of an unknown user id (skipped)"].append(srow["id"])
+            continue
+        c = rep.user(who)
+        c["scrobble"] += 1
+        tid, status = track_for(srow["media_file_id"])
+        m = mf.get(srow["media_file_id"]) or {}
+        keep = tid if status in ("present", "returned") else None
+        sc_out.append((srow["user_id"], keep, to_epoch(srow["submission_time"]) or now,
+                       safe_text(m.get("title")), safe_text(m.get("artist")), safe_text(m.get("album"))))
+        c["w scrobble"] += 1
+        if keep is None:
+            c["w scrobble orphan"] += 1
+    rep.source["scrobbles"] = q("SELECT count(*) FROM scrobbles")[0][0]
+    rep.totals["scrobbles"] = len(sc_out)
 
-    rep.moved["user"] = 1
-    rep.notes.append("Album IDs are derived from Navidrome's tag values with the SPEC §3.4.2 "
-                     "key rule, not from a Neon-Core scan; re-check against the first scan.")
+    # ---- passwords under the Neon-Core key ------------------------------
+    def nc_roundtrip(pk):
+        enc = {}
+        for u in users:
+            if u["id"] not in plain:
+                rep.user(u["user_name"])["w password"] = 0
+                continue
+            e = pk.seal(plain[u["id"]])
+            back = aes_gcm.decrypt_password(pk.key, e)
+            ok = hmac.compare_digest(back.encode(), plain[u["id"]].encode())
+            # re-seal under the Navidrome key with the original nonce: must equal the ND value
+            raw = base64.b64decode(u["password"])
+            again = aes_gcm.encrypt_password(nd_key, back, nonce=raw[:12])
+            for name, lines in rep.pw:
+                if name == u["user_name"]:
+                    lines.append(f"neon-core sealed      {fp(e)}  opens to the same plaintext: {ok}")
+                    lines.append(f"neon-core → re-sealed under ND key, ND nonce {fp(again)}  "
+                                 f"== navidrome stored: {hmac.compare_digest(again, u['password'])}")
+            rep.user(u["user_name"])["w password"] = 1 if ok else 0
+            enc[u["id"]] = e
+        return enc
 
     if args.dry_run:
+        nc_roundtrip(nc_key)
+        rep.notes.append(f"Neon-Core password key for the dry run: {nc_key.source}")
         rep.print(True, target)
         return 0
 
     # ---- write ----------------------------------------------------------
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from neon_core import init_db  # same schema the server creates
+    from neon_core import init_db, load_password_key
     os.makedirs(os.path.dirname(target), exist_ok=True)
     out = init_db(target)
-    password = args.password or os.environ.get("NEONCORE_PASSWORD", "")
+    pk = load_password_key(os.path.dirname(target), out)
+    rep.notes.append(f"Neon-Core password key: {pk.source}")
+    enc = nc_roundtrip(pk)
     with out:  # one transaction
-        existing = out.execute('SELECT id FROM "user" WHERE id = 1').fetchone()
-        if existing:
-            out.execute('UPDATE "user" SET username = ?, email = ? WHERE id = 1',
-                        (safe_text(me["user_name"]), safe_text(me["email"])))
-            if password:
-                out.execute('UPDATE "user" SET password = ? WHERE id = 1', (password,))
-        else:
-            if not password:
-                raise SystemExit("no Neon-Core user yet: pass --password or set NEONCORE_PASSWORD "
-                                 "(must be the password neontune/Symfonium use today, §10.2)")
-            out.execute('INSERT INTO "user"(id, username, password, email, is_admin, created) '
-                        'VALUES (1, ?, ?, ?, 1, ?)',
-                        (safe_text(me["user_name"]), password, safe_text(me["email"]),
-                         to_epoch(me["created_at"]) or now))
-        for (it, iid), v in merged.items():
+        nc_uid = {}
+        for u in users:
             out.execute(
-                "INSERT INTO annotation(user_id, item_type, item_id, starred_at, rating, "
-                "play_count, play_date, rated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(user_id, item_type, item_id) DO UPDATE SET "
-                "starred_at = excluded.starred_at, rating = excluded.rating, "
-                "play_count = excluded.play_count, play_date = excluded.play_date, "
-                "rated_at = excluded.rated_at",
-                (it, iid, v["starred_at"], v["rating"], v["play_count"], v["play_date"],
+                'INSERT INTO "user"(username, name, password_enc, email, is_admin, nd_user_id, created) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET name = excluded.name, '
+                'password_enc = excluded.password_enc, email = excluded.email, '
+                'is_admin = excluded.is_admin, nd_user_id = excluded.nd_user_id',
+                (safe_text(u["user_name"]), safe_text(u["name"]), enc.get(u["id"]),
+                 safe_text(u["email"]), 1 if u["is_admin"] else 0, u["id"],
+                 to_epoch(u["created_at"]) or now))
+            nc_uid[u["id"]] = out.execute('SELECT id FROM "user" WHERE username = ?',
+                                          (safe_text(u["user_name"]),)).fetchone()[0]
+        for (uid, it, iid), v in merged.items():
+            out.execute(
+                "INSERT INTO annotation(user_id, item_type, item_id, starred_at, rating, play_count, "
+                "play_date, rated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, item_type, item_id) DO UPDATE SET starred_at = excluded.starred_at, "
+                "rating = excluded.rating, play_count = excluded.play_count, "
+                "play_date = excluded.play_date, rated_at = excluded.rated_at",
+                (nc_uid[uid], it, iid, v["starred_at"], v["rating"], v["play_count"], v["play_date"],
                  v["rated_at"]))
-        for row in pl_out:
+        for (pid, owner, name, comment, public, created, changed) in pl_out:
             out.execute(
                 "INSERT INTO playlist(id, owner_id, name, comment, public, created, changed) "
-                "VALUES (?, 1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
-                "comment = excluded.comment, public = excluded.public, "
-                "created = excluded.created, changed = excluded.changed", row)
-            out.execute("DELETE FROM playlist_entry WHERE playlist_id = ?", (row[0],))
-        out.executemany("INSERT INTO playlist_entry(playlist_id, position, track_id) "
-                        "VALUES (?, ?, ?)", pe_out)
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET owner_id = excluded.owner_id, "
+                "name = excluded.name, comment = excluded.comment, public = excluded.public, "
+                "created = excluded.created, changed = excluded.changed",
+                (pid, nc_uid[owner], name, comment, public, created, changed))
+            out.execute("DELETE FROM playlist_entry WHERE playlist_id = ?", (pid,))
+        out.executemany("INSERT INTO playlist_entry(playlist_id, position, track_id) VALUES (?, ?, ?)",
+                        pe_out)
         out.execute("DELETE FROM scrobble WHERE source = 'migrated'")
         out.executemany("INSERT INTO scrobble(user_id, track_id, submitted_at, source, snap_title, "
-                        "snap_artist, snap_album) VALUES (1, ?, ?, 'migrated', ?, ?, ?)", sc_out)
+                        "snap_artist, snap_album) VALUES (?, ?, ?, 'migrated', ?, ?, ?)",
+                        [(nc_uid[r[0]],) + r[1:] for r in sc_out])
         out.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('migrated_from_navidrome', ?)",
-                    (json.dumps({"at": now, "user": me["user_name"],
-                                 "merge_users": bool(args.merge_users)}),))
+                    (json.dumps({"at": now, "users": [u["user_name"] for u in users]}),))
     out.close()
     rep.print(False, target)
     return 0
@@ -512,10 +614,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--source", required=True, help="path to navidrome.db (copied, never modified)")
     ap.add_argument("--target", default="/data/neon-core.db", help="neon-core.db to write")
-    ap.add_argument("--user", help="Navidrome user_name to migrate (default: the playlist-owning admin)")
-    ap.add_argument("--merge-users", action="store_true",
-                    help="fold every Navidrome user's annotations/scrobbles into Neon-Core user 1")
-    ap.add_argument("--password", help="password for Neon-Core user 1 (or NEONCORE_PASSWORD)")
+    ap.add_argument("--nd-password-key",
+                    help="Navidrome PasswordEncryptionKey (default: env ND_PASSWORDENCRYPTIONKEY, "
+                         "else Navidrome's built-in default)")
     ap.add_argument("--dry-run", action="store_true", help="report only; write nothing")
     sys.exit(migrate(ap.parse_args()))
 

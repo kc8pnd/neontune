@@ -24,8 +24,9 @@ None of the six consumers is edited at any point.
 
 - `/mnt/music/navidrome-data` belongs to Navidrome. **Nothing in this runbook writes to it.** It is only ever
   mounted `:ro` or read with `cp`. It is the rollback.
-- `/mnt/music/neon-core-data` holds Neon-Core's `neon-core.db` (mode 0600, holds the password in clear text,
-  SPEC §6.4).
+- `/mnt/music/neon-core-data` holds Neon-Core's `neon-core.db` (mode 0600). It holds every user's password,
+  AES-256-GCM encrypted under `NEON_CORE_PASSWORD_KEY` (SPEC §6.4). If that variable is unset, the key is the file
+  `password.key` in the same directory, created on first start.
 - `/mnt/music/media` is mounted read-only into Neon-Core.
 
 **Where things run on the docker host.**
@@ -76,6 +77,18 @@ grep -s NEON_CORE_PORT .env                # expect no output, or NEON_CORE_PORT
 # 1. Neon-Core's own data dir (never navidrome-data)
 sudo install -d -m 0700 /mnt/music/neon-core-data
 
+# 1a. Neon-Core's password key: a real secret, set ONCE, before the first migration.
+#     Every user's password is encrypted under it. Changing it later locks everyone out,
+#     and Neon-Core refuses to start with a different key (SPEC §6.4). Generate it:
+python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
+#     Put the value in the Dockhand UI → neontune stack → environment as NEON_CORE_PASSWORD_KEY
+#     (compose.yaml passes it into the container). Keep it out of git and keep a copy in your
+#     password manager: without it, neon-core.db's passwords cannot be read. If you leave it
+#     unset, Neon-Core uses /mnt/music/neon-core-data/password.key instead. That works, but
+#     anyone who copies the whole data dir then has every password.
+#     For the hand-run `docker compose run` below, export the same value in your shell first:
+read -rs -p "NEON_CORE_PASSWORD_KEY: " NEON_CORE_PASSWORD_KEY; echo; export NEON_CORE_PASSWORD_KEY
+
 # 2. Deploy the stack with Dockhand. Hand-run `docker compose build/up` is not the deploy path.
 #    In the Dockhand UI, open the neontune stack:
 #      - confirm "Build images on deploy" is ON
@@ -93,13 +106,14 @@ docker compose run --rm --no-deps \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db --dry-run
 
-#    Then for real. The password MUST be the one neontune and Symfonium use today
-#    (token auth needs it; Navidrome's stored password cannot be decrypted, SPEC §10.2):
-read -rs -p "Navidrome password for admin: " NEONCORE_PASSWORD; echo; export NEONCORE_PASSWORD
-docker compose run --rm --no-deps -e NEONCORE_PASSWORD \
+#    Then for real. This imports ALL Navidrome users (today: 5, two of them admins), each with
+#    their own stars, play counts, scrobbles and playlists. Passwords are decrypted from Navidrome
+#    (default key; this deployment sets no ND_PASSWORDENCRYPTIONKEY) and re-encrypted under
+#    NEON_CORE_PASSWORD_KEY. Nobody needs a password reset. The report's PASSWORD ROUND TRIP
+#    section must say True on every line, and it prints fingerprints only, never a password.
+docker compose run --rm --no-deps \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
-#    Optional: --merge-users folds the other Navidrome users' stars/plays into the single Neon-Core user.
 
 # 4. Restart Neon-Core so it opens the migrated DB, then check the rehearsal port
 docker restart neon-core
@@ -136,8 +150,8 @@ Do not change your main profiles.
 # 1. Stop Navidrome. Its container and its data dir stay exactly as they are.
 docker stop navidrome
 
-# 2. Final migration, from a consistent DB (Navidrome is stopped now)
-docker compose run --rm --no-deps -e NEONCORE_PASSWORD \
+# 2. Final migration, from a consistent DB (Navidrome is stopped now). Same NEON_CORE_PASSWORD_KEY as in §1.
+docker compose run --rm --no-deps \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
 
@@ -184,6 +198,7 @@ Set the target first. Credentials use the same token scheme as neontune (`t = md
 
 ```sh
 PORT=4534                                  # 4534 in rehearsal, 4533 after cutover
+read -rs -p "admin's existing Navidrome password: " NEONCORE_PASSWORD; echo
 B="http://172.16.16.246:$PORT/rest"
 S=$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')
 T=$(printf '%s' "${NEONCORE_PASSWORD}${S}" | md5sum | cut -d' ' -f1)
@@ -235,6 +250,27 @@ is detected as OpenSubsonic and that **"Compatibility mode (very slow sync)" is 
 must match 4.2, and stars and playlists must be present. If the old profile logged in with a Navidrome API key
 (`nds_…`), it has to log in again with the password: API keys are not migrated (SPEC §10.7).
 
-**4.6 Sidecars still work** (they reach `:4533`, so this applies after cutover only). Delete-track in the admin
+**4.6 Every migrated user can log in with their existing password.** For each of the five accounts, the
+user (or you, with their password) runs `ping` with their `u`/`t`/`s`. The answer must be `status: ok`. `getScanStatus` must be
+`ok` for `admin` and `Dad`, and error **50** for `Brady`, `Liam` and `gigatest`. neontune shows its admin bar only to the
+first two.
+
+**4.7 Admin settings API** (Neon-Core's own JSON API, SPEC §6.7). It is not Subsonic, so there is no envelope:
+
+```sh
+API="http://172.16.16.246:$PORT/api"
+curl -s "$API/settings?u=admin&t=$T&s=$S" | python3 -m json.tool | head -20   # 200: settings, schema, users
+curl -s -o /dev/null -w '%{http_code}\n' "$API/settings?u=Brady&t=<brady token>&s=<salt>"  # 403, error.code 50
+curl -s "$API/users?u=admin&t=$T&s=$S"                                          # 5 users with isAdmin
+```
+
+**neontune's admin bar should point at these endpoints.** `GET`/`PUT /api/settings` (scan schedule, transcoding on/off,
+default downsampling format, per-format bit rates, ReplayGain, downloads), `POST /api/scan` (the scan trigger),
+`GET /api/users` and `PUT /api/users/<username>` with `{"isAdmin": true|false}` (Neon-Core refuses to remove the last
+admin). Keep gating the bar on `getScanStatus` as today: it stays admin-only. The client UI is a separate task. So is
+the nginx location in `cyberpunk.conf` that proxies `/neon-api/` → `http://172.16.16.246:4533/api/` next to the
+existing `/rest/` one. Until both exist, call the API directly on the Neon-Core port.
+
+**4.8 Sidecars still work** (they reach `:4533`, so this applies after cutover only). Delete-track in the admin
 UI succeeds, which exercises `getScanStatus` and `startScan`. The fp-gate quarantine page loads (`ping`). The
 Deezer page loads (`getScanStatus`).

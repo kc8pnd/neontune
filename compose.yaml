@@ -93,6 +93,10 @@ services:
       NEON_CORE_MUSIC: /music
       NEON_CORE_DATA: /data
       NEON_CORE_PORT: "4533"
+      # Password encryption key (SPEC §6.4). Set it in the Dockhand stack
+      # environment, never in git. Empty → /data/password.key is generated
+      # and used. Never change it after first use: that locks every user out.
+      NEON_CORE_PASSWORD_KEY: "${NEON_CORE_PASSWORD_KEY:-}"
     volumes:
       # read-only: Neon-Core only reads the library (scan + stream)
       - /mnt/music/media:/music:ro
