@@ -47,7 +47,7 @@ CONTENT_TYPES = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
 # Keys whose values ffprobe joins with ';' when a Vorbis comment repeats (SPEC §3.3).
 MULTI_KEYS = {"artists", "albumartists", "genre", "isrc", "composer", "musicbrainz_artistid",
               "musicbrainz_albumartistid", "lyricist", "producer", "performer"}
-# Formats whose Navidrome tag mapping fills release_date from the year tag (ND-doc:
+# Formats whose tag mapping fills release_date from the year tag (ND-doc:
 # "M4A or WMA files ... get a release date from their year tag"). UNKNOWN — verify the
 # exact per-format alias table with SPEC §11.7 step 9 on the real library.
 RELEASEDATE_FROM_DATE = {"m4a", "wma"}
@@ -290,7 +290,7 @@ def parse_probe(probe, relpath, size=0):
     date = _first(tags, "date", "year")
     releasedate = _first(tags, "releasedate")
     originaldate = _first(tags, "originaldate", "original_year", "originalyear", "tdor")
-    # `date` is the YEAR field. It fills release_date only for the formats whose Navidrome
+    # `date` is the YEAR field. It fills release_date only for the formats whose tag
     # mapping does that (RELEASEDATE_FROM_DATE); everywhere else the two stay separate.
     release_src = releasedate or (date if suffix in RELEASEDATE_FROM_DATE else "")
 

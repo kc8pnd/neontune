@@ -26,10 +26,10 @@ user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
     POST /api/quarantine/action   -> body {u,t,s,name,action}; action = discard|restore|replace
     GET  /api/waveform?path=&u=&t=&s= -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
 
-The list and the actions are admin-only (the list exposes library paths): the caller's Subsonic credentials must pass Navidrome's admin-only
+The list and the actions are admin-only (the list exposes library paths): the caller's Subsonic credentials must pass the server's admin-only
 getScanStatus (same contract as admin_api.py). A client-supplied flag is never trusted.
 The waveform is NOT admin-only (every signed-in user plays music): it needs only a valid
-session (Navidrome ping) and returns the indexed peaks for one library-relative path.
+session (Subsonic ping) and returns the indexed peaks for one library-relative path.
 
     python3 fp_gate.py [--once]
 """
@@ -402,7 +402,7 @@ def subsonic_call(base_url, endpoint, u, t, s):
 
 
 def is_admin(base_url, u, t, s):
-    """getScanStatus is admin-only in Navidrome: "ok" means admin."""
+    """getScanStatus is admin-only on the server: "ok" means admin."""
     status, _ = subsonic_call(base_url, "getScanStatus", u, t, s)
     return status == "ok"
 
@@ -425,7 +425,7 @@ def waveform_path(cfg, rel):
     Accepts either:
       - a library-relative path ("Artist - Title.mp3"), or
       - an absolute container path under FP_LIBRARY ("/music/Artist - Title.mp3"),
-        as Navidrome returns it with ND_SUBSONIC_DEFAULTREPORTREALPATH=true.
+        as the server returns it (the real library-relative path).
 
     Same rules as resolve_held: no NUL, no backslashes, no empty/"."/".." parts,
     max 4096 chars, and the result must be strictly inside cfg.library.

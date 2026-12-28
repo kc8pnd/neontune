@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>NEON●CORE</title>
 <style>
-/* Neon-Core's own page (SPEC §6.8): onboarding, status, settings. Self-contained:
+/* Neon-Core's own page (SPEC §6.8): onboarding, status, profile, settings. Self-contained:
    inline CSS/JS, no build step, no framework, no external requests. Styled after neontune. */
 :root {
   --bg: #0a0a1a; --bg2: #1a1a2e; --primary: #00f0ff; --secondary: #ff00aa; --accent: #ffaa00;
@@ -85,12 +85,20 @@ pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); 
   word-break: break-all; user-select: all; }
 .cmd { margin-top: 6px; text-align: left; }
 .clientlink { margin-top: 14px; font-size: 0.85rem; }
+.avatar { width: 96px; height: 96px; border-radius: 50%; border: 2px solid var(--primary);
+  box-shadow: 0 0 12px rgba(0,240,255,0.5); object-fit: cover; background: rgba(10,10,26,0.9);
+  display: flex; align-items: center; justify-content: center; font-size: 2.2rem; color: var(--primary); overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avrow { display: flex; align-items: center; gap: 18px; }
+input[type=email], input[type=number] { width: 100%; padding: 9px 10px; background: rgba(10,10,26,0.9); color: var(--text);
+  border: 1px solid var(--card-border); border-radius: 4px; font-family: var(--font); font-size: 0.9rem; }
+.row .ctl input[type=number] { width: 200px; }
 .clientlink a { color: var(--secondary); text-shadow: 0 0 6px rgba(255,0,170,0.5); }
 </style>
 </head>
 <body>
 <main>
-  <nav id="nav" class="hide"><a id="navStatus">STATUS</a><a id="navSettings">SETTINGS</a><a id="navOut">SIGN OUT</a></nav>
+  <nav id="nav" class="hide"><a id="navStatus">STATUS</a><a id="navProfile">PROFILE</a><a id="navSettings">SETTINGS</a><a id="navOut">SIGN OUT</a></nav>
   <h1>NEON<span class="dot">●</span>CORE</h1>
   <div class="sub" id="sub">music server</div>
 
@@ -136,11 +144,11 @@ pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); 
     </div>
   </section>
 
-  <!-- ── Sign in (admin pages) ── -->
+  <!-- ── Sign in (profile: any user; settings: admins) ── -->
   <section id="vLogin" class="hide">
     <div class="card">
       <h2>Sign in</h2>
-      <div class="hint">Use your Neon-Core (or former Navidrome) account. The password is never stored:
+      <div class="hint">Use your Neon-Core account. The password is never stored:
         the browser keeps a salted token, exactly like the neontune client.</div>
       <label for="liUser">Username</label><input type="text" id="liUser" autocomplete="username">
       <label for="liPw">Password</label><input type="password" id="liPw" autocomplete="current-password">
@@ -175,6 +183,46 @@ pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); 
       </dl>
       <!--client-link-->
       <button id="ssSettings">SETTINGS</button>
+    </div>
+  </section>
+
+  <!-- ── Profile (any signed-in user; acts on that user only) ── -->
+  <section id="vProfile" class="hide">
+    <div class="card">
+      <h2>Profile</h2>
+      <div class="avrow">
+        <div class="avatar" id="pfAvatar">?</div>
+        <div>
+          <div id="pfWho" style="font-size:0.95rem;color:var(--primary)">—</div>
+          <div class="hint">PNG, JPEG, WebP or GIF, up to 5 MB.</div>
+          <input type="file" id="pfFile" accept="image/png,image/jpeg,image/webp,image/gif" class="hide">
+          <button class="small" id="pfUpload" style="margin:8px 0 0 0">UPLOAD PICTURE</button>
+          <button class="small alt" id="pfRemove" style="margin:8px 0 0 6px">REMOVE</button>
+        </div>
+      </div>
+      <div class="msg" id="pfAvMsg"></div>
+      <label for="pfName">Display name</label><input type="text" id="pfName" maxlength="128" autocomplete="name">
+      <label for="pfEmail">Email</label><input type="email" id="pfEmail" maxlength="254" autocomplete="email">
+      <h3>Preferences</h3>
+      <div class="row"><div class="what"><div class="name">Maximum streaming bitrate</div>
+        <div class="desc">kbps the player asks for; 0 = original quality.  Default: 0.</div></div>
+        <div class="ctl"><input type="number" id="pfMaxBr" min="0" max="3000" step="1"></div></div>
+      <div class="row"><div class="what"><div class="name">ReplayGain</div>
+        <div class="desc">Level the volume between tracks in the player.  Default: On.</div></div>
+        <div class="ctl"><select id="pfRg"><option value="true">On</option><option value="false">Off</option></select></div></div>
+      <div class="row"><div class="what"><div class="name">Private listening</div>
+        <div class="desc">Hide what you are playing from other users' “now playing”.  Default: Off.</div></div>
+        <div class="ctl"><select id="pfPriv"><option value="false">Off</option><option value="true">On</option></select></div></div>
+      <button id="pfSave">SAVE</button>
+      <div class="msg" id="pfMsg"></div>
+    </div>
+    <div class="card">
+      <h2>Change password</h2>
+      <label for="pfCur">Current password</label><input type="password" id="pfCur" autocomplete="current-password">
+      <label for="pfNew">New password (at least 8 characters)</label><input type="password" id="pfNew" autocomplete="new-password">
+      <label for="pfNew2">Confirm new password</label><input type="password" id="pfNew2" autocomplete="new-password">
+      <button id="pfPwGo">CHANGE PASSWORD</button>
+      <div class="msg" id="pfPwMsg"></div>
     </div>
   </section>
 
@@ -257,7 +305,7 @@ async function scanStatus() {   // /api/scan, so progress works even with the Su
 }
 function msg(id, text, ok) { const m = $(id); m.textContent = text || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
 function show(view) {
-  for (const v of ['vOnboard', 'vLogin', 'vStatus', 'vSettings']) $(v).classList.toggle('hide', v !== view);
+  for (const v of ['vOnboard', 'vLogin', 'vStatus', 'vProfile', 'vSettings']) $(v).classList.toggle('hide', v !== view);
   $('nav').classList.toggle('hide', view === 'vOnboard' || view === 'vLogin' || !auth);
 }
 function el(tag, attrs, ...kids) {   // DOM builder: text always via textContent (no HTML injection)
@@ -343,17 +391,92 @@ $('obScan').onclick = async () => {
 $('obFinish').onclick = () => { if (pollTimer) clearInterval(pollTimer); route(); };
 
 // ── sign in ──
+let loginTarget = 'settings';   // the view the sign-in form leads to
 $('liGo').onclick = async () => {
   const u = $('liUser').value.trim(), p = $('liPw').value;
   if (!u || !p) return msg('liMsg', 'Enter username and password.');
   const a = makeAuth(u, p);
   saveAuth(a);
-  try { await api('GET', '/api/settings'); $('liPw').value = ''; route('settings'); }
-  catch (e) { saveAuth(null); msg('liMsg', e.code === 50 ? 'This account is not an administrator.' : e.message); }
+  let prof;
+  try { prof = await api('GET', '/api/profile'); }
+  catch (e) { saveAuth(null); return msg('liMsg', e.message); }
+  $('liPw').value = '';
+  if (loginTarget === 'settings' && !prof.isAdmin) {
+    // settings are admin-only; a regular user lands on their profile instead
+    return route('profile', 'This account is not an administrator: settings are admin-only.');
+  }
+  route(loginTarget);
 };
 $('navOut').onclick = () => { saveAuth(null); route(); };
 $('navStatus').onclick = () => route('status');
+$('navProfile').onclick = () => route('profile');
 $('navSettings').onclick = $('ssSettings').onclick = () => route('settings');
+
+// ── profile (any signed-in user) ──
+let profileDoc = null;
+function avatarSrc(doc) {   // /api/avatar needs credentials like every other /api/ call
+  return doc.avatarUrl ? doc.avatarUrl + '&' + credQs() : '';
+}
+function renderAvatar(doc) {
+  const box = $('pfAvatar'); box.textContent = '';
+  if (doc.hasAvatar) box.append(el('img', { src: avatarSrc(doc), alt: 'avatar' }));
+  else box.textContent = (doc.name || doc.username || '?').trim().charAt(0).toUpperCase() || '?';
+  $('pfRemove').disabled = !doc.hasAvatar;
+}
+async function renderProfile() {
+  const d = await api('GET', '/api/profile');
+  profileDoc = d;
+  $('pfWho').textContent = d.username + (d.isAdmin ? '  (admin)' : '');
+  $('pfName').value = d.name || ''; $('pfEmail').value = d.email || '';
+  $('pfMaxBr').value = d.prefs.max_bitrate; $('pfRg').value = String(d.prefs.replaygain);
+  $('pfPriv').value = String(d.prefs.private_listening);
+  $('navSettings').classList.toggle('hide', !d.isAdmin);
+  renderAvatar(d);
+}
+$('pfSave').onclick = async () => {
+  const email = $('pfEmail').value.trim();
+  if (email && (!email.includes('@') || email.length > 254)) return msg('pfMsg', 'Enter a valid email address, or leave it empty.');
+  const br = Number($('pfMaxBr').value || 0);
+  if (!Number.isInteger(br) || br < 0 || br > 3000) return msg('pfMsg', 'Maximum bitrate must be a whole number from 0 to 3000.');
+  try {
+    const d = await api('PUT', '/api/profile', { name: $('pfName').value.trim(), email: email,
+      prefs: { max_bitrate: br, replaygain: $('pfRg').value === 'true', private_listening: $('pfPriv').value === 'true' } });
+    profileDoc = d; renderAvatar(d); msg('pfMsg', 'Profile saved.', true);
+  } catch (e) { msg('pfMsg', e.message); }
+};
+$('pfUpload').onclick = () => $('pfFile').click();
+$('pfFile').onchange = () => {
+  const f = $('pfFile').files[0]; $('pfFile').value = '';
+  if (!f) return;
+  const types = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+  if (!types.includes(f.type)) return msg('pfAvMsg', 'Use a PNG, JPEG, WebP or GIF picture.');
+  if (f.size > 5 * 1024 * 1024) return msg('pfAvMsg', 'That picture is larger than 5 MB.');
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const data = String(rd.result).split(',', 2)[1] || '';   // data:<mime>;base64,<data>
+    try { const d = await api('POST', '/api/profile/avatar', { mime: f.type, data: data });
+      profileDoc = d; renderAvatar(d); msg('pfAvMsg', 'Picture updated.', true); }
+    catch (e) { msg('pfAvMsg', e.message); }
+  };
+  rd.onerror = () => msg('pfAvMsg', 'Could not read the file.');
+  rd.readAsDataURL(f);
+};
+$('pfRemove').onclick = async () => {
+  try { const d = await api('DELETE', '/api/profile/avatar'); profileDoc = d; renderAvatar(d); msg('pfAvMsg', 'Picture removed.', true); }
+  catch (e) { msg('pfAvMsg', e.message); }
+};
+$('pfPwGo').onclick = async () => {
+  const cur = $('pfCur').value, nw = $('pfNew').value, nw2 = $('pfNew2').value;
+  if (!cur) return msg('pfPwMsg', 'Enter your current password.');
+  if (!nw.trim() || nw.length < 8) return msg('pfPwMsg', 'The new password must be at least 8 characters.');
+  if (nw !== nw2) return msg('pfPwMsg', 'The new passwords do not match.');
+  try {
+    await api('POST', '/api/profile/password', { currentPassword: cur, newPassword: nw });
+    saveAuth(makeAuth(auth.username, nw));   // the old token no longer works
+    $('pfCur').value = $('pfNew').value = $('pfNew2').value = '';
+    msg('pfPwMsg', 'Password changed. Use the new password from now on, in every app.', true);
+  } catch (e) { msg('pfPwMsg', e.message); }
+};
 
 // ── settings ──
 const SCHEDULES = [['', 'Off'], ['15m', 'Every 15 minutes'], ['1h', 'Hourly'], ['6h', 'Every 6 hours'], ['24h', 'Daily']];
@@ -489,16 +612,28 @@ function resetCommand(name) {
 }
 
 // ── routing ──
-async function route(want) {
+async function route(want, note) {
   let st;
   try { st = await api('GET', '/api/state', undefined, false); }
   catch (e) { $('sub').textContent = 'cannot reach the server: ' + e.message; return; }
   $('sub').textContent = st.server + ' ' + st.version;
   if (st.needsOnboarding) { saveAuth(null); show('vOnboard'); steps(1); return; }
-  if (want === 'settings' || location.pathname === '/settings') {
+  const wantProfile = want === 'profile' || (!want && location.pathname === '/profile');
+  if (wantProfile) {
+    if (!auth) { loginTarget = 'profile'; show('vLogin'); return; }
+    try { await renderProfile(); show('vProfile'); if (note) msg('pfMsg', note); }
+    catch (e) { if (e.code === 40 || e.code === 10) { saveAuth(null); loginTarget = 'profile'; show('vLogin'); msg('liMsg', e.message); } else $('sub').textContent = e.message; }
+    return;
+  }
+  if (want === 'settings' || (!want && location.pathname === '/settings')) {
+    loginTarget = 'settings';
     if (!auth) { show('vLogin'); return; }
     try { await renderSettings(); show('vSettings'); }
-    catch (e) { if (e.code === 40 || e.code === 50 || e.code === 10) { saveAuth(null); show('vLogin'); msg('liMsg', e.message); } else $('sub').textContent = e.message; }
+    catch (e) {
+      if (e.code === 50) { route('profile', 'This account is not an administrator: settings are admin-only.'); }
+      else if (e.code === 40 || e.code === 10) { saveAuth(null); show('vLogin'); msg('liMsg', e.message); }
+      else $('sub').textContent = e.message;
+    }
     return;
   }
   $('ssName').textContent = st.server; $('ssVer').textContent = st.version;

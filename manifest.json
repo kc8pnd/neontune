@@ -1,7 +1,7 @@
 {
   "name": "NEON●TUNE",
   "short_name": "NEONTUNE",
-  "description": "Cyberpunk Navidrome Client — stream your music library",
+  "description": "Cyberpunk Music Client — stream your music library",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

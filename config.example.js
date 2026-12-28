@@ -4,11 +4,8 @@
 // anyone who can open the site can read what you put here.
 
 window.NEONTUNE_CONFIG = {
-  // Navidrome server URL. Leave as window.location.origin (or empty) so the app
-  // talks to Navidrome SAME-ORIGIN through the nginx /rest/ proxy — works over
-  // both http (LAN) and https (tunnel). Do NOT hardcode https://nd.kcsmc.io:
-  // it is behind Cloudflare Access and breaks fetch with an HTML login page.
-  serverUrl: window.location.origin,
+  // No server address: the app always talks to its own server, same-origin,
+  // through the nginx /rest/ proxy. A serverUrl here is ignored.
 
   // Soulseek / slskd (optional — can also be set from the UI)
   slskdServer: 'http://your-slskd-server:5030',

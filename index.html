@@ -253,6 +253,18 @@ a:hover { color: var(--secondary); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-user { display: flex; align-items: center; gap: 10px; cursor: pointer; border-radius: 8px; }
+.nav-user:hover, .nav-user:focus-visible { background: rgba(0,240,255,0.06); outline: none; }
+.nav-user-text { min-width: 0; flex: 1; }
+.nav-displayname { display: block; color: var(--text); font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-displayname:empty { display: none; }
+.nav-avatar, .pf-avatar {
+  flex-shrink: 0; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--primary); box-shadow: 0 0 10px rgba(0,240,255,0.35); color: var(--primary);
+  background: rgba(0,0,0,0.4); font-family: var(--font);
+}
+.nav-avatar { width: 34px; height: 34px; font-size: 0.95rem; }
+.nav-avatar img, .pf-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .nav-logout svg { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; }
 .nav-logout:hover { color: var(--secondary); background: rgba(255,0,170,0.08); }
 
@@ -1049,6 +1061,41 @@ body.np-wave #np-progress-thumb { display: none; }
 }
 .arl-dialog-actions button:disabled { opacity: 0.5; cursor: wait; }
 
+/* ── Profile panel (any signed-in user) ── */
+.pf-dialog-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.6); backdrop-filter: blur(4px);
+}
+.pf-dialog-backdrop.open { display: flex; }
+.pf-dialog {
+  background: var(--glass-bg); backdrop-filter: blur(20px);
+  border: 1px solid rgba(0,240,255,0.4); border-radius: 16px;
+  padding: 28px 28px 24px; width: 460px; max-width: 92vw; max-height: 90vh; overflow-y: auto;
+  box-shadow: 0 0 40px rgba(0,240,255,0.15), inset 0 0 60px rgba(0,240,255,0.03);
+  font-size: 0.82rem; line-height: 1.55;
+}
+.pf-dialog h2 { color: var(--primary); font-size: 1.2rem; letter-spacing: 2px; text-transform: uppercase;
+  text-shadow: 0 0 16px rgba(0,240,255,0.5); margin-bottom: 14px; }
+.pf-dialog h3 { color: var(--secondary); font-size: 0.8rem; letter-spacing: 2px; text-transform: uppercase; margin: 18px 0 8px; }
+.pf-head { display: flex; align-items: center; gap: 16px; }
+.pf-avatar { width: 84px; height: 84px; font-size: 2rem; }
+.pf-kv { display: grid; grid-template-columns: 70px 1fr; gap: 2px 10px; font-size: 0.78rem; }
+.pf-kv dt { color: var(--text-dim); } .pf-kv dd { color: var(--text); word-break: break-all; }
+.pf-dialog input[type=password] {
+  width: 100%; padding: 9px 12px; margin-bottom: 8px; background: rgba(0,0,0,0.4);
+  border: 1px solid var(--card-border); border-radius: 6px; color: var(--text);
+  font-family: var(--font); font-size: 0.8rem; outline: none;
+}
+.pf-dialog input[type=password]:focus { border-color: var(--primary); }
+.pf-btn { padding: 7px 14px; background: rgba(0,240,255,0.08); border: 1px solid var(--primary); border-radius: 6px;
+  color: var(--primary); font-family: var(--font); font-size: 0.75rem; cursor: pointer; margin: 6px 6px 0 0; }
+.pf-btn.alt { border-color: var(--secondary); color: var(--secondary); background: rgba(255,0,170,0.08); }
+.pf-btn:disabled { opacity: 0.45; cursor: default; }
+.pf-msg { min-height: 1.3em; margin-top: 6px; font-size: 0.75rem; letter-spacing: 1px; color: var(--text-dim); }
+.pf-msg.ok { color: var(--accent); } .pf-msg.bad { color: var(--secondary); }
+.pf-note { color: var(--text-dim); font-size: 0.72rem; margin-top: 10px; }
+
 /* ── Duplicate-download dialog (track already in the library) ── */
 .dup-dialog-backdrop {
   position: fixed; inset: 0; z-index: 200;
@@ -1666,7 +1713,7 @@ body.np-wave #np-progress-thumb { display: none; }
   </div>
 </div>
 
-<!-- Duplicate download: the track is already in the Navidrome library.
+<!-- Duplicate download: the track is already in the library.
      Content and buttons are filled in by showDupDialog(). -->
 <div class="dup-dialog-backdrop" id="dup-dialog">
   <div class="dup-dialog" role="dialog" aria-modal="true" aria-labelledby="dup-dialog-title">
@@ -1674,6 +1721,32 @@ body.np-wave #np-progress-thumb { display: none; }
     <div id="dup-dialog-body"></div>
     <div class="dup-dialog-actions" id="dup-dialog-actions"></div>
     <p class="dup-dialog-note" id="dup-dialog-note" hidden>Only an admin can remove the old copy.</p>
+  </div>
+</div>
+
+<!-- Profile panel: name, email, avatar, change password (the server's /api/profile*, via /neon-api/) -->
+<div class="pf-dialog-backdrop" id="pf-dialog">
+  <div class="pf-dialog" role="dialog" aria-modal="true" aria-labelledby="pf-dialog-title">
+    <h2 id="pf-dialog-title">Your profile</h2>
+    <div class="pf-head">
+      <div class="pf-avatar" id="pf-avatar"></div>
+      <dl class="pf-kv">
+        <dt>User</dt><dd id="pf-username"></dd>
+        <dt>Name</dt><dd id="pf-name"></dd>
+        <dt>Email</dt><dd id="pf-email"></dd>
+      </dl>
+    </div>
+    <input type="file" id="pf-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    <button class="pf-btn" id="pf-upload">Change picture</button><button class="pf-btn alt" id="pf-remove">Remove picture</button>
+    <div class="pf-msg" id="pf-av-msg"></div>
+    <h3>Change password</h3>
+    <input type="password" id="pf-cur" placeholder="Current password" autocomplete="current-password">
+    <input type="password" id="pf-new" placeholder="New password (at least 8 characters)" autocomplete="new-password">
+    <input type="password" id="pf-new2" placeholder="Confirm new password" autocomplete="new-password">
+    <button class="pf-btn" id="pf-pw-go">Change password</button>
+    <div class="pf-msg" id="pf-pw-msg"></div>
+    <p class="pf-note" id="pf-note">Name, email and playback preferences are edited on the server's own page (PROFILE).</p>
+    <div class="arl-dialog-actions"><button class="arl-dialog-later" id="pf-close">Close</button></div>
   </div>
 </div>
 
@@ -1689,13 +1762,11 @@ body.np-wave #np-progress-thumb { display: none; }
 <div id="login-screen">
   <form class="login-box" id="login-form">
     <h1>NEON●TUNE</h1>
-    <div class="subtitle">Navidrome Client</div>
-    <label for="server-url">Server URL</label>
-    <input type="text" id="server-url" placeholder="https://your-server.com" value="">
+    <div class="subtitle">Music Client</div>
     <label for="username">Username</label>
-    <input type="text" id="username" placeholder="Navidrome username" autocomplete="username" autocapitalize="none" spellcheck="false">
+    <input type="text" id="username" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false">
     <label for="password">Password</label>
-    <input type="password" id="password" placeholder="Navidrome password" autocomplete="current-password">
+    <input type="password" id="password" placeholder="Password" autocomplete="current-password">
     <button type="submit" class="btn-primary" id="login-btn" disabled>CONNECT</button>
     <div class="login-error" id="login-error" role="alert"></div>
   </form>
@@ -1764,7 +1835,10 @@ body.np-wave #np-progress-thumb { display: none; }
       </button>
     </div>
     <div class="sidebar-footer">
-      <div class="nav-user">Signed in as<strong id="nav-username"></strong></div>
+      <div class="nav-user" id="nav-user" role="button" tabindex="0" title="Your profile" aria-label="Open your profile">
+        <div class="nav-avatar" id="nav-avatar" aria-hidden="true"></div>
+        <div class="nav-user-text">Signed in as<strong id="nav-username"></strong><span class="nav-displayname" id="nav-displayname"></span></div>
+      </div>
       <div class="nav-build" id="nav-build" title="Build — if this is old, the client is stale"></div>
       <div class="nav-logout" id="nav-install" style="display:none;" title="Install app">
         <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
@@ -2008,7 +2082,6 @@ body.np-wave #np-progress-thumb { display: none; }
 (function() {
   const cfg = window.NEONTUNE_CONFIG;
   if (!cfg) return;
-  if (cfg.serverUrl) { var el = document.getElementById('server-url'); if (el) el.value = cfg.serverUrl; }
   // Soulseek defaults
   if (cfg.slskdServer) { var el = document.getElementById('slskd-url'); if (el) el.value = cfg.slskdServer; }
   if (cfg.slskdUser)   { var el = document.getElementById('slskd-user'); if (el) el.value = cfg.slskdUser; }
@@ -2017,7 +2090,9 @@ body.np-wave #np-progress-thumb { display: none; }
 
 /* ── State ── */
 const state = {
-  serverUrl: '',
+  serverUrl: window.location.origin, // always this app's own server, same-origin via the nginx /rest/ proxy
+  profile: null, // GET /neon-api/profile of the signed-in user (name, email, avatar, prefs)
+  prefs: { max_bitrate: 0, replaygain: true, private_listening: false }, // the user's server-side prefs
   auth: null, // signed-in user: { username, salt, token }
   isAdmin: false, // re-derived every session from getScanStatus; never persisted
   arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
@@ -2197,7 +2272,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '19';
+const NEONTUNE_BUILD = '20';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2250,7 +2325,7 @@ document.addEventListener('click', () => primeAudio(), { once: true });
 document.addEventListener('touchstart', () => primeAudio(), { once: true });
 </script>
 <script>
-/* ── Navidrome API ── */
+/* ── Music server API (Subsonic) ── */
 
 // Subsonic token auth needs MD5, which browsers don't provide (crypto.subtle has
 // no MD5, and is unavailable on plain http:// pages).
@@ -2289,7 +2364,7 @@ function makeAuth(username, password) {
   return { username: username, salt: salt, token: md5(password + salt) };
 }
 
-// Every request is made as the signed-in user, so Navidrome returns that
+// Every request is made as the signed-in user, so the server returns that
 // user's favorites, playlists and play counts.
 function apiUrl(endpoint) {
   const sep = endpoint.includes('?') ? '&' : '?';
@@ -2305,8 +2380,31 @@ function navUrl(endpoint) {
 function coverUrl(coverArtId) {
   return apiUrl('getCoverArt?id=' + encodeURIComponent(coverArtId));
 }
+// The user's max_bitrate preference (kbps, 0 = original) is sent as maxBitRate
 function streamUrl(songId) {
-  return apiUrl('stream?id=' + encodeURIComponent(songId) + '&maxBitRate=320');
+  const br = Math.max(0, parseInt(state.prefs.max_bitrate, 10) || 0);
+  return apiUrl('stream?id=' + encodeURIComponent(songId) + '&maxBitRate=' + br);
+}
+// The server's own JSON API (profile), through the nginx /neon-api/ -> /api/ proxy, same u/t/s auth
+function authQs() {
+  return state.auth ? 'u=' + encodeURIComponent(state.auth.username) + '&t=' + state.auth.token
+    + '&s=' + state.auth.salt + '&v=1.16.1&c=cyberpunk-client' : '';
+}
+function coreUrl(path) {
+  return state.serverUrl.replace(/\/+$/, '') + '/neon-api/' + path + (path.includes('?') ? '&' : '?') + authQs();
+}
+async function coreApi(method, path, body) {
+  const opt = { method: method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const res = await fetch(coreUrl(path), opt);
+  let j = null;
+  try { j = await res.json(); } catch (e) { j = null; }
+  if (!res.ok || (j && j.error)) {
+    const err = new Error((j && j.error && j.error.message) || ('HTTP ' + res.status));
+    err.code = j && j.error ? j.error.code : null;
+    throw err;
+  }
+  return j;
 }
 const ERR_BAD_LOGIN = 40; // Subsonic: wrong username or password
 async function navFetch(endpoint) {
@@ -2314,7 +2412,7 @@ async function navFetch(endpoint) {
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
   const body = data['subsonic-response'];
-  if (!body) throw new Error('Not a Navidrome server');
+  if (!body) throw new Error('Not a Subsonic server');
   // Subsonic reports errors with HTTP 200, so the status has to be checked here
   if (body.status === 'failed') {
     const err = new Error(body.error?.message || 'Request failed');
@@ -2332,10 +2430,10 @@ const SESSION_KEY = 'neontune_session';
 const NOTICE_KEY = 'neontune_notice';
 
 function updateLoginBtn() {
-  loginBtn.disabled = !($('server-url').value.trim() && $('username').value.trim() && $('password').value);
+  loginBtn.disabled = !($('username').value.trim() && $('password').value);
 }
-async function signIn(serverUrl, auth) {
-  state.serverUrl = serverUrl;
+async function signIn(auth) {
+  state.serverUrl = window.location.origin;
   state.auth = auth;
   loginBtn.disabled = true;
   loginBtn.textContent = 'CONNECTING...';
@@ -2354,16 +2452,17 @@ async function signIn(serverUrl, auth) {
     updateLoginBtn();
     return;
   }
-  // getScanStatus is admin-only in Navidrome: success means this user is an admin
+  // getScanStatus is admin-only on the server: success means this user is an admin
   try { await navFetch('getScanStatus'); state.isAdmin = true; }
   catch (e) { state.isAdmin = false; }
   state.signedIn = true;
   // The password itself is never stored, only the salted token
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ serverUrl: serverUrl, auth: auth }));
-  localStorage.setItem('server_url', serverUrl);
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ auth: auth }));
   $('password').value = '';
   $('nav-username').textContent = auth.username;
   $('nav-username').title = auth.username;
+  renderNavUser();
+  await loadProfile(); // prefs (max_bitrate, replaygain) apply before anything plays
   loginScreen.style.display = 'none';
   app.style.display = 'flex';
   $('deezer-admin-bar').style.display = state.isAdmin ? '' : 'none';
@@ -2395,38 +2494,26 @@ function signOut(notice) {
 $('login-form').addEventListener('submit', e => {
   e.preventDefault();
   if (loginBtn.disabled) return;
-  signIn($('server-url').value.trim(), makeAuth($('username').value.trim(), $('password').value));
+  signIn(makeAuth($('username').value.trim(), $('password').value));
 });
-['server-url', 'username', 'password'].forEach(id => $(id).addEventListener('input', updateLoginBtn));
+['username', 'password'].forEach(id => $(id).addEventListener('input', updateLoginBtn));
 $('nav-logout').addEventListener('click', () => signOut());
 
 (function restoreSession() {
   // Older versions saved the admin password here in plain text
   localStorage.removeItem('api_key');
-  // The app always talks to Navidrome SAME-ORIGIN through the nginx /rest/ proxy.
-  // This works over both plain http (LAN, e.g. http://172.16.16.246:8082) and
-  // https (Cloudflare Tunnel). Any saved cross-origin URL (e.g. https://nd.kcsmc.io)
-  // is discarded, because nd.kcsmc.io sits behind Cloudflare Access and its fetch
-  // gets redirected to an HTML login page instead of returning Subsonic JSON.
-  const origin = window.location.origin;
-  const savedUrl = localStorage.getItem('server_url');
-  if (savedUrl && savedUrl.startsWith(origin)) {
-    $('server-url').value = savedUrl;
-  } else {
-    if (savedUrl) localStorage.removeItem('server_url');
-    if (!$('server-url').value || !$('server-url').value.startsWith(origin)) {
-      $('server-url').value = origin;
-    }
-  }
+  // The app always talks to its own server SAME-ORIGIN through the nginx /rest/ proxy
+  // (plain http on the LAN and https through the tunnel alike), so there is no address
+  // to enter or remember. Drop the key older versions saved it under.
+  localStorage.removeItem('server_url');
   const notice = sessionStorage.getItem(NOTICE_KEY);
   if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { /* ignore a corrupt entry */ }
   if (saved && saved.auth) {
     $('username').value = saved.auth.username;
-    // Force same-origin so a previously saved cross-origin URL can't break login.
     // Wait for the rest of the page's scripts to load
-    setTimeout(() => signIn(origin, saved.auth), 50);
+    setTimeout(() => signIn(saved.auth), 50);
   }
 })();
 
@@ -2436,7 +2523,7 @@ async function refreshLibrary() {
   btn.style.opacity = '0.5';
   btn.style.pointerEvents = 'none';
   try {
-    // Trigger Navidrome scan
+    // Trigger a library scan on the server
     // (admins only; for other users this fails and we just reload their data)
     const scanStarted = await navFetch('startScan').then(() => true, () => false);
     // Poll scan status until it completes (up to 60s)
@@ -2529,7 +2616,7 @@ function renderAlbumGrid() {
 }
 
 /* ── Genre Browser ──
-   Navidrome's raw genre tags are messy (near-duplicates, junk), so they're merged
+   The library's raw genre tags are messy (near-duplicates, junk), so they're merged
    into curated buckets here in the client; the server's tags stay untouched. */
 const GENRE_BUCKETS = {
   'Pop':                        ['Pop','Pop Music','Pop Rock','Pop-Punk','Punk Pop','Pop Punk','Power Pop','Dance-Pop','Dance Pop','Electropop','Synthpop','Synth-Pop','International Pop','Early Pop','Alt Pop','Alternative Pop','Indie Pop','Jangle Pop','Psychedelic Pop','Bedroom Pop','Country Pop','Rock pop',"ROCK 70's Pop",'Billboard','Billboard Hot 100','Billboard Hot 100 2026','Hot 100'],
@@ -2794,8 +2881,8 @@ async function openAlbum(albumId) {
 }
 
 /* ── Admin: delete track ── */
-// Only shown to Navidrome admins; the neontune-admin service re-checks admin
-// rights against Navidrome with the same u/t/s before touching any file.
+// Only shown to admins; the neontune-admin service re-checks admin
+// rights against the server with the same u/t/s before touching any file.
 async function deleteTrack(song, btn) {
   if (!state.isAdmin) return false;
   if (!song || !song.id || !song.path) { toast('Cannot delete: no file path', 'error'); return false; }
@@ -2828,7 +2915,7 @@ async function deleteTrack(song, btn) {
 /* ── Quarantine ──
    Downloads the fingerprint arrival gate (neontune-fp-gate) held back instead of
    moving them into the library. The list (it shows library paths) and every action
-   are admin-only: the gate re-checks u/t/s against Navidrome. A 403 is the normal
+   are admin-only: the gate re-checks u/t/s against the server. A 403 is the normal
    answer for non-admins, not an error: the list stays empty and the badge hidden. */
 async function loadQuarantine() {
   if (!state.auth) { // not signed in: nothing to send
@@ -3121,16 +3208,18 @@ function trackGainDb() {
   const rg = state.albumQueue[state.queueIndex]?.replayGain;
   return rg?.trackGain ?? rg?.albumGain ?? null;
 }
+// ReplayGain is applied only while both the player toggle and the user's replaygain pref are on
+function rgActive() { return state.replayGainEnabled && state.prefs.replaygain !== false; }
 function applyVolume() {
   const gain = trackGainDb();
-  const factor = state.replayGainEnabled && gain !== null ? Math.pow(10, gain / 20) : 1;
+  const factor = rgActive() && gain !== null ? Math.pow(10, gain / 20) : 1;
   const audio = $('np-audio');
   // An audio element can't go above 1, so quiet tracks are only boosted up to full volume
   if (audio) audio.volume = Math.min(1, state.volume * factor);
   const btn = $('np-rg-toggle');
-  btn.classList.toggle('on', state.replayGainEnabled);
-  btn.setAttribute('aria-pressed', state.replayGainEnabled);
-  btn.title = !state.replayGainEnabled ? 'ReplayGain: off'
+  btn.classList.toggle('on', rgActive());
+  btn.setAttribute('aria-pressed', rgActive());
+  btn.title = !rgActive() ? 'ReplayGain: off'
     : gain === null ? 'ReplayGain: on (this track has no ReplayGain tag)'
     : 'ReplayGain: on (' + (gain > 0 ? '+' : '') + gain.toFixed(1) + ' dB)';
 }
@@ -3193,7 +3282,7 @@ function reportPlay(songId, submission) {
   return navFetch('scrobble?id=' + encodeURIComponent(songId) + '&submission=' + submission)
     .then(() => true, e => { console.error('scrobble', e); return false; });
 }
-// Navidrome has counted a play: update the lists that show play counts
+// The server has counted a play: update the lists that show play counts
 async function onPlayCounted(songId) {
   const recent = (state.recentlyAdded || []).find(s => s.id === songId);
   if (recent) {
@@ -3413,9 +3502,120 @@ $('np-volume').addEventListener('input', () => {
   localStorage.setItem('volume', state.volume);
 });
 $('np-rg-toggle').addEventListener('click', () => {
-  state.replayGainEnabled = !state.replayGainEnabled;
-  localStorage.setItem('replaygain', state.replayGainEnabled ? 'on' : 'off');
+  const on = !rgActive();
+  state.replayGainEnabled = on;
+  state.prefs.replaygain = on;
+  localStorage.setItem('replaygain', on ? 'on' : 'off');
   applyVolume();
+  // keep the user's server-side replaygain pref in step with the toggle (best effort)
+  if (state.profile) coreApi('PUT', 'profile', { prefs: { replaygain: on } }).catch(() => {});
+});
+
+/* ── Profile (name, email, avatar, password; prefs drive playback) ── */
+function avatarImgUrl() {
+  const p = state.profile;
+  if (!p || !p.hasAvatar || !p.avatarUrl) return '';
+  // the server answers with /api/avatar/<user>?v=<hash>; the browser reaches /api/ as /neon-api/
+  return state.serverUrl.replace(/\/+$/, '') + p.avatarUrl.replace(/^\/api\//, '/neon-api/') + '&' + authQs();
+}
+function fillAvatar(box) {
+  box.textContent = '';
+  const url = avatarImgUrl();
+  if (url) {
+    const img = document.createElement('img');
+    img.src = url; img.alt = '';
+    box.append(img);
+  } else {
+    const p = state.profile;
+    box.textContent = (((p && p.name) || (state.auth && state.auth.username) || '?').trim().charAt(0) || '?').toUpperCase();
+  }
+}
+function renderNavUser() {
+  const p = state.profile;
+  $('nav-displayname').textContent = p && p.name && p.name !== p.username ? p.name : '';
+  fillAvatar($('nav-avatar'));
+}
+async function loadProfile() {
+  try {
+    const p = await coreApi('GET', 'profile');
+    state.profile = p;
+    state.prefs = Object.assign({ max_bitrate: 0, replaygain: true, private_listening: false }, p.prefs || {});
+    state.replayGainEnabled = state.prefs.replaygain !== false;
+  } catch (e) {
+    state.profile = null; // the server's profile API is unreachable: keep the defaults
+  }
+  renderNavUser();
+  if ($('np-rg-toggle')) applyVolume();
+}
+function pfMsg(id, text, ok) {
+  const m = $(id); m.textContent = text || ''; m.className = 'pf-msg' + (text ? (ok ? ' ok' : ' bad') : '');
+}
+function renderProfilePanel() {
+  const p = state.profile;
+  $('pf-username').textContent = state.auth ? state.auth.username : '';
+  $('pf-name').textContent = (p && p.name) || '—';
+  $('pf-email').textContent = (p && p.email) || '—';
+  fillAvatar($('pf-avatar'));
+  $('pf-remove').disabled = !(p && p.hasAvatar);
+  $('pf-upload').disabled = !p;
+}
+async function openProfilePanel() {
+  pfMsg('pf-av-msg', ''); pfMsg('pf-pw-msg', '');
+  $('pf-dialog').classList.add('open');
+  if (!state.profile) await loadProfile();
+  if (!state.profile) pfMsg('pf-av-msg', 'The profile service cannot be reached right now.');
+  renderProfilePanel();
+}
+function closeProfilePanel() {
+  $('pf-dialog').classList.remove('open');
+  $('pf-cur').value = $('pf-new').value = $('pf-new2').value = '';
+}
+$('nav-user').addEventListener('click', openProfilePanel);
+$('nav-user').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openProfilePanel(); } });
+$('pf-close').addEventListener('click', closeProfilePanel);
+$('pf-dialog').addEventListener('click', e => { if (e.target === $('pf-dialog')) closeProfilePanel(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('pf-dialog').classList.contains('open')) closeProfilePanel(); });
+$('pf-upload').addEventListener('click', () => $('pf-file').click());
+$('pf-file').addEventListener('change', () => {
+  const f = $('pf-file').files[0];
+  $('pf-file').value = '';
+  if (!f) return;
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(f.type)) return pfMsg('pf-av-msg', 'Use a PNG, JPEG, WebP or GIF picture.');
+  if (f.size > 5 * 1024 * 1024) return pfMsg('pf-av-msg', 'That picture is larger than 5 MB.');
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const data = String(rd.result).split(',', 2)[1] || ''; // data:<mime>;base64,<data>
+    pfMsg('pf-av-msg', 'Uploading…', true);
+    try {
+      state.profile = await coreApi('POST', 'profile/avatar', { mime: f.type, data: data });
+      renderProfilePanel(); renderNavUser(); pfMsg('pf-av-msg', 'Picture updated.', true);
+    } catch (e) { pfMsg('pf-av-msg', e.message); }
+  };
+  rd.onerror = () => pfMsg('pf-av-msg', 'Could not read the file.');
+  rd.readAsDataURL(f);
+});
+$('pf-remove').addEventListener('click', async () => {
+  try {
+    state.profile = await coreApi('DELETE', 'profile/avatar');
+    renderProfilePanel(); renderNavUser(); pfMsg('pf-av-msg', 'Picture removed.', true);
+  } catch (e) { pfMsg('pf-av-msg', e.message); }
+});
+$('pf-pw-go').addEventListener('click', async () => {
+  const cur = $('pf-cur').value, nw = $('pf-new').value, nw2 = $('pf-new2').value;
+  if (!cur) return pfMsg('pf-pw-msg', 'Enter your current password.');
+  if (!nw.trim() || nw.length < 8) return pfMsg('pf-pw-msg', 'The new password must be at least 8 characters.');
+  if (nw !== nw2) return pfMsg('pf-pw-msg', 'The new passwords do not match.');
+  $('pf-pw-go').disabled = true;
+  try {
+    await coreApi('POST', 'profile/password', { currentPassword: cur, newPassword: nw });
+    // the old token stops working at once: switch this session to the new password
+    state.auth = makeAuth(state.auth.username, nw);
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ auth: state.auth }));
+    $('pf-cur').value = $('pf-new').value = $('pf-new2').value = '';
+    renderNavUser();
+    pfMsg('pf-pw-msg', 'Password changed. Use the new password in your other apps too.', true);
+  } catch (e) { pfMsg('pf-pw-msg', e.message); }
+  $('pf-pw-go').disabled = false;
 });
 
 /* ── Initial artist index on login ── */
@@ -4277,7 +4477,7 @@ async function applyReplacement(entry) {
   } catch (e) { /* retry on the next poll */ }
   entry.busy = false;
   if (!landed) {
-    if (!entry.scanAt || Date.now() - entry.scanAt > 30000) { // nudge Navidrome, at most every 30 s
+    if (!entry.scanAt || Date.now() - entry.scanAt > 30000) { // nudge the server, at most every 30 s
       entry.scanAt = Date.now();
       fetch(navUrl('startScan')).catch(function(){});
     }
@@ -4320,7 +4520,7 @@ async function downloadSlskdFile(btn) {
     setButtons('DL', true);
     toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
     pollSlskdDownloads();
-    // Trigger Navidrome scan so it picks up new files
+    // Trigger a library scan so the server picks up new files
     fetch(navUrl('startScan')).catch(function(){});
   } catch (err) {
     setButtons('DL', false);
@@ -4536,7 +4736,7 @@ async function refreshArlStatus() {
 
 /* ── Connect Deezer dialog ──
    Admins only: the button and the startup prompt exist only when
-   state.isAdmin, and neontune-deezer re-checks admin rights against Navidrome
+   state.isAdmin, and neontune-deezer re-checks admin rights against the server
    with the same u/t/s before accepting an ARL. The ARL lives only in the
    input element until submit; it is never put in state or any storage. */
 

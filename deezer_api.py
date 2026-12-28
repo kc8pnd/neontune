@@ -33,7 +33,7 @@ Endpoints
 The ARL is never returned in any response and never logged.
 
 Setting the ARL is admin-only. Every POST /api/arl is authorised by asking
-Navidrome itself whether the supplied Subsonic credentials belong to an admin
+the music server itself whether the supplied Subsonic credentials belong to an admin
 (getScanStatus is admin-only) — the same check as admin_api.py. A
 client-supplied admin flag is never trusted.
 """
@@ -463,7 +463,7 @@ def sync_loop(store, extractor):
             log("ERROR  sync_downloads: %s" % e)
 
 
-# ── Navidrome (admin check) ──────────────────────────────────────────────────
+# ── Music server (admin check) ──────────────────────────────────────────────────
 
 def subsonic_call(endpoint, u, t, s):
     """Call a Subsonic endpoint. Returns (status, error_message_or_None)."""
@@ -1563,7 +1563,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "not found")
 
     def _post_arl(self, data):
-        # Admin first: nothing about the ARL is looked at until Navidrome has
+        # Admin first: nothing about the ARL is looked at until the server has
         # confirmed these Subsonic credentials belong to an admin.
         u, t, s = data.get("u"), data.get("t"), data.get("s")
         if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):

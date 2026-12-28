@@ -58,7 +58,7 @@ COPY_BUF = 64 * 1024            # SPEC §5.3: 64 KB buffered copy
 COVERART_MAX_CONCURRENT = int(os.environ.get("COVERART_MAX_CONCURRENT", "8"))
 ART_CACHE_CAP = 200 * 1024 * 1024
 REPLAYGAIN_SEND_ALBUM = os.environ.get("REPLAYGAIN_SEND_ALBUM", "true").lower() != "false"
-APPEND_SUBTITLE = True          # Navidrome Subsonic.AppendSubtitle default
+APPEND_SUBTITLE = True          # song title = "Title (Subtitle)" (SPEC §4.2)
 MBID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 UNSATISFIABLE = "unsatisfiable"
@@ -1005,7 +1005,15 @@ class LibraryMixin:
                 else:
                     live.append((pid, dict(e)))
         entries = []
+        prefs_of = getattr(self, "user_prefs_by_id", None)
+        private = {}
         for pid, e in sorted(live, key=lambda x: -x[1]["updated_at"]):
+            uid = e["user_id"]
+            if uid != user["id"] and prefs_of is not None:
+                if uid not in private:     # the private_listening preference hides a user from others
+                    private[uid] = bool(prefs_of(uid).get("private_listening"))
+                if private[uid]:
+                    continue
             s = self.song_list(user, where="t.id = :id", params={"id": e["track_id"]})
             if not s:
                 continue

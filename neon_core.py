@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Neon-Core — bootable skeleton (cutover seam only).
+"""Neon-Core — the music server (Subsonic/OpenSubsonic API, SPEC: /root/work/core-spec/SPEC.md).
 
-This is NOT the full server described in /root/work/core-spec/SPEC.md. It proves
-the Navidrome -> Neon-Core seam end to end:
+What is built so far:
 
   * boots, opens/creates neon-core.db (WAL, foreign_keys=ON, mode 0600) with the
     full SPEC §2 schema, so migrate_navidrome.py has somewhere to write;
@@ -12,9 +11,12 @@ the Navidrome -> Neon-Core seam end to end:
   * every other known endpoint answers with its documented status (SPEC §4.4-§4.6)
     or HTTP 501 while it is not yet implemented here; unknown names get 404;
   * multi-user: passwords are stored AES-256-GCM encrypted (SPEC §6.4) under
-    NEON_CORE_PASSWORD_KEY, Navidrome-compatible envelope;
+    NEON_CORE_PASSWORD_KEY (base64 of nonce + AES-256-GCM);
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
     GET /api/users, PUT /api/users/<username>;
+  * self-service JSON API for any signed-in user (SPEC §6.7): GET/PUT /api/profile (name, email,
+    prefs), POST /api/profile/password, POST/DELETE /api/profile/avatar, GET /api/avatar/<user>;
+    Subsonic getAvatar and changePassword;
   * the browse-and-play layer (library.py): browsing, search3/search2 (empty-query fast sync),
     stream (ORIGINAL only, full Range support — SPEC §5.2a), getCoverArt, stars, scrobble,
     now playing, playlists (read), album/song lists — SPEC §4.3.4 lists what is live;
@@ -57,13 +59,13 @@ from library import ApiError, LibraryMixin, Params
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
 SERVER_TYPE = os.environ.get("SERVER_TYPE", "neon-core")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 log = logging.getLogger("neon-core")
 
 # ---------------------------------------------------------------------------
 # Schema — SPEC §2. Created in full so the migration and the future scanner
-# share one definition. Forward-only; this is schema_version 1.
+# share one definition. Forward-only; upgrades are additive (_upgrade_v*).
 # ---------------------------------------------------------------------------
 SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -172,7 +174,13 @@ CREATE TABLE IF NOT EXISTS track_analysis (
 CREATE TABLE IF NOT EXISTS "user" (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
   password_enc TEXT, email TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0,
-  nd_user_id TEXT UNIQUE, created INTEGER NOT NULL);
+  nd_user_id TEXT UNIQUE, created INTEGER NOT NULL,
+  avatar_sha1 TEXT, prefs_json TEXT NOT NULL DEFAULT '{}');
+
+CREATE TABLE IF NOT EXISTS user_avatar (
+  username TEXT PRIMARY KEY REFERENCES "user"(username) ON DELETE CASCADE,
+  mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha1 TEXT NOT NULL, data BLOB NOT NULL,
+  updated INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS settings (
   k TEXT PRIMARY KEY, v TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -282,6 +290,7 @@ def init_db(db_path, music_dir="/music"):
         _upgrade_v1_user_table(conn)
         conn.executescript(SCHEMA)
         _upgrade_v3_loudness(conn)
+        _upgrade_v4_profile(conn)
         defaults = {
             "schema_version": str(SCHEMA_VERSION),
             "hmac_secret": secrets.token_hex(32),
@@ -316,6 +325,18 @@ def _upgrade_v3_loudness(conn):
     for col, typ in LOUDNESS_COLUMNS:
         if col not in have:
             conn.execute(f"ALTER TABLE track_analysis ADD COLUMN {col} {typ}")
+
+
+PROFILE_COLUMNS = (("avatar_sha1", "TEXT"), ("prefs_json", "TEXT NOT NULL DEFAULT '{}'"))
+
+
+def _upgrade_v4_profile(conn):
+    """schema v5: per-user profile (avatar_sha1, prefs_json) on "user" (additive). The
+    user_avatar table itself comes from SCHEMA (CREATE TABLE IF NOT EXISTS)."""
+    have = {r[1] for r in conn.execute('PRAGMA table_info("user")')}
+    for col, typ in PROFILE_COLUMNS:
+        if col not in have:
+            conn.execute(f'ALTER TABLE "user" ADD COLUMN {col} {typ}')
 
 
 def _upgrade_v2_track_unique(conn):
@@ -466,9 +487,7 @@ def reset_password(conn, pwkey, username=None):
             raise LookupError(f"no user {username!r}" if username else "no admin user exists")
         pw = generate_password()
         conn.execute('UPDATE "user" SET password_enc = ? WHERE id = ?', (pwkey.seal(pw), row[0]))
-    with _fail_lock:   # a locked-out user must be able to sign in right away
-        for k in [k for k in _fails if k[1] == "u:" + row[1]]:
-            del _fails[k]
+    clear_throttle(row[1])   # a locked-out user must be able to sign in right away
     return row[1], pw
 
 
@@ -574,8 +593,7 @@ def validate_setting(key, value):
 
 
 # ---------------------------------------------------------------------------
-# Extensions — SPEC §4.7. The skeleton advertises exactly Navidrome 0.65.0's 8
-# (the ADVERTISE_SONIC_SIMILARITY=false list): sonicSimilarity is not built yet,
+# Extensions — SPEC §4.7. sonicSimilarity is not advertised: it is not built yet,
 # and an advertised extension with a stub endpoint breaks clients.
 # ---------------------------------------------------------------------------
 EXTENSIONS = [
@@ -594,7 +612,7 @@ EXTENSIONS = [
 TIER_C = {}
 for _n in ("getPodcasts", "getNewestPodcasts", "refreshPodcasts", "createPodcastChannel",
            "deletePodcastChannel", "deletePodcastEpisode", "downloadPodcastEpisode",
-           "createUser", "updateUser", "deleteUser", "changePassword"):
+           "createUser", "updateUser", "deleteUser"):
     TIER_C[_n] = 501
 TIER_C["getPodcastEpisode"] = 404
 for _n in ("search", "getVideos", "getVideoInfo", "getCaptions", "hls",
@@ -619,7 +637,7 @@ NOT_YET = {
     "getSimilarSongs2", "getBookmarks", "createBookmark", "deleteBookmark",
     "getInternetRadioStations", "createInternetRadioStation", "updateInternetRadioStation",
     "deleteInternetRadioStation", "getUsers",
-} - library.IMPLEMENTED   # the browse-and-play layer (library.py) is live; the rest stays 501
+} - library.IMPLEMENTED - {"getAvatar"}   # library.py's layer and getAvatar are live; the rest stays 501
 
 
 # ---------------------------------------------------------------------------
@@ -647,6 +665,109 @@ def _throttled(key):
 def _record_fail(key):
     with _fail_lock:
         _fails.setdefault(key, []).append(time.monotonic())
+
+
+def clear_throttle(username):
+    """Drop every failed-login entry for `username` (all client IPs), so a new password works at once."""
+    with _fail_lock:
+        for k in [k for k in _fails if k[1] == "u:" + username]:
+            del _fails[k]
+
+
+# ---------------------------------------------------------------------------
+# Per-user profile: preferences and avatar (SPEC §2.12, §6.7)
+# ---------------------------------------------------------------------------
+# key: (type, default). max_bitrate is kbps, 0 = original (no ceiling).
+PREFS_SCHEMA = {"max_bitrate": (int, 0), "replaygain": (bool, True), "private_listening": (bool, False)}
+MAX_BITRATE_PREF = 3000
+AVATAR_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+AVATAR_MAX_BYTES = 5 * 1024 * 1024
+AVATAR_MAX_BODY = 8 * 1024 * 1024      # base64 of 5 MB is ~6.7 MB, plus the JSON around it
+EMAIL_MAX = 254
+NAME_MAX = 128
+
+
+def prefs_defaults():
+    return {k: d for k, (_, d) in PREFS_SCHEMA.items()}
+
+
+def parse_prefs(prefs_json):
+    """Stored prefs merged over the defaults. Unknown or mistyped stored keys are ignored."""
+    out = prefs_defaults()
+    try:
+        stored = json.loads(prefs_json or "{}")
+    except ValueError:
+        stored = {}
+    if isinstance(stored, dict):
+        for k, v in stored.items():
+            try:
+                out[k] = validate_pref(k, v)
+            except ValueError:
+                pass
+    return out
+
+
+def validate_pref(key, value):
+    if key not in PREFS_SCHEMA:
+        raise ValueError(f"unknown preference {key!r} (allowed: {', '.join(PREFS_SCHEMA)})")
+    typ = PREFS_SCHEMA[key][0]
+    if typ is bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"preference {key} must be true or false")
+        return value
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= MAX_BITRATE_PREF:
+        raise ValueError(f"preference {key} must be an integer in 0..{MAX_BITRATE_PREF} (0 = original)")
+    return value
+
+
+def sniff_image(data):
+    """The image type from the magic bytes, or None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def decode_avatar(body):
+    """Validate a {mime, data(base64)} avatar upload. Returns (mime, bytes) or raises ApiError(0)."""
+    import base64
+    import binascii
+    if not isinstance(body, dict):
+        raise ApiError(0, 'body must be {"mime": "image/png|jpeg|webp|gif", "data": "<base64>"}')
+    mime = body.get("mime")
+    data = body.get("data")
+    if mime not in AVATAR_MIMES:
+        raise ApiError(0, f"unsupported image type {mime!r}: use one of {', '.join(AVATAR_MIMES)}")
+    if not isinstance(data, str) or not data:
+        raise ApiError(0, "data must be the image as a base64 string")
+    if "," in data[:100] and data.startswith("data:"):   # tolerate a data: URL
+        data = data.split(",", 1)[1]
+    if len(data) > (AVATAR_MAX_BYTES * 4) // 3 + 8:
+        raise ApiError(0, "image is larger than 5 MB: choose a smaller picture")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(0, "data is not valid base64")
+    if len(raw) > AVATAR_MAX_BYTES:
+        raise ApiError(0, "image is larger than 5 MB: choose a smaller picture")
+    if not raw:
+        raise ApiError(0, "image is empty")
+    if sniff_image(raw) != mime:
+        raise ApiError(0, f"the file is not a valid {mime} image")
+    return mime, raw
+
+
+def validate_new_password(pw):
+    if not isinstance(pw, str) or not pw.strip():
+        raise ApiError(0, "password must not be blank")
+    if len(pw) < MIN_PASSWORD_LEN:
+        raise ApiError(0, f"password must be at least {MIN_PASSWORD_LEN} characters")
+    return pw
 
 
 
@@ -756,7 +877,7 @@ class App(LibraryMixin):
                     except ValueError:
                         pw = None
                 if pw is not None:
-                    ok = plain is not None and hmac.compare_digest(plain.encode(), pw.encode())
+                    ok = plain is not None and self.password_matches(row, pw, plain)
                     if not ok:  # API key as password
                         h = hashlib.sha256(pw.encode()).hexdigest()
                         with self.db_lock:
@@ -767,6 +888,162 @@ class App(LibraryMixin):
             _record_fail(key)
             raise ApiError(40, "Wrong username or password")
         return row
+
+    def password_matches(self, row, candidate, plain=None):
+        """The login path's key check: open password_enc with the configured key and compare in
+        constant time. Used by authenticate() and by the change-password verification."""
+        if plain is None:
+            if not row["password_enc"]:
+                return False
+            try:
+                plain = self.pwkey.open(row["password_enc"])
+            except ValueError:
+                log.error("password of user %r does not decrypt with the configured key", row["username"])
+                return False
+        return hmac.compare_digest(plain.encode(), candidate.encode())
+
+    # --- profile, preferences, avatar (SPEC §2.12, §6.7) ----------------
+    def _user_row(self, username):
+        with self.db_lock:
+            return self.db.execute('SELECT * FROM "user" WHERE username = ?', (username,)).fetchone()
+
+    def user_prefs(self, row):
+        return parse_prefs(row["prefs_json"] if "prefs_json" in row.keys() else "{}")
+
+    def user_prefs_by_id(self, user_id):
+        with self.db_lock:
+            r = self.db.execute('SELECT prefs_json FROM "user" WHERE id = ?', (user_id,)).fetchone()
+        return parse_prefs(r[0] if r else "{}")
+
+    def profile_doc(self, username):
+        from urllib.parse import quote
+        r = self._user_row(username)
+        if r is None:
+            raise ApiError(70, "User not found")
+        url = (f"/api/avatar/{quote(r['username'], safe='')}?v={r['avatar_sha1'][:8]}"
+               if r["avatar_sha1"] else "")
+        return {"username": r["username"], "name": r["name"], "email": r["email"],
+                "isAdmin": bool(r["is_admin"]), "hasAvatar": bool(r["avatar_sha1"]),
+                "avatarUrl": url, "prefs": self.user_prefs(r)}
+
+    def put_profile(self, user, body):
+        """Partial update of name / email / prefs. Validates everything first (all or nothing)."""
+        if not isinstance(body, dict) or not body:
+            raise ApiError(0, 'body must be a JSON object with any of "name", "email", "prefs"')
+        unknown = set(body) - {"name", "email", "prefs"}
+        if unknown:
+            raise ApiError(0, f"unknown profile field(s): {', '.join(sorted(unknown))}")
+        sets = {}
+        if "name" in body:
+            name = body["name"]
+            if not isinstance(name, str) or len(name.strip()) > NAME_MAX or any(ord(c) < 32 for c in name):
+                raise ApiError(0, f"name must be text of at most {NAME_MAX} printable characters")
+            sets["name"] = name.strip()
+        if "email" in body:
+            email = body["email"]
+            if not isinstance(email, str):
+                raise ApiError(0, "email must be a string")
+            email = email.strip()
+            if email and ("@" not in email or len(email) > EMAIL_MAX or any(ord(c) < 33 for c in email)):
+                raise ApiError(0, f'email must contain "@" and be at most {EMAIL_MAX} characters, or be ""')
+            sets["email"] = email
+        if "prefs" in body:
+            if not isinstance(body["prefs"], dict):
+                raise ApiError(0, "prefs must be an object")
+            prefs = self.user_prefs(self._user_row(user["username"]))
+            for k, v in body["prefs"].items():
+                try:
+                    prefs[k] = validate_pref(k, v)
+                except ValueError as e:
+                    raise ApiError(0, str(e))
+            sets["prefs_json"] = json.dumps(prefs, sort_keys=True)
+        with self.db_lock, self.db:
+            for col, val in sets.items():   # col is from the fixed set above
+                self.db.execute(f'UPDATE "user" SET {col} = ? WHERE id = ?', (val, user["id"]))
+        log.info("profile of %s updated: %s", user["username"], sorted(sets))
+        return self.profile_doc(user["username"])
+
+    def set_password(self, username, new_password, by):
+        """Seal and store a new password for `username`, then clear that user's throttle."""
+        validate_new_password(new_password)
+        sealed = self.pwkey.seal(new_password)
+        with self.db_lock, self.db:
+            n = self.db.execute('UPDATE "user" SET password_enc = ? WHERE username = ?',
+                                (sealed, username)).rowcount
+        if not n:
+            raise ApiError(70, "User not found")
+        clear_throttle(username)
+        log.info("password of %s changed by %s", username, by)
+
+    def change_own_password(self, user, body, ip):
+        if not isinstance(body, dict):
+            raise ApiError(0, 'body must be {"currentPassword": "...", "newPassword": "..."}')
+        cur, new = body.get("currentPassword"), body.get("newPassword")
+        if not isinstance(cur, str) or not cur:
+            raise ApiError(0, "currentPassword is required")
+        validate_new_password(new)
+        row = self._user_row(user["username"])
+        if row is None or not self.password_matches(row, cur):
+            _record_fail((ip, "u:" + user["username"]))   # same throttle as a failed login
+            raise ApiError(0, "current password is incorrect")
+        self.set_password(user["username"], new, user["username"])
+        return {"ok": True}
+
+    def set_avatar(self, user, body):
+        mime, raw = decode_avatar(body)
+        sha = hashlib.sha1(raw).hexdigest()
+        with self.db_lock, self.db:
+            self.db.execute("INSERT INTO user_avatar(username, mime, bytes, sha1, data, updated) "
+                            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET mime = excluded.mime, "
+                            "bytes = excluded.bytes, sha1 = excluded.sha1, data = excluded.data, "
+                            "updated = excluded.updated",
+                            (user["username"], mime, len(raw), sha, raw, int(time.time())))
+            self.db.execute('UPDATE "user" SET avatar_sha1 = ? WHERE id = ?', (sha, user["id"]))
+        log.info("avatar of %s set (%s, %d bytes)", user["username"], mime, len(raw))
+        return self.profile_doc(user["username"])
+
+    def delete_avatar(self, user):
+        with self.db_lock, self.db:
+            self.db.execute("DELETE FROM user_avatar WHERE username = ?", (user["username"],))
+            self.db.execute('UPDATE "user" SET avatar_sha1 = NULL WHERE id = ?', (user["id"],))
+        return self.profile_doc(user["username"])
+
+    def avatar(self, username):
+        """(mime, sha1, data) or None."""
+        with self.db_lock:
+            r = self.db.execute("SELECT mime, sha1, data FROM user_avatar WHERE username = ?",
+                                (username,)).fetchone()
+        return (r[0], r[1], bytes(r[2])) if r else None
+
+    def ep_changePassword(self, p, user):
+        """Subsonic changePassword: your own password, or anyone's as an admin."""
+        target = p.get("username") or ""
+        pw = p.get("password")
+        if not target:
+            raise ApiError(10, "Required parameter is missing: username")
+        if pw is None:
+            raise ApiError(10, "Required parameter is missing: password")
+        if pw.startswith("enc:"):
+            try:
+                pw = bytes.fromhex(pw[4:]).decode("utf-8")
+            except ValueError:
+                raise ApiError(0, "password: invalid enc: hex value")
+        if target != user["username"] and not user["is_admin"]:
+            raise ApiError(50, "User not authorized: you can only change your own password")
+        self.set_password(target, pw, user["username"])
+        return {}
+
+    def bin_getAvatar(self, p, user, h):
+        """Subsonic getAvatar: the stored image; the placeholder PNG when the user has none."""
+        target = p.get("username") or user["username"]
+        if target != user["username"] and not user["is_admin"]:
+            raise ApiError(50, "User not authorized")
+        if target != user["username"] and self._user_row(target) is None:
+            raise ApiError(70, "User not found")
+        av = self.avatar(target)
+        if av is None:
+            return send_binary(h, 200, "image/png", library.PLACEHOLDER_PNG, {"Cache-Control": "no-store"})
+        return send_avatar(h, av)
 
     # --- endpoints -------------------------------------------------------
     def scan_status(self):
@@ -1101,6 +1378,40 @@ def render(body, fmt, callback):
     return "text/xml; charset=utf-8", xml.encode()
 
 
+def send_binary(h, status, ctype, data, headers):
+    h.send_response(status)
+    h._cors()
+    for k, v in headers.items():
+        h.send_header(k, v)
+    if status != 304:
+        h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(data)))
+    h.end_headers()
+    if h.command != "HEAD" and data:
+        try:
+            h.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            h.close_connection = True
+
+
+def send_avatar(h, av):
+    mime, sha, data = av
+    etag = f'"{sha}"'
+    hdr = {"ETag": etag, "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"}
+    inm = h.headers.get("If-None-Match")
+    if inm and (inm.strip() == "*" or etag in [t.strip() for t in inm.split(",")]):
+        return send_binary(h, 304, None, b"", hdr)
+    return send_binary(h, 200, mime, data, hdr)
+
+
+# Neon-Core's own binary endpoints (write their own response, like library.BINARY)
+CORE_BINARY = {"getAvatar"}
+# The /api/ routes any signed-in user may call; they act on that user only (SPEC §6.7)
+SELF_SERVICE = {("GET", "/api/profile"), ("PUT", "/api/profile"), ("POST", "/api/profile/password"),
+                ("POST", "/api/profile/avatar"), ("DELETE", "/api/profile/avatar")}
+SELF_SERVICE_PATHS = {pth for _, pth in SELF_SERVICE}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neon-core/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
@@ -1136,7 +1447,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self._cors()
         if urlsplit(self.path).path.startswith("/api/"):
-            self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
         else:
             self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
@@ -1157,6 +1468,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_api()
         self._status_only(405)
 
+    def do_DELETE(self):
+        if urlsplit(self.path).path.startswith("/api/"):
+            return self.do_api()
+        self._status_only(405)
+
+    def _drain(self, n, limit=32 * 1024 * 1024):
+        """Read and discard an oversized body so the client sees the 413 instead of a reset
+        (up to `limit`; beyond that the connection is closed)."""
+        if n > limit:
+            self.close_connection = True
+            return
+        while n > 0:
+            chunk = self.rfile.read(min(n, 65536))
+            if not chunk:
+                break
+            n -= len(chunk)
+
     def _json(self, status, obj):
         data = json.dumps(obj).encode()
         self.send_response(status)
@@ -1173,8 +1501,12 @@ class Handler(BaseHTTPRequestHandler):
         p = dict(parse_qsl(url.query, keep_blank_values=True))
         body = None
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 1024 * 1024:
-            return self._json(413, {"error": {"code": 0, "message": "body too large"}})
+        cap = AVATAR_MAX_BODY if path == "/api/profile/avatar" else 1024 * 1024
+        if n > cap:
+            self._drain(n)
+            msg = ("image is larger than 5 MB: choose a smaller picture" if path == "/api/profile/avatar"
+                   else "body too large")
+            return self._json(413, {"error": {"code": 0, "message": msg}})
         raw = self.rfile.read(n) if n else b""
         try:
             if self.command in ("PUT", "POST") and raw:
@@ -1194,6 +1526,9 @@ class Handler(BaseHTTPRequestHandler):
             if not any(k in p for k in ("u", "apiKey")):
                 raise ApiError(10, "Required parameter is missing: u (or apiKey)")
             user = self.app.authenticate(p, self.client_address[0])
+            # self-service tier: any signed-in user, acting on their own account only
+            if path in SELF_SERVICE_PATHS or path.startswith("/api/avatar/"):
+                return self._self_service(m, path, body, user)
             if not user["is_admin"]:
                 raise ApiError(50, "User not authorized: admin only")
             if path == "/api/browse" and m == "GET":
@@ -1223,6 +1558,27 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("error in %s %s", self.command, path)
             return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
 
+    def _self_service(self, m, path, body, user):
+        app = self.app
+        if path.startswith("/api/avatar/") and m in ("GET", "HEAD"):
+            from urllib.parse import unquote
+            name = unquote(path[len("/api/avatar/"):])
+            av = app.avatar(name)
+            if av is None:
+                return self._json(404, {"error": {"code": 70, "message": f"user {name!r} has no avatar"}})
+            return send_avatar(self, av)
+        if (m, path) not in SELF_SERVICE:
+            return self._json(405, {"error": {"code": 0, "message": f"{m} is not allowed on {path}"}})
+        if path == "/api/profile":
+            if m == "GET":
+                return self._json(200, app.profile_doc(user["username"]))
+            return self._json(200, app.put_profile(user, body))
+        if path == "/api/profile/password":
+            return self._json(200, app.change_own_password(user, body, self.client_address[0]))
+        if m == "POST":
+            return self._json(200, app.set_avatar(user, body))
+        return self._json(200, app.delete_avatar(user))
+
     def _ui(self):
         data = ui_html().replace(b"<!--client-link-->", client_link_html(self.app).encode("utf-8"))
         self.send_response(200)
@@ -1239,7 +1595,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path.startswith("/api/"):
             return self.do_api()
-        if url.path in ("/", "/index.html", "/settings", "/onboarding"):
+        if url.path in ("/", "/index.html", "/settings", "/onboarding", "/profile"):
             return self._ui()   # one page; it asks /api/state which view to show
         parts = url.path.rstrip("/").split("/")
         if len(parts) < 3 or parts[-2] != "rest":
@@ -1278,7 +1634,7 @@ class Handler(BaseHTTPRequestHandler):
             user = self.app.authenticate(p, self.client_address[0])
             if name in DISABLED or name in NOT_YET:
                 return self._status_only(501)
-            if name in library.BINARY:   # stream / getCoverArt write their own response
+            if name in library.BINARY or name in CORE_BINARY:   # stream / getCoverArt / getAvatar
                 return handler(p, user, self)
             payload = handler(p, user) or {}
             headers = payload.pop("__headers__", None)

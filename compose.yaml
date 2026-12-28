@@ -72,14 +72,14 @@ services:
       - /mnt/music/media:/music:rw
       - /opt/neontune-deezer:/data:rw
 
-  # Neon-Core: the stdlib Subsonic/OpenSubsonic server replacing Navidrome
-  # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The port IS the swap:
-  # the container always listens on 4533 (same as Navidrome's internal port);
-  # only the host side varies. Default 4534 = rehearsal next to Navidrome.
-  # Cutover = stop Navidrome, set NEON_CORE_PORT=4533 (in .env next to this
-  # file, so a later plain `docker compose up -d` keeps it), start this.
-  # Nothing else changes: nginx, the sidecars' NAVIDROME_URL and the clients
-  # all keep pointing at 172.16.16.246:4533.
+  # Neon-Core: the stdlib Subsonic/OpenSubsonic music server
+  # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The container always
+  # listens on 4533; only the host side varies. The live server runs with
+  # NEON_CORE_PORT=4533 (set in .env next to this file, so a later plain
+  # `docker compose up -d` keeps it); the 4534 default is a side-by-side
+  # rehearsal port. nginx (/rest/, /neon-api/), the sidecars (env var
+  # NAVIDROME_URL, name kept for compatibility) and the clients all point
+  # at 172.16.16.246:4533.
   neon-core:
     build:
       context: .

@@ -5,7 +5,7 @@ Endpoints
   GET  /health      -> 200 {"status":"ok"}
   POST /api/delete  -> body {"u","t","s","items":[{"id","path"}]}
 
-Every delete request is authorised by asking Navidrome itself whether the
+Every delete request is authorised by asking the music server itself whether the
 supplied Subsonic credentials belong to an admin (getScanStatus is admin-only).
 A client-supplied admin flag is never trusted.
 """
@@ -30,7 +30,7 @@ def log(msg):
     print(msg, file=sys.stdout, flush=True)
 
 
-# ── Navidrome ────────────────────────────────────────────────────────────────
+# ── Music server ────────────────────────────────────────────────────────────────
 
 def subsonic_call(endpoint, u, t, s):
     """Call a Subsonic endpoint. Returns (status, error_message_or_None)."""
