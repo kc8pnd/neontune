@@ -24,17 +24,22 @@ user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
     GET  /health                  -> {"status":"ok"}
     GET  /api/quarantine?u=&t=&s= -> {"status":"ok","items":[...]}   (read from the sidecars)
     POST /api/quarantine/action   -> body {u,t,s,name,action}; action = discard|restore|replace
+    GET  /api/waveform?path=&u=&t=&s= -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
 
 The list and the actions are admin-only (the list exposes library paths): the caller's Subsonic credentials must pass Navidrome's admin-only
 getScanStatus (same contract as admin_api.py). A client-supplied flag is never trusted.
+The waveform is NOT admin-only (every signed-in user plays music): it needs only a valid
+session (Navidrome ping) and returns the indexed peaks for one library-relative path.
 
     python3 fp_gate.py [--once]
 """
 import argparse
+import base64
 import errno
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -402,6 +407,52 @@ def is_admin(base_url, u, t, s):
     return status == "ok"
 
 
+def valid_user(base_url, u, t, s):
+    """Any signed-in user: ping succeeds only with valid credentials. NOT an admin check."""
+    if not (u and t and s):
+        return False
+    status, _ = subsonic_call(base_url, "ping", u, t, s)
+    return status == "ok"
+
+
+WAVEFORM_CACHE = "public, max-age=604800"  # peaks for a given path never change
+
+
+def waveform_path(cfg, rel):
+    """Validate a library-relative path (same discipline as resolve_held: no absolute paths,
+    no `..` components, no NUL, no backslashes) and return the absolute path the index stores
+    (fp_crawl/the gate store FP_LIBRARY + relpath). Raises ApiError 400 for a bad path."""
+    if not isinstance(rel, str) or not rel or len(rel) > 4096:
+        raise ApiError(400, "invalid path")
+    if "\x00" in rel or "\\" in rel or rel.startswith("/") or os.path.isabs(rel):
+        raise ApiError(400, "invalid path")
+    if any(part in ("", ".", "..") for part in rel.split("/")):
+        raise ApiError(400, "invalid path")
+    full = os.path.join(cfg.library, rel)
+    if not inside(cfg.library, full):
+        raise ApiError(400, "invalid path")
+    return full
+
+
+def get_waveform(cfg, rel):
+    """Indexed peaks for one library track. Raises ApiError 400 (bad path) / 404 (not indexed)."""
+    full = waveform_path(cfg, rel)
+    # read-only, per request: the gate's own connection belongs to the main thread
+    conn = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(cfg.db), uri=True, timeout=10)
+    try:
+        row = conn.execute("SELECT peaks, duration FROM track WHERE path=?", (full,)).fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        raise ApiError(404, "not indexed")
+    peaks = bytes(row[0])
+    return {
+        "peaks": base64.b64encode(peaks).decode("ascii"),
+        "duration": float(row[1] or 0),
+        "buckets": len(peaks),
+    }
+
+
 def inside(root, path):
     """True if realpath(path) is strictly inside realpath(root)."""
     r = os.path.realpath(root)
@@ -590,12 +641,12 @@ class QuarantineHandler(BaseHTTPRequestHandler):
     server_version = "neontune-fp-gate/1.0"
     cfg = None  # set by start_http()
 
-    def _send(self, code, obj):
+    def _send(self, code, obj, cache="no-store"):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
@@ -620,6 +671,20 @@ class QuarantineHandler(BaseHTTPRequestHandler):
                     self._error(403, "admin required")
                     return
                 self._send(200, {"status": "ok", "items": list_quarantine(self.cfg)})
+            elif path == "/api/waveform":
+                # any signed-in user (not admin-only): everyone who can play a track may see it
+                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                u, t, s = (qs.get(k, [""])[0] for k in ("u", "t", "s"))
+                if not valid_user(self.cfg.navidrome, u, t, s):
+                    log("DENY    waveform user=%r: valid session required" % u)
+                    self._error(403, "valid session required")
+                    return
+                try:
+                    wf = get_waveform(self.cfg, qs.get("path", [""])[0])
+                except ApiError as e:
+                    self._error(e.code, e.msg)
+                    return
+                self._send(200, wf, cache=WAVEFORM_CACHE)
             else:
                 self._error(404, "not found")
         except Exception as e:

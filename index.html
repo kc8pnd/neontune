@@ -779,6 +779,19 @@ body:not(.has-track) #nowplaying { display: none; }
 #np-progress-wrap.dragging #np-progress-bar {
   height: 6px;
 }
+/* Waveform mode: the track's indexed peaks replace the plain fill (body.np-wave is set only
+   once a waveform loaded; otherwise the plain bar above is untouched). The bar grows a strip. */
+#np-wave { display: none; position: absolute; inset: 0; width: 100%; height: 100%; }
+body.np-wave { --nowplaying-h: 104px; }
+body.np-wave #nowplaying { padding-top: 24px; }
+body.np-wave #np-progress-wrap { top: 0; height: 24px; }
+body.np-wave #np-progress-bar,
+body.np-wave #np-progress-wrap.dragging #np-progress-bar {
+  height: 100%; border-radius: 0; background: rgba(0,0,0,0.35);
+}
+body.np-wave #np-wave { display: block; }
+body.np-wave #np-progress-fill,
+body.np-wave #np-progress-thumb { display: none; }
 .np-cover {
   width: 56px; height: 56px; border-radius: 6px;
   object-fit: cover; border: 1px solid var(--card-border);
@@ -1463,6 +1476,11 @@ body:not(.has-track) #nowplaying { display: none; }
   #np-progress-bar { height: 6px; border-radius: 3px; }
   #np-progress-fill { border-radius: 3px; }
   #np-progress-thumb { width: 16px; height: 16px; top: -5px; }
+  /* waveform works on mobile too (no AudioContext): a taller in-flow strip */
+  body.np-wave #nowplaying { padding-top: 10px; }
+  body.np-wave #np-progress-wrap { height: 32px; }
+  body.np-wave #np-progress-bar,
+  body.np-wave #np-progress-wrap.dragging #np-progress-bar { height: 100%; border-radius: 4px; }
   .np-vol-wrap { display: none; }
   #np-rg-toggle { display: none; }
 
@@ -1968,6 +1986,7 @@ body:not(.has-track) #nowplaying { display: none; }
   </div>
   <div id="np-progress-wrap" onmousedown="dragStart(event)">
     <div id="np-progress-bar">
+      <canvas id="np-wave"></canvas>
       <div id="np-progress-fill"></div>
       <div id="np-progress-thumb"></div>
     </div>
@@ -2178,7 +2197,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '17';
+const NEONTUNE_BUILD = '18';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3154,6 +3173,7 @@ function playCurrent() {
   syncStarButtons();
   document.body.classList.add('has-track');
   $('np-title').textContent = track.title;
+  npWaveformLoad(track);
   // Show the cover only once it has loaded, so a missing one never looks broken
   const cover = $('np-cover');
   cover.hidden = true;
@@ -3197,6 +3217,98 @@ function checkPlayed(audio) {
     reportPlay(track.id, true).then(counted => { if (counted) onPlayCounted(track.id); });
   }
 }
+// ── Waveform on the progress bar ──
+// The track's shape from the fingerprint index (GET /fp-api/api/waveform: 1000 peaks, 0..255),
+// two-tone split at the playhead + a 1px playhead line. Static data, no AudioContext, so unlike
+// #np-viz it runs on mobile. Any failure (no path, 404, error) leaves the plain bar as it was.
+const npWaveform = {
+  cache: new Map(), // song.path -> Uint8Array, or null = not indexed (404)
+  peaks: null,      // peaks of the current track, null = plain bar
+  path: null,       // path the current/pending fetch is for
+  pct: 0,
+};
+function npWaveformSet(peaks) {
+  npWaveform.peaks = peaks;
+  document.body.classList.toggle('np-wave', !!peaks);
+  npWaveformResize();
+}
+async function npWaveformLoad(track) {
+  const path = track && track.path;
+  npWaveform.path = path || null;
+  if (!path || !state.auth) { npWaveformSet(null); return; }
+  if (npWaveform.cache.has(path)) { npWaveformSet(npWaveform.cache.get(path)); return; }
+  // keep the layout while fetching (no jump), but never show the previous track's shape
+  npWaveform.peaks = null;
+  npWaveformPaint();
+  let peaks = null;
+  try {
+    const q = '?path=' + encodeURIComponent(path)
+            + '&u=' + encodeURIComponent(state.auth.username)
+            + '&t=' + encodeURIComponent(state.auth.token)
+            + '&s=' + encodeURIComponent(state.auth.salt);
+    const res = await fetch('/fp-api/api/waveform' + q);
+    if (res.ok) {
+      const data = await res.json();
+      const bin = atob(data.peaks || '');
+      if (bin.length) {
+        peaks = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) peaks[i] = bin.charCodeAt(i);
+      }
+      npWaveform.cache.set(path, peaks);
+    } else if (res.status === 404) {
+      npWaveform.cache.set(path, null); // not indexed: don't ask again this session
+    }
+  } catch (e) {
+    console.warn('waveform', e); // network/parse error: plain bar, retry on next play
+  }
+  if (npWaveform.path === path) npWaveformSet(peaks); // ignore if the track changed meanwhile
+}
+// Match the canvas backing store to its CSS box x devicePixelRatio (sharp on the phone)
+function npWaveformResize() {
+  const c = $('np-wave');
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(c.clientWidth * dpr));
+  const h = Math.max(1, Math.round(c.clientHeight * dpr));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  npWaveformPaint();
+}
+function npWaveformPaint() {
+  const c = $('np-wave');
+  if (!c || !document.body.classList.contains('np-wave')) return;
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const peaks = npWaveform.peaks;
+  if (!peaks || !peaks.length) return;
+  const cs = getComputedStyle(document.documentElement);
+  const primary = cs.getPropertyValue('--primary').trim() || '#00f0ff';
+  const secondary = cs.getPropertyValue('--secondary').trim() || '#ff00aa';
+  const playX = Math.round(Math.max(0, Math.min(100, npWaveform.pct)) / 100 * W);
+  const n = peaks.length;
+  const played = ctx.createLinearGradient(0, 0, W, 0);
+  played.addColorStop(0, primary);
+  played.addColorStop(1, secondary);
+  // one column per device pixel, mirrored around the centre line
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.fillStyle = pass === 0 ? played : 'rgba(160,200,220,0.28)';
+    const from = pass === 0 ? 0 : playX, to = pass === 0 ? playX : W;
+    for (let x = from; x < to; x++) {
+      const v = peaks[Math.min(n - 1, Math.floor(x / W * n))];
+      const h = Math.max(1, v / 255 * H);
+      ctx.fillRect(x, (H - h) / 2, 1, h);
+    }
+  }
+  // playhead: 1 CSS px in the bright accent
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = primary;
+  ctx.shadowBlur = 4 * (window.devicePixelRatio || 1);
+  ctx.fillRect(Math.min(playX, W - 1), 0, Math.max(1, Math.round(window.devicePixelRatio || 1)), H);
+  ctx.shadowBlur = 0;
+}
+if (window.ResizeObserver && $('np-wave')) new ResizeObserver(npWaveformResize).observe($('np-wave'));
+window.addEventListener('resize', npWaveformResize);
+
 // Track progress bar — drag to seek
 function setProgress(pct) {
   pct = Math.max(0, Math.min(100, pct));
@@ -3207,10 +3319,15 @@ function setProgress(pct) {
   if (fill) fill.style.width = pct + '%';
   const thumb = $('np-progress-thumb');
   if (thumb) thumb.style.left = pct + '%';
+  npWaveform.pct = pct;
+  npWaveformPaint();
 }
 function updateProgress() {
   const audio = $('np-audio');
-  if (!audio || !audio.src || !state.isPlaying) {
+  // Only zero when there is no track. Pausing must KEEP the position: this runs on a 500ms
+  // interval regardless of state, so zeroing on !isPlaying collapsed the bar (and, once the
+  // waveform replaced it, dimmed the whole shape) the instant you paused mid-track.
+  if (!audio || !audio.src) {
     setProgress(0);
     return;
   }
