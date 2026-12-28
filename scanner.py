@@ -1,0 +1,1073 @@
+"""Neon-Core library scanner (SPEC §3).
+
+Two passes, in a background thread so the HTTP server keeps serving:
+
+1. **Tag pass.** Walk every configured library root (`library.paths`), skip files
+   whose (size, mtime_ns) are unchanged (unless the scan is full), run ffprobe on
+   the rest through a bounded process pool, extract embedded art, then write
+   tracks, artists, genres, album/artist rollups, missing flags and art
+   reference counts in ONE transaction, so a client never sees an album whose
+   song_count disagrees with its tracks.
+2. **Peaks pass** (`analysis.peaks_enabled`). Decode each present track whose
+   waveform peaks are missing or stale, with fp_lib's decoder and
+   peaks_from_wav, and commit per track. Interrupting it loses nothing: the
+   next pass picks up where this one stopped.
+
+ffprobe returns tag keys in the FILE's own case (`genre` in an MP3, `GENRE` in a
+FLAC). Every lookup here goes through a lower-cased map. A case-sensitive lookup
+silently loses genres and splits albums without raising any error.
+
+The external tools are injectable (probe / extract_art / decode_peaks), which is
+how tests/test_scanner.py runs without ffmpeg.
+"""
+import base64
+import concurrent.futures
+import hashlib
+import json
+import logging
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+import unicodedata
+from collections import Counter, defaultdict
+
+log = logging.getLogger("neon-core.scanner")
+
+AUDIO_EXTS = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma")
+IGNORED_SUFFIXES = (".part", ".tmp", ".!ut")
+CONTENT_TYPES = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
+                 "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav",
+                 "aac": "audio/aac", "wma": "audio/x-ms-wma"}
+# Keys whose values ffprobe joins with ';' when a Vorbis comment repeats (SPEC §3.3).
+MULTI_KEYS = {"artists", "albumartists", "genre", "isrc", "composer", "musicbrainz_artistid",
+              "musicbrainz_albumartistid", "lyricist", "producer", "performer"}
+# Formats whose Navidrome tag mapping fills release_date from the year tag (ND-doc:
+# "M4A or WMA files ... get a release date from their year tag"). UNKNOWN — verify the
+# exact per-format alias table with SPEC §11.7 step 9 on the real library.
+RELEASEDATE_FROM_DATE = {"m4a", "wma"}
+ARTIST_SEPARATORS = (" feat. ", " Feat. ", " ft. ", " Ft. ", " featuring ", " / ", "; ")
+CONTRIBUTOR_ROLES = ("composer", "lyricist", "conductor", "arranger", "producer", "engineer",
+                     "mixer", "remixer", "djmixer", "director")
+ARTICLES = ("the", "el", "la", "los", "las", "le", "les", "os", "as", "o", "a")
+UNKNOWN_ALBUM, UNKNOWN_ARTIST, VARIOUS = "[Unknown Album]", "[Unknown Artist]", "Various Artists"
+ARTIST_JOINER = " • "
+SAFETY_MIN_RATIO = 0.5   # SPEC §3.2 safety valve, per root
+
+
+# ---------------------------------------------------------------------------
+# Normalisation and IDs. These are SPEC §3.4.2 / §3.6 / §3.7 and are shared with
+# migrate_navidrome.py, so the migration and the scanner derive identical IDs.
+# ---------------------------------------------------------------------------
+def N(s):
+    s = unicodedata.normalize("NFC", s or "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def NK(s):
+    return unicodedata.normalize("NFKC", N(s)).casefold()
+
+
+def OK(s):
+    base = unicodedata.normalize("NFKD", s or "")
+    base = "".join(ch for ch in base if not unicodedata.combining(ch))
+    base = N(base.casefold())
+    parts = base.split(" ", 1)
+    if len(parts) == 2 and parts[0] in ARTICLES and parts[1]:
+        base = parts[1]
+    return base or NK(s)
+
+
+def index_letter(order_key):
+    c = (order_key[:1] or "#").upper()
+    if c in "XYZ":
+        return "X-Z"
+    return c if "A" <= c <= "W" else "#"
+
+
+def make_id(prefix, key):
+    digest = hashlib.sha256((prefix + ":" + key).encode("utf-8")).digest()
+    return prefix + base64.b32hexencode(digest).decode("ascii").lower()[:20]
+
+
+_DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
+
+
+def date_key(s):
+    """Longest valid prefix of YYYY-MM-DD, else ''."""
+    m = _DATE_RE.match((s or "").strip())
+    if not m:
+        return ""
+    y, mo, d = m.groups()
+    out = y
+    if mo and 1 <= int(mo) <= 12:
+        out += "-" + mo
+        if d and 1 <= int(d) <= 31:
+            out += "-" + d
+    return out
+
+
+def album_key_from(mbz_album_id, album_artist, album, albumversion, release_date, mode="legacy"):
+    """Navidrome PID.Album (SPEC §3.4.2).
+    legacy = 'musicbrainz_albumid|albumartistid,album,albumversion,releasedate' (this library)
+    0.65   = 'musicbrainz_albumid|albumartistid,album,albumversion'."""
+    mbz = (mbz_album_id or "").strip().lower()
+    if mbz:
+        return "pid1|mbz|" + mbz
+    key = ("pid1|tag|" + NK(album_artist or UNKNOWN_ARTIST) + "\x1f" + NK(album or UNKNOWN_ALBUM)
+           + "\x1f" + NK(albumversion or ""))
+    if mode != "0.65":
+        key += "\x1f" + (release_date or "").strip()
+    return key
+
+
+def track_id_for(folder_id, relpath):
+    """Folder 1 keeps ID("tr", relpath), which the migration relies on. Other roots are prefixed."""
+    return make_id("tr", relpath if folder_id == 1 else f"{folder_id}:{relpath}")
+
+
+_BAD_NAME = re.compile("[\ufeff\ufffd\x00-\x1f\x7f]")
+
+
+def name_problem(p):
+    """Why a path cannot be used as a stable key, or None. Undecodable bytes arrive from
+    os.walk as surrogate escapes; mojibake shows up as BOM/replacement/control chars."""
+    if any("\udc80" <= ch <= "\udcff" for ch in p):
+        return "file name is not valid UTF-8"
+    if _BAD_NAME.search(p):
+        return "file name contains BOM/replacement/control characters (mojibake)"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tag parsing — pure functions over ffprobe JSON (SPEC §3.3)
+# ---------------------------------------------------------------------------
+def tag_map(probe):
+    """Case-INSENSITIVE tag map: lower-cased key -> list of values.
+    format.tags first, then each audio stream's tags; the first occurrence wins."""
+    out = {}
+    sources = [(probe.get("format") or {}).get("tags") or {}]
+    for s in probe.get("streams") or []:
+        if s.get("codec_type") == "audio":
+            sources.append(s.get("tags") or {})
+    for src in sources:
+        for k, v in src.items():
+            lk = str(k).strip().lower()
+            if lk in out or v is None:
+                continue
+            v = str(v)
+            if lk in MULTI_KEYS or lk.startswith("musicbrainz"):
+                vals = [x.strip() for x in v.split(";")]
+            else:
+                vals = [v.strip()]
+            out[lk] = [x for x in vals if x != ""] or []
+    return out
+
+
+def _first(tags, *aliases):
+    for a in aliases:
+        v = tags.get(a)
+        if v:
+            return v[0]
+    return ""
+
+
+def _all(tags, *aliases):
+    for a in aliases:
+        v = tags.get(a)
+        if v:
+            return list(v)
+    return []
+
+
+def _leading_int(s):
+    m = re.match(r"^\s*(\d+)", s or "")
+    n = int(m.group(1)) if m else 0
+    return n if 0 <= n <= 9999 else 0
+
+
+def _year(*vals):
+    for v in vals:
+        m = re.search(r"(\d{4})", v or "")
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _gain(s):
+    m = re.match(r"^\s*([-+]?\d+(?:\.\d+)?)", s or "")
+    return float(m.group(1)) if m else None
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _dedupe_nk(names):
+    seen, out = set(), []
+    for n in names:
+        n = N(n)
+        if n and NK(n) not in seen:
+            seen.add(NK(n))
+            out.append(n)
+    return out
+
+
+def split_artists(display, multi):
+    if multi:
+        return _dedupe_nk(multi) or [UNKNOWN_ARTIST]
+    parts = [display]
+    for sep in ARTIST_SEPARATORS:
+        parts = [p for chunk in parts for p in chunk.split(sep)]
+    return _dedupe_nk(parts) or [UNKNOWN_ARTIST]
+
+
+def _split_light(values):
+    out = []
+    for v in values:
+        for p in re.split(r" / |; ", v):
+            out.append(p)
+    return _dedupe_nk(out)
+
+
+def pick_art_stream(probe):
+    """The embedded-cover stream: a video stream flagged attached_pic (or an image codec).
+    Prefer comment 'Cover (front)'. Never assume its index."""
+    cands = []
+    for s in probe.get("streams") or []:
+        if s.get("codec_type") != "video":
+            continue
+        disp = s.get("disposition") or {}
+        if disp.get("attached_pic") == 1 or s.get("codec_name") in ("mjpeg", "png", "bmp", "gif", "webp"):
+            cands.append(s)
+    if not cands:
+        return None
+    for s in cands:
+        if str((s.get("tags") or {}).get("comment", "")).lower() == "cover (front)":
+            return s
+    return cands[0]
+
+
+def parse_probe(probe, relpath, size=0):
+    """ffprobe JSON → the track's derived fields (no DB, no IDs except keys)."""
+    tags = tag_map(probe)
+    fmt = probe.get("format") or {}
+    audio = next((s for s in probe.get("streams") or [] if s.get("codec_type") == "audio"), {})
+    suffix = os.path.splitext(relpath)[1].lower().lstrip(".")
+    stem = os.path.splitext(os.path.basename(relpath))[0]
+
+    title = N(_first(tags, "title")) or stem
+    artists_multi = _all(tags, "artists")
+    artist_display = N(_first(tags, "artist")) or (ARTIST_JOINER.join(artists_multi) if artists_multi
+                                                     else UNKNOWN_ARTIST)
+    compilation = 1 if _first(tags, "compilation", "tcmp").lower() in ("1", "true") else 0
+    album_name = N(_first(tags, "album")) or UNKNOWN_ALBUM
+    aa_tag = N(_first(tags, "album_artist", "albumartist", "album artist"))
+    aa_multi = _all(tags, "albumartists")
+    if aa_tag:
+        album_artist_display = aa_tag
+    elif aa_multi:
+        album_artist_display = ARTIST_JOINER.join(N(x) for x in aa_multi)
+    elif compilation:
+        album_artist_display = VARIOUS
+    else:
+        album_artist_display = artist_display or UNKNOWN_ARTIST
+    if aa_multi:
+        album_artists = _dedupe_nk(aa_multi)
+    elif not aa_tag and compilation:
+        album_artists = [VARIOUS]
+    else:
+        album_artists = [album_artist_display]
+
+    date = _first(tags, "date", "year")
+    releasedate = _first(tags, "releasedate")
+    originaldate = _first(tags, "originaldate", "original_year", "originalyear", "tdor")
+    # `date` is the YEAR field. It fills release_date only for the formats whose Navidrome
+    # mapping does that (RELEASEDATE_FROM_DATE); everywhere else the two stay separate.
+    release_src = releasedate or (date if suffix in RELEASEDATE_FROM_DATE else "")
+
+    lyrics = _first(tags, "lyrics", "unsyncedlyrics")
+    if not lyrics:
+        for k, v in tags.items():
+            if k.startswith("lyrics-") and v:
+                lyrics = v[0]
+                break
+
+    contributors = []
+    for role in CONTRIBUTOR_ROLES:
+        names = _split_light(_all(tags, *(("lyricist", "text") if role == "lyricist" else (role,))))
+        for pos, n in enumerate(names):
+            contributors.append((role, "", n, pos))
+    for pos, v in enumerate(_all(tags, "performer")):
+        m = re.match(r"^(.*?)\s*\(([^)]*)\)\s*$", v)
+        name, sub = (m.group(1), m.group(2)) if m else (v, "")
+        if N(name):
+            contributors.append(("performer", N(sub), N(name), pos))
+
+    genres = []
+    for g in _all(tags, "genre"):
+        g = N(g)
+        if g and g not in genres:
+            genres.append(g)
+
+    def br_kbps():
+        for v in (audio.get("bit_rate"), fmt.get("bit_rate")):
+            x = _num(v)
+            if x:
+                return int(round(x / 1000))
+        dur = _num(fmt.get("duration")) or 0
+        return int(round(size * 8 / dur / 1000)) if dur > 0 and size else 0
+
+    rg = {"rg_track_gain": _gain(_first(tags, "replaygain_track_gain")),
+          "rg_track_peak": _num(_first(tags, "replaygain_track_peak")),
+          "rg_album_gain": _gain(_first(tags, "replaygain_album_gain")),
+          "rg_album_peak": _num(_first(tags, "replaygain_album_peak"))}
+    for k, r128 in (("rg_track_gain", "r128_track_gain"), ("rg_album_gain", "r128_album_gain")):
+        if rg[k] is None and _first(tags, r128):
+            v = _num(_first(tags, r128))
+            if v is not None:   # Q7.8 at -23 LUFS → ReplayGain reference (-18): +5 dB
+                rg[k] = round(v / 256.0 + 5.0, 2)
+
+    art = pick_art_stream(probe)
+    advisory = _first(tags, "itunesadvisory")
+    return {
+        "suffix": suffix, "content_type": CONTENT_TYPES.get(suffix, "application/octet-stream"),
+        "codec": audio.get("codec_name") or "",
+        "duration": _num(fmt.get("duration")) or 0.0,
+        "bit_rate": br_kbps(),
+        "sample_rate": int(_num(audio.get("sample_rate")) or 0),
+        "bit_depth": int(_num(audio.get("bits_per_raw_sample")) or _num(audio.get("bits_per_sample")) or 0),
+        "channels": int(_num(audio.get("channels")) or 0),
+        "title": title, "title_sort_tag": N(_first(tags, "title-sort", "titlesort")),
+        "subtitle": N(_first(tags, "subtitle", "tit3")),
+        "album_name": album_name, "albumversion": N(_first(tags, "albumversion")),
+        "album_sort_tag": N(_first(tags, "album-sort", "albumsort")),
+        "artist_display": artist_display, "artists": split_artists(artist_display, artists_multi),
+        "artist_sort_tag": N(_first(tags, "artist-sort", "artistsort")),
+        "album_artist_display": album_artist_display, "album_artists": album_artists,
+        "composer_display": N(" / ".join(_all(tags, "composer"))),
+        "contributors": contributors,
+        "track_no": _leading_int(_first(tags, "track", "tracknumber")),
+        "disc_no": _leading_int(_first(tags, "disc", "discnumber")),
+        "disc_subtitle": N(_first(tags, "discsubtitle", "setsubtitle")),
+        "year": _year(date, releasedate, originaldate),
+        "release_date": date_key(release_src),
+        "original_date": date_key(originaldate),
+        "compilation": compilation,
+        "bpm": _leading_int(_first(tags, "bpm", "tbpm")),
+        "comment": _first(tags, "comment"),
+        "isrc": _all(tags, "isrc", "tsrc"),
+        "explicit_status": {"1": "explicit", "2": "clean"}.get(advisory.strip(), ""),
+        "lyrics_embedded": lyrics,
+        "mbz_recording_id": _first(tags, "musicbrainz_trackid", "musicbrainz track id").lower(),
+        "mbz_release_track_id": _first(tags, "musicbrainz_releasetrackid").lower(),
+        "mbz_album_id": _first(tags, "musicbrainz_albumid", "musicbrainz album id").lower(),
+        "mbz_artist_id": _first(tags, "musicbrainz_artistid").lower(),
+        "genres": genres,
+        "has_embedded_art": 1 if art else 0,
+        "art_stream_index": art.get("index") if art else None,
+        "tags_json": json.dumps(tags, ensure_ascii=False, sort_keys=True),
+        **rg,
+    }
+
+
+def search_tokens(*texts):
+    s = unicodedata.normalize("NFKD", " ".join(t for t in texts if t))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch)).casefold()
+    s = re.sub(r"[^\w]+|_", " ", s)
+    return " ".join(s.split())
+
+
+def image_mime(b):
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# External tools (default implementations; injectable for tests)
+# ---------------------------------------------------------------------------
+def ffprobe(path, timeout=60):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format:stream", "-of", "json",
+                          path], capture_output=True, timeout=timeout, check=True, stdin=subprocess.DEVNULL)
+    return json.loads(out.stdout.decode("utf-8", "replace"))
+
+
+def ffmpeg_extract_art(path, stream_index, timeout=60):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:{stream_index}",
+                          "-c", "copy", "-f", "image2pipe", "-"],
+                         capture_output=True, timeout=timeout, check=True, stdin=subprocess.DEVNULL)
+    return out.stdout
+
+
+def fp_lib_peaks(path):
+    """One decode with fp_lib's decoder, peaks with fp_lib.peaks_from_wav (byte-identical
+    to what fp_gate served, SPEC §9.1). No fingerprint here: that is the analysis pass."""
+    import tempfile
+    import fp_lib
+    fd, wav = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        fp_lib.decode(path, wav)
+        return fp_lib.peaks_from_wav(wav, fp_lib.PEAK_BUCKETS), fp_lib.PEAK_BUCKETS
+    finally:
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Settings and folders
+# ---------------------------------------------------------------------------
+DEFAULTS = {"library.paths": ["/music"], "library.follow_symlinks": False,
+            "library.ignore_dot_folders": True, "scanner.workers": 4, "album.pid": "legacy",
+            "analysis.peaks_enabled": True}
+
+
+def read_settings(conn):
+    out = dict(DEFAULTS)
+    try:
+        for k, v in conn.execute("SELECT k, v FROM settings"):
+            out[k] = json.loads(v)
+    except sqlite3.OperationalError:
+        pass
+    return out
+
+
+def sync_folders(conn, paths):
+    """music_folder row per configured root, matched by path. New roots get max(id)+1;
+    a removed root keeps its row (and its ID) so re-adding it restores the same track IDs."""
+    rows = {r[1]: r[0] for r in conn.execute("SELECT id, path FROM music_folder")}
+    out = []
+    for p in paths:
+        p = os.path.normpath(p)
+        fid = rows.get(p)
+        if fid is None:
+            fid = (conn.execute("SELECT coalesce(max(id), 0) + 1 FROM music_folder").fetchone()[0])
+            conn.execute("INSERT INTO music_folder(id, name, path) VALUES (?, ?, ?)",
+                         (fid, os.path.basename(p) or "Music", p))
+            rows[p] = fid
+        out.append((fid, p))
+    return out
+
+
+def walk(root, follow_symlinks, ignore_dot_folders, stats, on_progress=None):
+    """Yield (relpath, abs_path, stat) for audio files under root. Skipped names are
+    appended to stats['skipped_names']; directories counted in stats['folders']."""
+    visited = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_symlinks,
+                                                onerror=lambda e: stats["walk_errors"].append(str(e))):
+        try:
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in visited:          # symlink loop
+                dirnames[:] = []
+                continue
+            visited.add(key)
+        except OSError:
+            pass
+        stats["folders"] += 1
+        keep = []
+        for d in sorted(dirnames):
+            if ignore_dot_folders and d.startswith("."):
+                continue
+            if not follow_symlinks and os.path.islink(os.path.join(dirpath, d)):
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for fn in sorted(filenames):
+            if fn.startswith(".") or fn.lower().endswith(IGNORED_SUFFIXES):
+                continue
+            if os.path.splitext(fn)[1].lower() not in AUDIO_EXTS:
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            why = name_problem(rel)
+            if why:
+                stats["skipped_names"].append((rel.encode("utf-8", "surrogateescape")
+                                               .decode("utf-8", "replace"), why))
+                continue
+            if not follow_symlinks and os.path.islink(full):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError as e:
+                stats["walk_errors"].append(f"{rel}: {e}")
+                continue
+            if on_progress:
+                on_progress()
+            yield rel, full, st
+
+
+# ---------------------------------------------------------------------------
+# The scanner
+# ---------------------------------------------------------------------------
+class ScanAborted(Exception):
+    pass
+
+
+class Scanner:
+    def __init__(self, db_path, probe=None, extract_art=None, decode_peaks=None, clock=time.time):
+        self.db_path = db_path
+        self.probe = probe or ffprobe
+        self.extract_art = extract_art or ffmpeg_extract_art
+        self.decode_peaks = decode_peaks or fp_lib_peaks
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._queued = None          # None, or {"full": bool, "reason": str}
+        self._thread = None
+        self._stop = False
+        self.status = {"scanning": False, "count": 0, "folderCount": 0, "scanType": "quick",
+                       "started_mono": None, "queued": False, "phase": "idle",
+                       "analysisPending": 0, "analysisDone": 0, "reason": ""}
+        self.last_result = None
+
+    # --- DB --------------------------------------------------------------
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    # --- background control ----------------------------------------------
+    def request(self, full=False, reason="startScan"):
+        """Queue a scan (merging with a queued one) and make sure the worker runs.
+        Sets scanning=True synchronously so the startScan response already shows it."""
+        with self._lock:
+            if self._queued:
+                self._queued["full"] = self._queued["full"] or full
+                self._queued["reason"] = self._queued["reason"] or reason
+            else:
+                self._queued = {"full": full, "reason": reason}
+            self.status["queued"] = True
+            if not self.status["scanning"] and self.status["phase"] in ("idle", "peaks"):
+                self.status.update(scanning=True, scanType="full" if full else "quick", count=0,
+                                   folderCount=0, started_mono=time.monotonic(), reason=reason)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._worker, name="neon-core-scanner",
+                                                daemon=True)
+                self._thread.start()
+        self._wake.set()
+
+    def busy(self):
+        with self._lock:
+            return self.status["scanning"] or self._queued is not None
+
+    def wait_idle(self, timeout=60):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                idle = (self._queued is None and not self.status["scanning"]
+                        and self.status["phase"] == "idle")
+            if idle:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _take(self):
+        with self._lock:
+            q, self._queued = self._queued, None
+            self.status["queued"] = False
+            return q
+
+    def _worker(self):
+        while not self._stop:
+            q = self._take()
+            if q is None:
+                with self._lock:
+                    if self._queued is None:
+                        self.status["phase"] = "idle"
+                        self._thread = None
+                        return
+                continue
+            try:
+                self.run(full=q["full"], reason=q["reason"])
+            except Exception:  # never let the thread die silently
+                log.exception("scan failed")
+
+    def snapshot(self):
+        with self._lock:
+            st = dict(self.status)
+        if st["scanning"] and st["started_mono"] is not None:
+            st["elapsedTime"] = int((time.monotonic() - st["started_mono"]) * 1e9)
+        return st
+
+    def _set(self, **kw):
+        with self._lock:
+            self.status.update(kw)
+
+    def _interrupt_requested(self):
+        with self._lock:
+            return self._queued is not None or self._stop
+
+    # --- one complete scan (tag pass + peaks pass) -------------------------
+    def run(self, full=False, reason="manual"):
+        conn = self._connect()
+        try:
+            self._set(scanning=True, phase="tags", scanType="full" if full else "quick", count=0,
+                      folderCount=0, started_mono=time.monotonic(), reason=reason)
+            result = self._tag_pass(conn, full, reason)
+            self.last_result = result
+            self._set(scanning=False, phase="peaks")
+            settings = read_settings(conn)
+            if settings.get("analysis.peaks_enabled", True):
+                self._peaks_pass(conn, full)
+            return result
+        finally:
+            self._set(scanning=False, phase="idle")
+            conn.close()
+
+    # --- tag pass ------------------------------------------------------------
+    def _tag_pass(self, conn, full, reason):
+        started = int(self.clock())
+        stype = "full" if full else "quick"
+        settings = read_settings(conn)
+        paths = settings.get("library.paths") or ["/music"]
+        follow = bool(settings.get("library.follow_symlinks"))
+        ignore_dot = bool(settings.get("library.ignore_dot_folders", True))
+        workers = max(1, int(settings.get("scanner.workers") or 4))
+        mode = settings.get("album.pid") or "legacy"
+        conn.execute("BEGIN IMMEDIATE")
+        roots = sync_folders(conn, paths)
+        run_id = conn.execute("INSERT INTO scan_run(started, type) VALUES (?, ?)",
+                              (started, stype)).lastrowid
+        for k, v in (("last_scan_started", str(started)), ("last_scan_type", stype)):
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (k, v))
+        conn.execute("COMMIT")
+        stats = {"folders": 0, "skipped_names": [], "walk_errors": [], "probe_errors": []}
+        try:
+            res = self._tag_pass_inner(conn, full, roots, follow, ignore_dot, workers, mode, stats)
+            err = res.pop("error", None)
+        except Exception as e:  # noqa: BLE001 — recorded, reported via getScanStatus
+            log.exception("tag pass failed")
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            res, err = {"files_seen": 0, "added": 0, "updated": 0, "missing": 0}, f"scan failed: {e}"
+        finished = int(self.clock())
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE scan_run SET finished=?, files_seen=?, added=?, updated=?, renamed=0, "
+                     "missing=?, error=? WHERE id=?",
+                     (finished, res["files_seen"], res["added"], res["updated"], res["missing"], err,
+                      run_id))
+        for k, v in (("last_scan_finished", str(finished)), ("last_scan_error", err or ""),
+                     ("last_scan_reason", reason)):
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (k, v))
+        conn.execute("COMMIT")
+        res.update(error=err, skipped_names=stats["skipped_names"], walk_errors=stats["walk_errors"],
+                   probe_errors=stats["probe_errors"], folders=stats["folders"])
+        for rel, why in stats["skipped_names"]:
+            log.warning("skipped %r: %s", rel, why)
+        log.info("scan (%s, %s) done: %s", stype, reason,
+                 {k: (len(v) if isinstance(v, list) else v) for k, v in res.items()})
+        return res
+
+    def _tag_pass_inner(self, conn, full, roots, follow, ignore_dot, workers, mode, stats):
+        now = int(self.clock())
+        active_fids = {fid for fid, _ in roots}
+        existing = {}
+        for r in conn.execute("SELECT seq, id, folder_id, path, size, mtime_ns, missing, album_id "
+                              "FROM track"):
+            existing[(r["folder_id"], r["path"])] = r
+        seen, todo, per_root_seen, unavailable = set(), [], Counter(), set()
+
+        def progress():
+            with self._lock:
+                self.status["count"] += 1
+                self.status["folderCount"] = stats["folders"]
+
+        for fid, root in roots:
+            if not os.path.isdir(root):
+                unavailable.add(fid)
+                stats["walk_errors"].append(f"library root {root} is not a readable directory")
+                continue
+            for rel, full_path, st in walk(root, follow, ignore_dot, stats, progress):
+                seen.add((fid, rel))
+                per_root_seen[fid] += 1
+                row = existing.get((fid, rel))
+                if (full or row is None or row["missing"] or row["size"] != st.st_size
+                        or row["mtime_ns"] != st.st_mtime_ns):
+                    todo.append((fid, rel, full_path, st))
+        self._set(folderCount=stats["folders"])
+
+        # probe in a bounded pool; embedded art extracted in the same worker
+        def work(item):
+            fid, rel, full_path, st = item
+            probe = self.probe(full_path)
+            info = parse_probe(probe, rel, st.st_size)
+            art = None
+            if info["art_stream_index"] is not None:
+                try:
+                    data = self.extract_art(full_path, info["art_stream_index"])
+                    mime = image_mime(data or b"")
+                    if data and mime:
+                        art = (hashlib.sha1(data).hexdigest(), mime, data)
+                except Exception as e:  # noqa: BLE001 — art failure is never fatal
+                    log.warning("art extraction failed for %s: %s", rel, e)
+            return item, info, art
+
+        results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for fut_item, fut in [(it, pool.submit(work, it)) for it in todo]:
+                try:
+                    item, info, art = fut.result()
+                except Exception as e:  # noqa: BLE001
+                    stats["probe_errors"].append(f"{fut_item[1]}: {e}")
+                    continue
+                if art:
+                    sha, mime, data = art
+                    conn.execute("INSERT OR IGNORE INTO art_blob(sha1, mime, bytes, data, ref_count) "
+                                 "VALUES (?, ?, ?, ?, 0)", (sha, mime, len(data), data))
+                    info["art_sha1"] = sha
+                else:
+                    info["art_sha1"] = None
+                results.append((item, info))
+
+        # ---- one write transaction: tracks, missing flags, rollups -----------------
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA defer_foreign_keys=ON")
+        added = updated = 0
+        old_album = {}
+        for (fid, rel, full_path, st), info in results:
+            row = existing.get((fid, rel))
+            if row is None:
+                added += 1
+            else:
+                updated += 1
+                old_album[row["id"]] = row["album_id"]
+            self._write_track(conn, fid, rel, st, info, mode, now)
+
+        # missing: unseen paths in active roots (with the safety valve), all tracks of removed roots
+        missing = 0
+        error = None
+        present_by_root = Counter(r["folder_id"] for r in existing.values() if not r["missing"])
+        for fid in active_fids:
+            if fid in unavailable:
+                continue
+            known = present_by_root.get(fid, 0)
+            if known and per_root_seen[fid] < known * SAFETY_MIN_RATIO:
+                error = (f"safety valve: root {dict(roots)[fid]} has {per_root_seen[fid]} files, "
+                         f"fewer than {int(SAFETY_MIN_RATIO * 100)}% of {known} known; "
+                         "nothing marked missing for it")
+                continue
+            for (rfid, path), r in existing.items():
+                if rfid == fid and not r["missing"] and (rfid, path) not in seen:
+                    conn.execute("UPDATE track SET missing=1, missing_since=? WHERE seq=?", (now, r["seq"]))
+                    missing += 1
+        cur = conn.execute("UPDATE track SET missing=1, missing_since=? WHERE missing=0 AND folder_id "
+                           f"NOT IN ({','.join('?' * len(active_fids)) or 'NULL'})", (now, *active_fids))
+        missing += cur.rowcount
+        if unavailable and not error:
+            error = "; ".join(stats["walk_errors"][:3])
+        if stats["probe_errors"] and not error:
+            error = (f"{len(stats['probe_errors'])} file(s) could not be read by ffprobe, "
+                     f"e.g. {stats['probe_errors'][0][:200]}")
+
+        self._aggregate(conn, now, mode)
+        self._move_album_annotations(conn, old_album)
+        conn.execute("UPDATE art_blob SET ref_count = (SELECT count(*) FROM track t WHERE t.art_sha1 = "
+                     "art_blob.sha1) + (SELECT count(*) FROM album a WHERE a.art_sha1 = art_blob.sha1) + "
+                     "(SELECT count(*) FROM artist r WHERE r.art_sha1 = art_blob.sha1)")
+        conn.execute("DELETE FROM art_blob WHERE ref_count = 0")
+        if added or updated or missing:
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('library_last_modified_ms', ?)",
+                         (str(int(self.clock() * 1000)),))
+        conn.execute("COMMIT")
+        return {"files_seen": len(seen), "added": added, "updated": updated, "missing": missing,
+                "probed": len(todo), "error": error}
+
+    def _upsert_artist(self, conn, name, sort_tag, mbz, now):
+        key = NK(name)
+        aid = make_id("ar", key)
+        ok = OK(name)
+        conn.execute("INSERT INTO artist(id, artist_key, name, sort_tag, order_key, index_letter, "
+                     "mbz_artist_id, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(id) DO UPDATE SET "
+                     "sort_tag = CASE WHEN excluded.sort_tag <> '' THEN excluded.sort_tag ELSE sort_tag END, "
+                     "mbz_artist_id = CASE WHEN excluded.mbz_artist_id <> '' THEN excluded.mbz_artist_id "
+                     "ELSE mbz_artist_id END",
+                     (aid, key, name, sort_tag or "", ok, index_letter(ok), mbz or "", now, now))
+        return aid
+
+    def _write_track(self, conn, fid, rel, st, info, mode, now):
+        tid = track_id_for(fid, rel)
+        artist_ids = [self._upsert_artist(conn, n, info["artist_sort_tag"] if i == 0 else "",
+                                          info["mbz_artist_id"] if i == 0 else "", now)
+                      for i, n in enumerate(info["artists"])]
+        aa_ids = [self._upsert_artist(conn, n, "", "", now) for n in info["album_artists"]]
+        akey = album_key_from(info["mbz_album_id"], info["album_artist_display"], info["album_name"],
+                              info["albumversion"], info["release_date"], mode)
+        album_id = make_id("al", akey)
+        group_key = NK(info["album_artist_display"]) + "|" + NK(info["album_name"])
+        cols = {
+            "id": tid, "folder_id": fid, "path": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+            "birth": now, "updated": now, "missing": 0, "missing_since": None,
+            "suffix": info["suffix"], "content_type": info["content_type"], "codec": info["codec"],
+            "duration": info["duration"], "bit_rate": info["bit_rate"],
+            "sample_rate": info["sample_rate"], "bit_depth": info["bit_depth"],
+            "channels": info["channels"], "title": info["title"],
+            "title_sort_tag": info["title_sort_tag"], "title_order_key": OK(info["title"]),
+            "subtitle": info["subtitle"], "album_id": album_id, "group_key": group_key,
+            "date_key": info["release_date"], "album_name": info["album_name"],
+            "artist_display": info["artist_display"], "artist_id": artist_ids[0],
+            "album_artist_display": info["album_artist_display"],
+            "composer_display": info["composer_display"], "track_no": info["track_no"],
+            "disc_no": info["disc_no"], "disc_subtitle": info["disc_subtitle"], "year": info["year"],
+            "release_date": info["release_date"], "original_date": info["original_date"],
+            "compilation": info["compilation"], "bpm": info["bpm"], "comment": info["comment"],
+            "isrc": json.dumps(info["isrc"]), "explicit_status": info["explicit_status"],
+            "lyrics_embedded": info["lyrics_embedded"], "mbz_recording_id": info["mbz_recording_id"],
+            "mbz_release_track_id": info["mbz_release_track_id"], "mbz_album_id": info["mbz_album_id"],
+            "rg_track_gain": info["rg_track_gain"], "rg_track_peak": info["rg_track_peak"],
+            "rg_album_gain": info["rg_album_gain"], "rg_album_peak": info["rg_album_peak"],
+            "has_embedded_art": info["has_embedded_art"], "art_sha1": info.get("art_sha1"),
+            "tags_json": info["tags_json"],
+            "search_text": search_tokens(info["title"], info["album_name"], info["artist_display"],
+                                         info["album_artist_display"], info["composer_display"]),
+        }
+        keep_on_update = {"id", "folder_id", "path", "birth"}
+        names = list(cols)
+        sets = ", ".join(f"{c} = excluded.{c}" for c in names if c not in keep_on_update)
+        conn.execute(f"INSERT INTO track({', '.join(names)}) VALUES ({', '.join('?' * len(names))}) "
+                     f"ON CONFLICT(folder_id, path) DO UPDATE SET {sets}", [cols[c] for c in names])
+        conn.execute("DELETE FROM track_artist WHERE track_id = ?", (tid,))
+        rows = [(tid, aid, "artist", "", i) for i, aid in enumerate(artist_ids)]
+        rows += [(tid, aid, "albumartist", "", i) for i, aid in enumerate(aa_ids)]
+        for role, sub, name, pos in info["contributors"]:
+            rows.append((tid, self._upsert_artist(conn, name, "", "", now), role, sub, pos))
+        conn.executemany("INSERT OR IGNORE INTO track_artist(track_id, artist_id, role, sub_role, position) "
+                         "VALUES (?, ?, ?, ?, ?)", rows)
+        conn.execute("DELETE FROM track_genre WHERE track_id = ?", (tid,))
+        for pos, g in enumerate(info["genres"]):
+            conn.execute("INSERT OR IGNORE INTO genre(name) VALUES (?)", (g,))
+            gid = conn.execute("SELECT id FROM genre WHERE name = ?", (g,)).fetchone()[0]
+            conn.execute("INSERT OR IGNORE INTO track_genre(track_id, genre_id, position) VALUES (?, ?, ?)",
+                         (tid, gid, pos))
+
+    # --- aggregation (SPEC §3.9): full recompute inside the scan transaction ------
+    def _aggregate(self, conn, now, mode):
+        tracks = conn.execute(
+            "SELECT t.*, (SELECT g.name FROM track_genre tg JOIN genre g ON g.id = tg.genre_id "
+            "WHERE tg.track_id = t.id ORDER BY tg.position LIMIT 1) AS first_genre "
+            "FROM track t WHERE t.missing = 0 "
+            "ORDER BY t.album_id, t.disc_no, t.track_no, t.title_order_key, t.path").fetchall()
+        aa_rows = defaultdict(list)
+        for r in conn.execute("SELECT ta.track_id, ta.artist_id FROM track_artist ta JOIN track t "
+                              "ON t.id = ta.track_id WHERE t.missing = 0 AND ta.role = 'albumartist' "
+                              "ORDER BY ta.position"):
+            aa_rows[r[0]].append(r[1])
+        by_album = defaultdict(list)
+        for t in tracks:
+            by_album[t["album_id"]].append(t)
+
+        def most_common(vals):
+            vals = [v for v in vals if v]
+            if not vals:
+                return ""
+            c = Counter(vals)
+            best = max(c.values())
+            return min(v for v, n in c.items() if n == best)
+
+        present_albums = set()
+        conn.execute("DELETE FROM album_artist")
+        for alid, ts in by_album.items():
+            present_albums.add(alid)
+            first = ts[0]
+            mode_key = None
+            row = conn.execute("SELECT album_key FROM album WHERE id = ?", (alid,)).fetchone()
+            if row:
+                mode_key = row[0]
+            aas = []
+            for t in ts:
+                for a in aa_rows.get(t["id"], []):
+                    if a not in aas:
+                        aas.append(a)
+            aa_id = aas[0] if aas else first["artist_id"]
+            years = [t["year"] for t in ts if t["year"]]
+            cover = next((t for t in ts if t["art_sha1"]), None)
+            discs = sorted({(t["disc_no"], t["disc_subtitle"]) for t in ts if t["disc_subtitle"]})
+            sort_tag = ""
+            try:
+                sort_tag = json.loads(first["tags_json"]).get("albumsort", [""])[0]
+            except (ValueError, IndexError, AttributeError):
+                pass
+            vals = {
+                "id": alid,
+                "album_key": mode_key or alid,   # replaced below when new
+                "group_key": first["group_key"], "name": first["album_name"], "sort_tag": sort_tag,
+                "order_key": OK(first["album_name"]), "album_artist": first["album_artist_display"],
+                "album_artist_id": aa_id, "album_artist_order_key": OK(first["album_artist_display"]),
+                "compilation": 1 if any(t["compilation"] for t in ts) else 0,
+                "min_year": min(years) if years else 0, "max_year": max(years) if years else 0,
+                "release_date": most_common(t["release_date"] for t in ts),
+                "original_date": most_common(t["original_date"] for t in ts),
+                "genre": most_common(t["first_genre"] for t in ts),
+                "song_count": len(ts), "duration": sum(t["duration"] for t in ts),
+                "size": sum(t["size"] for t in ts),
+                "disc_titles": json.dumps([{"disc": d, "title": s} for d, s in discs]),
+                "mbz_album_id": most_common(t["mbz_album_id"] for t in ts),
+                "cover_track_id": cover["id"] if cover else None,
+                "art_sha1": cover["art_sha1"] if cover else None,
+                "created": min(t["birth"] for t in ts), "updated": max(t["updated"] for t in ts),
+                "missing": 0,
+            }
+            if not mode_key:
+                vals["album_key"] = self._album_key_of(first, mode)
+            names = list(vals)
+            sets = ", ".join(f"{c} = excluded.{c}" for c in names if c not in ("id", "album_key"))
+            conn.execute(f"INSERT INTO album({', '.join(names)}) VALUES ({', '.join('?' * len(names))}) "
+                         f"ON CONFLICT(id) DO UPDATE SET {sets}", [vals[c] for c in names])
+            conn.executemany("INSERT OR IGNORE INTO album_artist(album_id, artist_id, position) "
+                             "VALUES (?, ?, ?)", [(alid, a, i) for i, a in enumerate(aas)])
+        # albums without present tracks: keep the row and its ID, flag missing
+        for (alid,) in conn.execute("SELECT id FROM album WHERE missing = 0").fetchall():
+            if alid not in present_albums:
+                conn.execute("UPDATE album SET missing = 1, song_count = 0, duration = 0, size = 0 "
+                             "WHERE id = ?", (alid,))
+
+        # artists
+        song_count = Counter()
+        roles = defaultdict(set)
+        for r in conn.execute("SELECT ta.artist_id, ta.role, ta.track_id FROM track_artist ta JOIN track t "
+                              "ON t.id = ta.track_id WHERE t.missing = 0"):
+            roles[r[0]].add(r[1])
+        for r in conn.execute("SELECT ta.artist_id, count(DISTINCT ta.track_id) FROM track_artist ta "
+                              "JOIN track t ON t.id = ta.track_id WHERE t.missing = 0 GROUP BY 1"):
+            song_count[r[0]] = r[1]
+        album_count = Counter()
+        art = {}
+        for r in conn.execute("SELECT aa.artist_id, a.id, a.art_sha1 FROM album_artist aa JOIN album a "
+                              "ON a.id = aa.album_id WHERE a.missing = 0 "
+                              "ORDER BY a.max_year = 0, a.max_year, a.order_key, a.id"):
+            album_count[r[0]] += 1
+            if r[2] and r[0] not in art:
+                art[r[0]] = r[2]
+        for (aid,) in conn.execute("SELECT id FROM artist").fetchall():
+            present = song_count.get(aid, 0) > 0
+            conn.execute("UPDATE artist SET album_count = ?, song_count = ?, roles = ?, art_sha1 = ?, "
+                         "missing = ?, updated = CASE WHEN missing <> ? THEN ? ELSE updated END WHERE id = ?",
+                         (album_count.get(aid, 0), song_count.get(aid, 0),
+                          json.dumps(sorted(roles.get(aid, ()))), art.get(aid),
+                          0 if present else 1, 0 if present else 1, now, aid))
+
+    @staticmethod
+    def _album_key_of(t, mode):
+        try:
+            av = (json.loads(t["tags_json"]).get("albumversion") or [""])[0]
+        except (ValueError, AttributeError):
+            av = ""
+        return album_key_from(t["mbz_album_id"], t["album_artist_display"], t["album_name"], av,
+                              t["date_key"], mode)
+
+    def _move_album_annotations(self, conn, old_album):
+        """SPEC §3.4.2: an album that lost all its tracks to exactly one other album passes its
+        annotations (every user's) to it, merged per user."""
+        if not old_album:
+            return
+        dest = defaultdict(set)
+        for tid, old in old_album.items():
+            r = conn.execute("SELECT album_id FROM track WHERE id = ? AND missing = 0", (tid,)).fetchone()
+            if r and r[0] != old:
+                dest[old].add(r[0])
+        for old, news in dest.items():
+            still = conn.execute("SELECT count(*) FROM track WHERE album_id = ? AND missing = 0",
+                                 (old,)).fetchone()[0]
+            if still or len(news) != 1:
+                continue
+            new = next(iter(news))
+            for a in conn.execute("SELECT * FROM annotation WHERE item_type = 'album' AND item_id = ?",
+                                  (old,)).fetchall():
+                conn.execute(
+                    "INSERT INTO annotation(user_id, item_type, item_id, starred_at, rating, play_count, "
+                    "play_date, rated_at) VALUES (?, 'album', ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(user_id, item_type, item_id) DO UPDATE SET "
+                    "starred_at = CASE WHEN starred_at IS NULL THEN excluded.starred_at "
+                    "  WHEN excluded.starred_at IS NULL THEN starred_at "
+                    "  ELSE min(starred_at, excluded.starred_at) END, "
+                    "rating = max(rating, excluded.rating), play_count = play_count + excluded.play_count, "
+                    "play_date = max(coalesce(play_date, 0), coalesce(excluded.play_date, 0)), "
+                    "rated_at = max(coalesce(rated_at, 0), coalesce(excluded.rated_at, 0))",
+                    (a["user_id"], new, a["starred_at"], a["rating"], a["play_count"], a["play_date"],
+                     a["rated_at"]))
+                conn.execute("DELETE FROM annotation WHERE user_id = ? AND item_type = 'album' AND item_id = ?",
+                             (a["user_id"], old))
+
+    # --- peaks pass (resumable) --------------------------------------------
+    def _peaks_pass(self, conn, full):
+        roots = {r[0]: r[1] for r in conn.execute("SELECT id, path FROM music_folder")}
+        todo = conn.execute(
+            "SELECT t.id, t.folder_id, t.path, t.size, t.mtime_ns FROM track t "
+            "LEFT JOIN track_analysis a ON a.track_id = t.id WHERE t.missing = 0 AND ("
+            " a.track_id IS NULL OR a.analyzed_size IS NOT t.size OR a.analyzed_mtime_ns IS NOT t.mtime_ns"
+            " OR (a.peaks IS NULL AND (a.error IS NULL OR ?))) ORDER BY t.seq", (1 if full else 0,)).fetchall()
+        self._set(analysisPending=len(todo), analysisDone=0)
+        done = 0
+        for r in todo:
+            if self._interrupt_requested():
+                log.info("peaks pass interrupted with %d left; it resumes after the next scan",
+                         len(todo) - done)
+                return
+            path = os.path.join(roots.get(r["folder_id"], ""), r["path"])
+            peaks, buckets, err = None, 1000, None
+            try:
+                peaks, buckets = self.decode_peaks(path)
+            except Exception as e:  # noqa: BLE001 — stored, retried on the next full scan
+                err = str(e)[:500]
+            conn.execute(
+                "INSERT INTO track_analysis(track_id, peaks, buckets, analyzed_size, analyzed_mtime_ns, "
+                "analyzed_at, error) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET "
+                "peaks = excluded.peaks, buckets = excluded.buckets, "
+                "fingerprint = CASE WHEN analyzed_size IS excluded.analyzed_size AND "
+                "  analyzed_mtime_ns IS excluded.analyzed_mtime_ns THEN fingerprint ELSE NULL END, "
+                "sonic_code = CASE WHEN analyzed_size IS excluded.analyzed_size AND "
+                "  analyzed_mtime_ns IS excluded.analyzed_mtime_ns THEN sonic_code ELSE NULL END, "
+                "analyzed_size = excluded.analyzed_size, analyzed_mtime_ns = excluded.analyzed_mtime_ns, "
+                "analyzed_at = excluded.analyzed_at, error = excluded.error",
+                (r["id"], peaks, buckets, r["size"], r["mtime_ns"], int(self.clock()), err))
+            done += 1
+            self._set(analysisPending=len(todo) - done, analysisDone=done)
+
+
+def validate_library_paths(value):
+    """library.paths: non-empty list of absolute, existing, readable directories, no duplicate,
+    none nested inside another. Returns the normalised list or raises ValueError."""
+    if not isinstance(value, list) or not value:
+        raise ValueError("library.paths must be a non-empty JSON array of directory paths")
+    out, real = [], []
+    for p in value:
+        if not isinstance(p, str) or not p:
+            raise ValueError("library.paths entries must be non-empty strings")
+        if not os.path.isabs(p):
+            raise ValueError(f"library.paths: {p!r} is not an absolute path")
+        if not os.path.exists(p):
+            raise ValueError(f"library.paths: {p!r} does not exist")
+        if not os.path.isdir(p):
+            raise ValueError(f"library.paths: {p!r} is not a directory")
+        if not os.access(p, os.R_OK | os.X_OK):
+            raise ValueError(f"library.paths: {p!r} is not readable")
+        n, r = os.path.normpath(p), os.path.realpath(p)
+        for prev_n, prev_r in zip(out, real):
+            if r == prev_r:
+                raise ValueError(f"library.paths: {p!r} duplicates {prev_n!r}")
+            if os.path.commonpath([r, prev_r]) in (r, prev_r):
+                inner, outer = (p, prev_n) if os.path.commonpath([r, prev_r]) == prev_r else (prev_n, p)
+                raise ValueError(f"library.paths: {inner!r} is nested inside {outer!r}")
+        out.append(n)
+        real.append(r)
+    return out

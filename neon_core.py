@@ -14,7 +14,9 @@ the Navidrome -> Neon-Core seam end to end:
   * multi-user: passwords are stored AES-256-GCM encrypted (SPEC §6.4) under
     NEON_CORE_PASSWORD_KEY, Navidrome-compatible envelope;
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
-    GET /api/users, PUT /api/users/<username>.
+    GET /api/users, PUT /api/users/<username>;
+  * the library scanner (scanner.py, SPEC §3) in a background thread: startScan /
+    getScanStatus report real progress; getWaveform serves the peaks pass's output.
 
 Stdlib only (plus the vendored aes_gcm.py). Config by environment:
   NEON_CORE_MUSIC         library root           (default /music)
@@ -39,11 +41,12 @@ from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
 import aes_gcm
+import scanner
 
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
 SERVER_TYPE = os.environ.get("SERVER_TYPE", "neon-core")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 log = logging.getLogger("neon-core")
 
@@ -94,7 +97,7 @@ CREATE INDEX IF NOT EXISTS album_missing ON album(missing);
 CREATE TABLE IF NOT EXISTS track (
   seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
   folder_id INTEGER NOT NULL DEFAULT 1 REFERENCES music_folder(id),
-  path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+  path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
   birth INTEGER NOT NULL, updated INTEGER NOT NULL, missing INTEGER NOT NULL DEFAULT 0,
   missing_since INTEGER, suffix TEXT NOT NULL, content_type TEXT NOT NULL,
   codec TEXT NOT NULL DEFAULT '', duration REAL NOT NULL DEFAULT 0,
@@ -115,7 +118,8 @@ CREATE TABLE IF NOT EXISTS track (
   mbz_album_id TEXT NOT NULL DEFAULT '', rg_track_gain REAL, rg_track_peak REAL,
   rg_album_gain REAL, rg_album_peak REAL, has_embedded_art INTEGER NOT NULL DEFAULT 0,
   art_sha1 TEXT REFERENCES art_blob(sha1) ON DELETE SET NULL,
-  tags_json TEXT NOT NULL DEFAULT '{}', search_text TEXT NOT NULL DEFAULT '');
+  tags_json TEXT NOT NULL DEFAULT '{}', search_text TEXT NOT NULL DEFAULT '',
+  UNIQUE (folder_id, path));
 CREATE INDEX IF NOT EXISTS track_album ON track(album_id, disc_no, track_no);
 CREATE INDEX IF NOT EXISTS track_artist_id ON track(artist_id);
 CREATE INDEX IF NOT EXISTS track_missing ON track(missing);
@@ -257,6 +261,7 @@ def init_db(db_path, music_dir="/music"):
     except OSError:
         pass
     conn = connect(db_path)
+    _upgrade_v2_track_unique(conn)
     with conn:
         _upgrade_v1_user_table(conn)
         conn.executescript(SCHEMA)
@@ -277,9 +282,29 @@ def init_db(db_path, music_dir="/music"):
                      (str(SCHEMA_VERSION), SCHEMA_VERSION))
         now = int(time.time())
         for k, spec in SETTINGS_SCHEMA.items():
+            default = [os.path.normpath(music_dir)] if k == "library.paths" else spec["default"]
             conn.execute("INSERT OR IGNORE INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, '')",
-                         (k, json.dumps(spec["default"]), now))
+                         (k, json.dumps(default), now))
     return conn
+
+
+def _upgrade_v2_track_unique(conn):
+    """schema v3: track.path is unique per library root (folder_id, path), not globally,
+    so several library.paths can hold the same relative path. Rebuild the table once."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='track'").fetchone()
+    if not row or "path TEXT NOT NULL UNIQUE" not in row[0]:
+        return
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    for (idx,) in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='track' "
+                               "AND sql IS NOT NULL").fetchall():
+        conn.execute(f'DROP INDEX "{idx}"')
+    conn.execute("ALTER TABLE track RENAME TO track_v2")
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO track SELECT * FROM track_v2")
+    conn.execute("DROP TABLE track_v2")
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    conn.execute("PRAGMA foreign_keys=ON")
 
 
 def _upgrade_v1_user_table(conn):
@@ -385,7 +410,17 @@ SETTINGS_SCHEMA = {
     "transcoding.max_concurrent": {"type": "int", "default": 0, "min": 0, "max": 64},
     "replaygain.enabled": {"type": "bool", "default": True},
     "downloads.enabled": {"type": "bool", "default": True},
+    # library and scanner (SPEC §2.16, §3)
+    "library.paths": {"type": "paths", "default": ["/music"]},
+    "library.follow_symlinks": {"type": "bool", "default": False},
+    "library.ignore_dot_folders": {"type": "bool", "default": True},
+    "scanner.workers": {"type": "int", "default": 4, "min": 1, "max": 16},
+    "album.pid": {"type": "enum", "default": "legacy", "allowed": ["legacy", "0.65"]},
+    "analysis.peaks_enabled": {"type": "bool", "default": True},
 }
+# Changing these re-keys or re-roots the library: the change schedules a scan.
+RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
+                    "library.ignore_dot_folders": False, "album.pid": True}   # True = full scan
 
 
 def validate_setting(key, value):
@@ -427,6 +462,8 @@ def validate_setting(key, value):
                 raise ValueError(f"{key}.{fmt} must be in {spec['min']}..{spec['max']} kbps")
             out[fmt] = br
         return out
+    if t == "paths":
+        return scanner.validate_library_paths(value)
     raise ValueError(f"{key}: unsupported type")
 
 
@@ -471,7 +508,7 @@ NOT_YET = {
     "getTranscodeDecision", "getTranscodeStream", "star", "unstar", "setRating", "scrobble",
     "reportPlayback", "getPlayQueue", "savePlayQueue", "getPlayQueueByIndex",
     "savePlayQueueByIndex", "getUser", "getSonicSimilarTracks", "findSonicPath",
-    "getWaveform", "getAvatar", "getArtistInfo", "getAlbumInfo", "getSimilarSongs",
+    "getAvatar", "getArtistInfo", "getAlbumInfo", "getSimilarSongs",
     "getSimilarSongs2", "getBookmarks", "createBookmark", "deleteBookmark",
     "getInternetRadioStations", "createInternetRadioStation", "updateInternetRadioStation",
     "deleteInternetRadioStation", "getUsers",
@@ -511,11 +548,6 @@ def _record_fail(key):
         _fails.setdefault(key, []).append(time.monotonic())
 
 
-# ---------------------------------------------------------------------------
-# Scan state — SPEC §2.15. startScan is a stub: it records a run and finishes.
-# ---------------------------------------------------------------------------
-_scan = {"scanning": False, "count": 0}
-
 
 class App:
     def __init__(self, music_dir, data_dir, port):
@@ -526,6 +558,32 @@ class App:
         self.pwkey = load_password_key(data_dir, self.db)
         log.info("password key: %s", self.pwkey.source)
         self._bootstrap_user()
+        self.scanner = scanner.Scanner(self.db_path)
+
+    def start_background(self, scan_on_start=True):
+        """Startup quick scan (SPEC §3.2) and the scan.schedule timer."""
+        if scan_on_start:
+            self.scanner.request(full=False, reason="startup")
+        threading.Thread(target=self._schedule_loop, name="neon-core-schedule", daemon=True).start()
+
+    @staticmethod
+    def _seconds(dur):
+        total = 0
+        for n, unit in __import__("re").findall(r"(\d+)([smhd])", dur or ""):
+            total += int(n) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+        return total
+
+    def _schedule_loop(self):
+        last = time.monotonic()
+        while True:
+            time.sleep(30)
+            with self.db_lock:
+                r = self.db.execute("SELECT v FROM settings WHERE k='scan.schedule'").fetchone()
+            every = self._seconds(json.loads(r[0]) if r else "")
+            if every and time.monotonic() - last >= every:
+                last = time.monotonic()
+                if not self.scanner.busy():
+                    self.scanner.request(full=False, reason="schedule")
 
     def _bootstrap_user(self):
         with self.db_lock, self.db:
@@ -609,21 +667,35 @@ class App:
 
     # --- endpoints -------------------------------------------------------
     def scan_status(self):
+        """SPEC §4.3 getScanStatus: live progress while scanning, the last run otherwise."""
+        live = self.scanner.snapshot()
         with self.db_lock:
             count = self.db.execute("SELECT count(*) FROM track WHERE missing=0").fetchone()[0]
             started = self.meta("last_scan_started")
             finished = self.meta("last_scan_finished")
             stype = self.meta("last_scan_type") or "quick"
             err = self.meta("last_scan_error")
-        st = {"scanning": _scan["scanning"],
-              "count": _scan["count"] if _scan["scanning"] else count,
-              "folderCount": 1, "scanType": stype}
-        if finished:
-            st["lastScan"] = iso(int(finished))
-            if started:
-                st["elapsedTime"] = max(0, int(finished) - int(started)) * 1_000_000_000
-        if err:
-            st["error"] = err
+            reason = self.meta("last_scan_reason")
+            folders = self.db.execute("SELECT count(*) FROM music_folder").fetchone()[0]
+        if live["scanning"]:
+            st = {"scanning": True, "count": live["count"], "folderCount": live["folderCount"],
+                  "scanType": live["scanType"], "elapsedTime": live.get("elapsedTime", 0)}
+            reason = live.get("reason") or reason
+        else:
+            st = {"scanning": False, "count": count,
+                  "folderCount": (self.scanner.last_result or {}).get("folders") or folders,
+                  "scanType": stype}
+            if finished:
+                st["lastScan"] = iso(int(finished))
+                if started:
+                    st["elapsedTime"] = max(0, int(finished) - int(started)) * 1_000_000_000
+            if err:
+                st["error"] = err
+        # Neon-Core extras (clients ignore unknown fields)
+        st["scanQueued"] = bool(live.get("queued"))
+        if reason:
+            st["scanReason"] = reason
+        st["waveformPending"] = live.get("analysisPending", 0)
         return {"scanStatus": st}
 
     def ep_ping(self, p, user):
@@ -642,20 +714,30 @@ class App:
             raise ApiError(50, "User not authorized")
         return self.start_scan(str(p.get("fullScan", "false")).lower() == "true")
 
-    def start_scan(self, full):
-        now = int(time.time())
-        # Stub: no scanner yet. Record an empty run so the status is coherent.
-        with self.db_lock, self.db:
-            self.db.execute("INSERT INTO scan_run(started, finished, type, files_seen, added, "
-                            "updated, renamed, missing, analysed, error) "
-                            "VALUES (?, ?, ?, 0, 0, 0, 0, 0, 0, NULL)",
-                            (now, now, "full" if full else "quick"))
-            for k, v in (("last_scan_started", str(now)), ("last_scan_finished", str(now)),
-                         ("last_scan_type", "full" if full else "quick"),
-                         ("last_scan_error", "")):
-                self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (k, v))
-        log.info("startScan (stub, fullScan=%s): no scanner in the skeleton", full)
+    def start_scan(self, full, reason="startScan"):
+        """Start (or queue) a background scan and return the status immediately
+        (SPEC §3.2: a startScan during a scan returns the current status)."""
+        self.scanner.request(full=full, reason=reason)
         return self.scan_status()
+
+    def ep_getWaveform(self, p, user):
+        """SPEC §9.1: peaks from the scanner's peaks pass, any authenticated user."""
+        tid = p.get("id")
+        if not tid:
+            raise ApiError(10, "Required parameter is missing: id")
+        with self.db_lock:
+            r = self.db.execute("SELECT t.id, t.duration, t.missing, a.peaks, a.buckets, a.fp_duration, "
+                                "a.analyzed_mtime_ns FROM track t LEFT JOIN track_analysis a "
+                                "ON a.track_id = t.id WHERE t.id = ?", (tid,)).fetchone()
+        if r is None or r["missing"]:
+            raise ApiError(70, "Song not found")
+        if not r["peaks"]:
+            raise ApiError(70, "not indexed")
+        return {"waveform": {"id": r["id"], "buckets": r["buckets"],
+                             "duration": r["fp_duration"] or r["duration"],
+                             "peaks": __import__("base64").b64encode(r["peaks"]).decode("ascii")},
+                "__headers__": {"Cache-Control": "private, max-age=604800",
+                                "ETag": f'"{r["id"]}-{r["analyzed_mtime_ns"]}"'}}
 
 
     # --- admin JSON API (SPEC §6.7) ------------------------------------
@@ -681,6 +763,9 @@ class App:
             except ValueError as e:
                 raise ApiError(0, str(e))
         now = int(time.time())
+        with self.db_lock:
+            before = {r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT k, v FROM settings")}
+        changed = [k for k in clean if before.get(k) != clean[k]]
         with self.db_lock, self.db:
             for k, v in clean.items():
                 self.db.execute("INSERT INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, ?) "
@@ -688,6 +773,14 @@ class App:
                                 "updated_by=excluded.updated_by",
                                 (k, json.dumps(v), now, admin["username"]))
         log.info("settings changed by %s: %s", admin["username"], sorted(clean))
+        # Re-rooting or re-keying the library schedules a scan (SPEC §2.16): tracks of a removed
+        # root are marked missing by that scan, an added root is walked, and a re-added root's
+        # tracks (missing=1) are re-read regardless of (size, mtime). Visible in getScanStatus
+        # as scanning/scanQueued with scanReason "settings: <keys>".
+        rescan = [k for k in changed if k in RESCAN_ON_CHANGE]
+        if rescan:
+            self.scanner.request(full=any(RESCAN_ON_CHANGE[k] for k in rescan),
+                                 reason="settings: " + ", ".join(sorted(rescan)))
         return self.settings_doc()
 
     @staticmethod
@@ -796,10 +889,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _send(self, body, p):
+    def _send(self, body, p, headers=None):
         ctype, data = render(body, p.get("f", "xml"), p.get("callback"))
         self.send_response(200)
         self._cors()
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -920,7 +1015,9 @@ class Handler(BaseHTTPRequestHandler):
             user = self.app.authenticate(p, self.client_address[0])
             if name in DISABLED or name in NOT_YET:
                 return self._status_only(501)
-            return self._send(envelope(handler(p, user)), p)
+            payload = handler(p, user) or {}
+            headers = payload.pop("__headers__", None)
+            return self._send(envelope(payload), p, headers)
         except ApiError as e:
             return self._send(envelope(error=e), p)
         except Exception as e:  # internal error → code 0, still HTTP 200
@@ -944,6 +1041,7 @@ def main():
     log.info("database:  %s (schema_version %s)", app.db_path, app.meta("schema_version"))
     Handler.app = app
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    app.start_background(os.environ.get("NEON_CORE_SCAN_ON_START", "1") not in ("0", "false", "no"))
     srv.daemon_threads = True
     try:
         srv.serve_forever()

@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aes_gcm  # noqa: E402  vendored pure-Python AES-256-GCM
+import scanner  # noqa: E402  shared N/NK/make_id/album_key_from (SPEC §3.4.2, §3.7)
 
 FORBIDDEN_ROOT = "/mnt/music/navidrome-data"
 
@@ -53,18 +54,7 @@ FORBIDDEN_ROOT = "/mnt/music/navidrome-data"
 # ---------------------------------------------------------------------------
 # SPEC helpers: N, NK, ID (§3.4.2, §3.7) and the time converter (§10.1)
 # ---------------------------------------------------------------------------
-def N(s):
-    s = unicodedata.normalize("NFC", s or "")
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def NK(s):
-    return unicodedata.normalize("NFKC", N(s)).casefold()
-
-
-def make_id(prefix, key):
-    digest = hashlib.sha256((prefix + ":" + key).encode("utf-8")).digest()
-    return prefix + base64.b32hexencode(digest).decode("ascii").lower()[:20]
+N, NK, make_id = scanner.N, scanner.NK, scanner.make_id
 
 
 _DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
@@ -356,13 +346,12 @@ def _migrate(nd, args, rep, target):
             return ""
 
     def album_key(m):
-        mbz = (m["mbz_album_id"] or "").strip().lower()
-        if mbz:
-            return "pid1|mbz|" + mbz
-        aname = N(m["album"]) or "[Unknown Album]"
-        aa = N(m["album_artist"]) or N(m["artist"]) or "[Unknown Artist]"
-        return ("pid1|tag|" + NK(aa) + "\x1f" + NK(aname) + "\x1f" + NK(albumversion(m))
-                + "\x1f" + (m["release_date"] or "").strip())
+        # The scanner's own key function, so migrated album annotations land on the album IDs
+        # the scanner will produce (SPEC §3.4.2, ALBUM_PID=legacy).
+        aname = N(m["album"]) or scanner.UNKNOWN_ALBUM
+        aa = N(m["album_artist"]) or N(m["artist"]) or scanner.UNKNOWN_ARTIST
+        return scanner.album_key_from(m["mbz_album_id"], aa, aname, albumversion(m),
+                                      scanner.date_key(m["release_date"]), "legacy")
 
     nd_album_tracks = defaultdict(list)
     nc_from_nd = defaultdict(set)
