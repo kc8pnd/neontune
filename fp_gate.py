@@ -419,16 +419,42 @@ WAVEFORM_CACHE = "public, max-age=604800"  # peaks for a given path never change
 
 
 def waveform_path(cfg, rel):
-    """Validate a library-relative path (same discipline as resolve_held: no absolute paths,
-    no `..` components, no NUL, no backslashes) and return the absolute path the index stores
-    (fp_crawl/the gate store FP_LIBRARY + relpath). Raises ApiError 400 for a bad path."""
+    """Validate a song path and return the absolute path the index stores
+    (fp_crawl/the gate store FP_LIBRARY + relpath, e.g. "/music/<rel>").
+
+    Accepts either:
+      - a library-relative path ("Artist - Title.mp3"), or
+      - an absolute container path under FP_LIBRARY ("/music/Artist - Title.mp3"),
+        as Navidrome returns it with ND_SUBSONIC_DEFAULTREPORTREALPATH=true.
+
+    Same rules as resolve_held: no NUL, no backslashes, no empty/"."/".." parts,
+    max 4096 chars, and the result must be strictly inside cfg.library.
+    Raises ApiError 400 "invalid path" for a bad path."""
     if not isinstance(rel, str) or not rel or len(rel) > 4096:
         raise ApiError(400, "invalid path")
-    if "\x00" in rel or "\\" in rel or rel.startswith("/") or os.path.isabs(rel):
+    if "\x00" in rel or "\\" in rel:
         raise ApiError(400, "invalid path")
-    if any(part in ("", ".", "..") for part in rel.split("/")):
+
+    lib = cfg.library.rstrip("/")
+    lib_prefix = lib + "/"  # "/music/" ("/" if the library is the root)
+
+    if rel.startswith("/"):
+        # Absolute form: must start with the library prefix. Strip the prefix and
+        # validate what's left like a relative path.
+        if not rel.startswith(lib_prefix):
+            raise ApiError(400, "invalid path")
+        sub = rel[len(lib_prefix):]
+    else:
+        if os.path.isabs(rel):
+            raise ApiError(400, "invalid path")
+        sub = rel
+
+    if not sub or any(part in ("", ".", "..") for part in sub.split("/")):
         raise ApiError(400, "invalid path")
-    full = os.path.join(cfg.library, rel)
+
+    # Build the stored form explicitly (FP_LIBRARY + relpath). sub is never
+    # absolute here, so join cannot discard the library prefix.
+    full = os.path.join(cfg.library, sub)
     if not inside(cfg.library, full):
         raise ApiError(400, "invalid path")
     return full

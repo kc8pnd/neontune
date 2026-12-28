@@ -2197,7 +2197,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '18';
+const NEONTUNE_BUILD = '19';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3042,6 +3042,7 @@ function playAlbum(albumId, startIndex) {
         coverArt: s.coverArt || null,
         duration: s.duration || 0,
         replayGain: s.replayGain || null,
+        path: s.path || null, // the waveform route keys on this; it was being dropped
       }));
       state.queueIndex = startIndex >= 0 && startIndex < songs.length ? startIndex : 0;
       playCurrent();
@@ -3063,6 +3064,7 @@ function playAlbumList(list, startIdx) {
           id: item.id, title: item.title || item.name || 'Unknown',
           artist: item.artist || '', album: item.album || '',
           coverArt: item.coverArt || null, duration: item.duration || 0, replayGain: item.replayGain || null,
+          path: item.path || null,
         });
       } else {
         // Album — fetch its tracks
@@ -3075,6 +3077,7 @@ function playAlbumList(list, startIdx) {
               artist: s.artist || '', album: s.album || item.name || '',
               coverArt: s.coverArt || item.coverArt || null,
               duration: s.duration || 0, replayGain: s.replayGain || null,
+              path: s.path || null,
             });
           });
         } catch (e) { console.error('playAlbumList item', i, e); }
@@ -3539,6 +3542,7 @@ function playPlaylistSong(songs, idx) {
   state.albumQueue = songs.map(s => ({
     id: s.id, title: s.title || 'Unknown', artist: s.artist || '',
     album: '', coverArt: s.coverArt || null, duration: s.duration || 0, replayGain: s.replayGain || null,
+    path: s.path || null,
   }));
   state.queueIndex = idx >= 0 && idx < songs.length ? idx : 0;
   playCurrent();
