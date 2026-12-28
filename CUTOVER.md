@@ -28,15 +28,34 @@ None of the six consumers is edited at any point.
   SPEC §6.4).
 - `/mnt/music/media` is mounted read-only into Neon-Core.
 
-The commands below run on the docker host, in the directory that holds this repo's `compose.yaml`. Navidrome
-runs from its **own** compose project (network `navidrome_default`). Its container name is not recorded in this
-repo, so the commands look it up by image:
+**Where things run on the docker host.**
+
+| stack | compose project | working dir | compose file | managed by |
+|---|---|---|---|---|
+| Navidrome | `navidrome` (container `navidrome`, network `navidrome_default`) | `/opt/navidrome` | `/opt/navidrome/docker-compose.yml` | hand-run `docker compose` |
+| neontune (includes `neon-core`) | `neontune` | `/opt/dockhand/data/stacks/AMD Downloader/neontune` | `/opt/dockhand/data/stacks/AMD Downloader/neontune/compose.yaml` | **Dockhand** |
+
+The neontune path contains a space (`AMD Downloader`). Quote it in every command. The commands below run on the
+docker host, from the neontune stack directory:
 
 ```sh
-cd /path/to/cyberpunk-navidrome            # the checkout with compose.yaml (host path: verify)
-ND=$(docker ps -a --filter ancestor=deluan/navidrome:latest --format '{{.Names}}' | head -n1)
-echo "navidrome container: $ND"            # must print exactly one name; stop if empty
+cd "/opt/dockhand/data/stacks/AMD Downloader/neontune"
+docker ps -a --filter name='^navidrome$' --format '{{.Names}} {{.Status}}'   # expect one line: navidrome Up …
 ```
+
+**The neontune stack is Dockhand-managed.** It was created in Dockhand *From Git* (this repo, branch `master`,
+compose file `compose.yaml`) and is updated with *Sync from Git*. That has three consequences:
+
+1. **The `neon-core` service does not exist on the host until Dockhand syncs the stack from git.** Committing to
+   `master` is not enough: run *Sync from Git* on the neontune stack in the Dockhand UI.
+2. **Build images on deploy must be on** for the stack. If it is off, the sync keeps running the old image (or has
+   no `neon-core:latest` image to run). Check it before every sync that changes `neon_core.py`.
+3. **`NEON_CORE_PORT` has two possible sources:** the `.env` file beside the stack's `compose.yaml`, and the
+   stack's **environment configuration in the Dockhand UI**. Dockhand may regenerate or overwrite `.env` on sync,
+   so **always set the port in the Dockhand UI**, and keep `.env` consistent with it. **Which one wins when they
+   disagree is UNKNOWN.** Plain `docker compose` lets the process environment override `.env`. Whether Dockhand
+   passes UI variables as process environment or writes them into `.env` has not been checked. Confirm it on the
+   first rehearsal (§1 step 4a) before relying on either.
 
 > **Status of this build:** `neon_core.py` is a **skeleton**. It implements `ping`,
 > `getOpenSubsonicExtensions`, `getScanStatus` and a no-op `startScan`. All other Tier A/B endpoints return
@@ -57,8 +76,14 @@ grep -s NEON_CORE_PORT .env                # expect no output, or NEON_CORE_PORT
 # 1. Neon-Core's own data dir (never navidrome-data)
 sudo install -d -m 0700 /mnt/music/neon-core-data
 
-# 2. Build the image
-docker compose build neon-core
+# 2. Deploy the stack with Dockhand. Hand-run `docker compose build/up` is not the deploy path.
+#    In the Dockhand UI, open the neontune stack:
+#      - confirm "Build images on deploy" is ON
+#      - environment: NEON_CORE_PORT=4534 (or unset; the compose default is 4534)
+#      - Sync from Git
+#    The sync builds neon-core:latest and starts the container on 4534. Before step 3 runs,
+#    neon-core.db does not exist yet, so authenticated calls fail; that is expected.
+docker image inspect neon-core:latest --format '{{.Created}}'   # must be the time of this sync
 
 # 3. Migrate user data from a read-only view of Navidrome's DB.
 #    The script copies navidrome.db(+wal/shm) to a temp dir inside the container and
@@ -76,10 +101,19 @@ docker compose run --rm --no-deps -e NEONCORE_PASSWORD \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
 #    Optional: --merge-users folds the other Navidrome users' stars/plays into the single Neon-Core user.
 
-# 4. Start Neon-Core on the rehearsal port (4534 by default)
-docker compose up -d neon-core
-docker compose logs --tail=20 neon-core    # expect: music dir /music (exists), data dir /data, port 4533
+# 4. Restart Neon-Core so it opens the migrated DB, then check the rehearsal port
+docker restart neon-core
+docker logs --tail=20 neon-core            # expect: music dir /music (exists), data dir /data, port 4533
 docker port neon-core                      # expect: 4533/tcp -> 0.0.0.0:4534
+
+# 4a. Once only: find out which NEON_CORE_PORT source wins (the UNKNOWN above).
+#     Leave the Dockhand UI at NEON_CORE_PORT=4534, write a different value into .env, then Sync from Git:
+ss -ltn | grep -q ':4535 ' && echo "4535 BUSY — pick another free port" || \
+  { grep -v '^NEON_CORE_PORT=' .env 2>/dev/null > .env.new; echo 'NEON_CORE_PORT=4535' >> .env.new; mv .env.new .env; }
+#     (now Sync from Git in Dockhand)
+docker port neon-core                      # 4534 → the Dockhand UI wins; 4535 → .env wins
+cat .env                                   # did the sync rewrite .env? Record the answer in this runbook.
+#     Put .env back to NEON_CORE_PORT=4534 and sync again before you continue.
 ```
 
 The migration is idempotent. Re-run step 3 whenever you want fresher data during rehearsal. A copy taken while
@@ -100,20 +134,23 @@ Do not change your main profiles.
 
 ```sh
 # 1. Stop Navidrome. Its container and its data dir stay exactly as they are.
-docker stop "$ND"
+docker stop navidrome
 
 # 2. Final migration, from a consistent DB (Navidrome is stopped now)
 docker compose run --rm --no-deps -e NEONCORE_PASSWORD \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
 
-# 3. Pin the port in .env, so a later plain `docker compose up -d` keeps 4533
-#    (an unset NEON_CORE_PORT would silently put Neon-Core back on 4534)
+# 3. Set the port in BOTH places, so no sync or redeploy can put Neon-Core back on 4534
+#    (an unset NEON_CORE_PORT falls back to the compose default, 4534):
+#    a) Dockhand UI → neontune stack → environment: NEON_CORE_PORT=4533
+#    b) .env beside the stack's compose.yaml:
 grep -v '^NEON_CORE_PORT=' .env 2>/dev/null > .env.new; echo 'NEON_CORE_PORT=4533' >> .env.new; mv .env.new .env
 
-# 4. Recreate Neon-Core on 4533
-ss -ltn | grep -q ':4533 ' && echo "4533 STILL BUSY — stop" || docker compose up -d --force-recreate neon-core
+# 4. Recreate Neon-Core on 4533 with a Dockhand redeploy ("Sync from Git", Build images on deploy ON)
+ss -ltn | grep -q ':4533 ' && echo "4533 STILL BUSY — stop before syncing" || echo "4533 free — sync now in Dockhand"
 docker port neon-core                      # expect: 4533/tcp -> 0.0.0.0:4533
+grep NEON_CORE_PORT .env                   # expect: NEON_CORE_PORT=4533 (the sync may have rewritten it)
 ```
 
 Nothing else changes. nginx, `admin_api`, `fp_gate`, `deezer_api`, Symfonium and neontune all still point at
@@ -122,10 +159,14 @@ Nothing else changes. nginx, `admin_api`, `fp_gate`, `deezer_api`, Symfonium and
 ## 3. Rollback — Neon-Core off, Navidrome back
 
 ```sh
-docker compose stop neon-core
+cd "/opt/dockhand/data/stacks/AMD Downloader/neontune"
+docker stop neon-core
+# Back to the rehearsal default in BOTH places, so a later Dockhand sync restarts Neon-Core on 4534,
+# not on 4533 over Navidrome:
+#   Dockhand UI → neontune stack → environment: NEON_CORE_PORT=4534
 sed -i 's/^NEON_CORE_PORT=.*/NEON_CORE_PORT=4534/' .env   # back to the rehearsal default
-docker start "$ND"
-docker port "$ND"                          # expect: 4533/tcp -> 0.0.0.0:4533
+docker start navidrome                     # its compose file: /opt/navidrome/docker-compose.yml
+docker port navidrome                       # expect: 4533/tcp -> 0.0.0.0:4533
 curl -s "http://172.16.16.246:4533/rest/ping?v=1.16.1&c=rollback&f=json" | grep -o '"type":"[a-z-]*"'
 # a reply with "type":"navidrome" means Navidrome is back on 4533
 ```
