@@ -77,6 +77,13 @@ nav { float: right; font-size: 0.75rem; } nav a { color: var(--primary); margin-
 table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 td { padding: 7px 4px; border-bottom: 1px solid rgba(0,240,255,0.08); }
 td.r { text-align: right; white-space: nowrap; }
+details.reset { margin-top: 16px; font-size: 0.75rem; color: var(--text-dim); line-height: 1.5; }
+details.reset summary { cursor: pointer; color: var(--primary); }
+details.reset p { margin: 8px 0 4px; }
+pre, .cmd { font-family: var(--font); font-size: 0.72rem; color: var(--accent); background: rgba(10,10,26,0.9);
+  border: 1px solid rgba(255,170,0,0.3); border-radius: 4px; padding: 6px 8px; white-space: pre-wrap;
+  word-break: break-all; user-select: all; }
+.cmd { margin-top: 6px; text-align: left; }
 </style>
 </head>
 <body>
@@ -137,9 +144,19 @@ td.r { text-align: right; white-space: nowrap; }
       <label for="liPw">Password</label><input type="password" id="liPw" autocomplete="current-password">
       <button id="liGo">SIGN IN</button>
       <div class="msg" id="liMsg"></div>
-      <div class="hint" style="margin-top:14px">Locked out? On the Docker host run
-        <b>docker exec neon-core python3 /app/neon_core.py --reset-password &lt;username&gt;</b>
-        and read the new password from <b>docker logs neon-core</b>.</div>
+      <!-- reset-directions:start (kept word for word in CUTOVER.md §6; tests check both) -->
+      <details class="reset" id="liReset">
+        <summary>Forgot the admin password?</summary>
+        <p>This is the only way to reset a password, and it needs access to the Docker host. The web UI cannot reset passwords.</p>
+        <p>On the Docker host, run:</p>
+        <pre>docker exec neon-core python3 /app/neon_core.py --reset-password admin</pre>
+        <p>The new password is printed in the terminal where you ran it. It also appears in the container log:</p>
+        <pre>docker logs --tail 20 neon-core</pre>
+        <p>With no username, it resets the first admin:</p>
+        <pre>docker exec neon-core python3 /app/neon_core.py --reset-password</pre>
+        <p>An unknown username fails with a clear message and changes nothing.</p>
+      </details>
+      <!-- reset-directions:end -->
     </div>
   </section>
 
@@ -163,8 +180,9 @@ td.r { text-align: right; white-space: nowrap; }
     <div class="card" id="setCard"></div>
     <div class="card">
       <h2>Users</h2>
-      <div class="hint">Reset prints a new random password to the server console
-        (<b>docker logs neon-core</b>). It is never shown here.</div>
+      <div class="hint">Passwords cannot be reset from this page. The only way is on the Docker host: run the
+        command shown for the user. The new password is printed in the terminal where you ran it, and also appears in
+        <b>docker logs --tail 20 neon-core</b>.</div>
       <table id="usersTbl"></table>
       <div class="msg" id="usMsg"></div>
     </div>
@@ -452,12 +470,13 @@ function renderUsers(users) {
         el('button', { class: 'small', text: u.isAdmin ? 'REVOKE ADMIN' : 'MAKE ADMIN', onclick: async () => {
           try { await api('PUT', '/api/users/' + encodeURIComponent(u.username), { isAdmin: !u.isAdmin }); renderSettings(); }
           catch (e) { msg('usMsg', e.message); } } }),
-        el('button', { class: 'small alt', text: 'RESET PASSWORD', onclick: async () => {
-          if (!confirm('Reset the password of ' + u.username + '? The new one is printed to docker logs neon-core.')) return;
-          try { const r = await api('POST', '/api/users/' + encodeURIComponent(u.username) + '/reset-password');
-                msg('usMsg', r.message, true); }
-          catch (e) { msg('usMsg', e.message); } } }))));
+        el('div', { class: 'cmd', text: resetCommand(u.username) }))));
   }
+}
+// The console-only reset command for one user, shell-quoted when the name needs it.
+function resetCommand(name) {
+  const arg = /^[A-Za-z0-9._@-]+$/.test(name) ? name : "'" + name.replace(/'/g, "'\\''") + "'";
+  return 'docker exec neon-core python3 /app/neon_core.py --reset-password ' + arg;
 }
 
 // ── routing ──

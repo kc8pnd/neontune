@@ -19,8 +19,9 @@ the Navidrome -> Neon-Core seam end to end:
     getScanStatus report real progress; getWaveform serves the peaks pass's output;
   * its own web UI at / (neon_ui.html): first-run onboarding (SPEC §6.8), status,
     settings, a confined directory browser (GET /api/browse), and the folder watcher;
-  * password reset (SPEC §6.9): POST /api/users/<name>/reset-password, or with no login
-    at all: `python3 neon_core.py --reset-password [username]`. The new password is
+  * password reset (SPEC §6.9), console-only, no login needed:
+    `python3 neon_core.py --reset-password [username]`. There is deliberately no HTTP
+    reset endpoint (resetting a locked-out admin cannot require an admin login). The new password is
     printed ONLY to stdout (docker logs), never logged or returned.
 
 Stdlib only (plus the vendored aes_gcm.py). Config by environment:
@@ -938,18 +939,6 @@ class App:
             r = self.db.execute("SELECT v FROM settings WHERE k = 'library.browse_root'").fetchone()
         return json.loads(r[0]) if r else "/"
 
-    def reset_user_password(self, username, admin):
-        try:
-            name, pw = reset_password(self.db, self.pwkey, username)
-        except LookupError:
-            raise ApiError(70, "User not found")
-        print_reset_block(name, pw)
-        log.info("password of %s reset by %s (new password printed to the console only)",
-                 name, admin["username"])
-        return {"ok": True, "username": name,
-                "message": "A new random password was printed to the Neon-Core console "
-                           "(docker logs neon-core). It is shown there once."}
-
 
 MIN_PASSWORD_LEN = 8
 NO_AUTH = {"getOpenSubsonicExtensions"}
@@ -1126,10 +1115,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(50, "User not authorized: admin only")
             if path == "/api/browse" and m == "GET":
                 return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
-            if path.startswith("/api/users/") and path.endswith("/reset-password") and m == "POST":
-                from urllib.parse import unquote
-                name = unquote(path[len("/api/users/"):-len("/reset-password")])
-                return self._json(200, self.app.reset_user_password(name, user))
             if path == "/api/settings" and m == "GET":
                 return self._json(200, self.app.settings_doc())
             if path == "/api/settings" and m == "PUT":

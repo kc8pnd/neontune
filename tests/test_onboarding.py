@@ -209,6 +209,8 @@ class TestPasswordReset(HttpBase):
             rc, text = self.run_cli("nobody")
         self.assertEqual((rc, text), (1, ""))
         self.assertIn("nobody", err.getvalue())
+        self.assertTrue(self.can_login(self.app, "admin", "original-pw"))   # nothing changed
+        self.assertTrue(self.can_login(self.app, "Brady", "brady-pw"))
 
     def test_main_flag_prints_block_to_stdout(self):
         env = {"NEON_CORE_DATA": self.data, "NEON_CORE_MUSIC": self.lib}
@@ -228,36 +230,24 @@ class TestPasswordReset(HttpBase):
         rc, text = self.run_cli("admin")
         self.assertTrue(self.can_login(self.app, "admin", BLOCK_RE.match(text)["pw"]))
 
-    def test_endpoint_is_admin_only(self):
-        st, r = self.jcall("POST", "/api/users/admin/reset-password", q=tok("Brady", "brady-pw"))
-        self.assertEqual((st, r["error"]["code"]), (403, 50))
-        st, r = self.jcall("POST", "/api/users/admin/reset-password")
-        self.assertEqual((st, r["error"]["code"]), (401, 10))
+    def test_http_reset_endpoint_is_no_longer_routed(self):
+        """Reset is console-only (SPEC §6.9): the old path is an unknown endpoint and resets nothing."""
+        def pw_enc():
+            return dict(self.app.db.execute('SELECT username, password_enc FROM "user"').fetchall())
+        before = pw_enc()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            for q in (tok("admin", "original-pw"), tok("Brady", "brady-pw"), None):
+                got = self.jcall("POST", "/api/users/admin/reset-password", q=q)
+                unknown = self.jcall("POST", "/api/no-such-endpoint", q=q)
+                self.assertEqual(got, unknown, q)       # same answer as any unknown path
+            self.assertEqual(self.jcall("POST", "/api/users/admin/reset-password",
+                                        q=tok("admin", "original-pw")),
+                             (404, {"error": {"code": 70, "message": "no such API endpoint"}}))
+        self.assertEqual(out.getvalue(), "")             # no block printed
+        self.assertEqual(pw_enc(), before)               # nothing changed
         self.assertTrue(self.can_login(self.app, "admin", "original-pw"))
-
-    def test_endpoint_prints_to_console_only(self):
-        out, logs = io.StringIO(), io.StringIO()
-        h = logging.StreamHandler(logs)
-        logging.getLogger().addHandler(h)
-        old = logging.getLogger().level
-        logging.getLogger().setLevel(logging.INFO)
-        try:
-            with redirect_stdout(out):
-                st, raw = self.call("POST", "/api/users/Brady/reset-password",
-                                    q=tok("admin", "original-pw"))[0::2]
-        finally:
-            logging.getLogger().removeHandler(h)
-            logging.getLogger().setLevel(old)
-        self.assertEqual(st, 200)
-        m = BLOCK_RE.match(out.getvalue())
-        self.assertIsNotNone(m, out.getvalue())
-        pw = m["pw"]
-        self.assertNotIn(pw, raw.decode())               # not in the HTTP response
-        self.assertNotIn(pw, logs.getvalue())            # not in any log line
-        self.assertIn("reset", logs.getvalue())
-        self.assertTrue(self.can_login(self.app, "Brady", pw))
-        st, r = self.jcall("POST", "/api/users/ghost/reset-password", q=tok("admin", "original-pw"))
-        self.assertEqual((st, r["error"]["code"]), (404, 70))
+        self.assertFalse(hasattr(self.app, "reset_user_password"))
 
     def test_generated_passwords(self):
         seen = set()
@@ -275,6 +265,55 @@ class TestPasswordReset(HttpBase):
         for secret in ("hunter2", "=abc", "=def", "=k "):
             self.assertNotIn(secret, red)
         self.assertIn("u=admin", red)
+
+
+# ---------------------------------------------------------------------------
+RESET_CMD = "docker exec neon-core python3 /app/neon_core.py --reset-password"
+
+
+class TestResetDirections(HttpBase):
+    """The sign-in page's "Forgot the admin password?" directions must not silently disappear,
+    and must match CUTOVER.md §6 word for word."""
+
+    def directions(self):
+        st, _, raw = self.call("GET", "/")
+        self.assertEqual(st, 200)
+        html = raw.decode()
+        m = re.search(r"<!-- reset-directions:start.*?-->(.*?)<!-- reset-directions:end -->", html, re.S)
+        self.assertIsNotNone(m, "reset directions block missing from the page")
+        return m.group(1)
+
+    def test_login_page_contains_the_verified_commands(self):
+        block = self.directions()
+        self.assertIn("<summary>Forgot the admin password?</summary>", block)
+        self.assertNotIn("<details open", block)                       # collapsed by default
+        self.assertIn(f"<pre>{RESET_CMD} admin</pre>", block)
+        self.assertIn(f"<pre>{RESET_CMD}</pre>", block)
+        self.assertIn("<pre>docker logs --tail 20 neon-core</pre>", block)
+        self.assertIn("only way to reset a password", block)
+        self.assertIn("access to the Docker host", block)
+        self.assertIn("The web UI cannot reset passwords.", block)
+        # it sits inside the sign-in view
+        html = self.call("GET", "/")[2].decode()
+        login = html[html.index('<section id="vLogin"'):html.index("</section>", html.index('<section id="vLogin"'))]
+        self.assertIn("reset-directions:start", login)
+
+    def test_page_and_runbook_agree_word_for_word(self):
+        lines = [re.sub(r"<[^>]+>", "", ln).strip() for ln in self.directions().splitlines()]
+        lines = [ln for ln in lines if ln and ln != "Forgot the admin password?"]
+        self.assertGreaterEqual(len(lines), 7)
+        with open(os.path.join(os.path.dirname(HERE), "CUTOVER.md"), encoding="utf-8") as f:
+            runbook = f.read()
+        sec = runbook[runbook.index("## 6. Locked out"):]
+        quoted = [ln[1:].strip() for ln in sec.splitlines() if ln.startswith(">")]
+        quoted = [ln for ln in quoted if ln and ln != "```"]
+        self.assertEqual(lines, quoted)
+
+    def test_no_reset_button_left_in_the_page(self):
+        html = self.call("GET", "/")[2].decode()
+        self.assertNotIn("RESET PASSWORD", html)
+        self.assertNotIn("/reset-password", html)
+        self.assertIn("function resetCommand", html)
 
 
 # ---------------------------------------------------------------------------

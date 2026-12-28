@@ -60,7 +60,7 @@ compose file `compose.yaml`) and is updated with *Sync from Git*. That has three
 
 > **Status of this build:** `neon_core.py` is a **skeleton**. It implements `ping`,
 > `getOpenSubsonicExtensions`, `getScanStatus`, `startScan` (the real scanner), `getWaveform`, the admin API,
-> its own web UI with first-run onboarding (§5), and password reset (§6). All other Tier A/B endpoints return
+> its own web UI with first-run onboarding (§5), and console-only password reset (§6). All other Tier A/B endpoints return
 > HTTP 501. Rehearsal is safe now. **Do not run §2 Cutover until every check in §4 Verify passes against the
 > rehearsal port.** With the skeleton, checks 4.2–4.5 fail by design.
 
@@ -288,7 +288,7 @@ Deezer page loads (`getScanStatus`).
 
 Neon-Core serves its own page at `/` (SPEC §6.8): onboarding while no user exists, then a status page, and an admin
 settings page at `/settings` (scan frequency, "detect folder changes", transcoding, library folders with a folder
-browser, users with make/revoke admin and reset password).
+browser, users with make/revoke admin and the console reset command for each user).
 
 - **Onboarding is reached on Neon-Core's port directly:** `http://172.16.16.246:4534/` during rehearsal
   (`:4533` after cutover). It is only offered while the user table is empty, i.e. on a fresh install that skips
@@ -305,13 +305,34 @@ browser, users with make/revoke admin and reset password).
 
 ## 6. Locked out — reset a password from the Docker host
 
-Needs no login, works when every admin is locked out (SPEC §6.9):
+Password reset is **console-only** (SPEC §6.9). The HTTP endpoint `POST /api/users/<username>/reset-password` was
+removed deliberately: resetting a locked-out admin through it needed an admin login, which is circular. The CLI
+needs no login and covers every user.
 
-```sh
-docker exec neon-core python3 /app/neon_core.py --reset-password admin   # a named user
-docker exec neon-core python3 /app/neon_core.py --reset-password         # the first admin
-docker logs --tail=10 neon-core                                          # the block is also here
-```
+The directions below are the same, word for word, as the "Forgot the admin password?" section on the web UI's
+sign-in page (`tests/test_onboarding.py` checks that they match):
+
+> This is the only way to reset a password, and it needs access to the Docker host. The web UI cannot reset passwords.
+>
+> On the Docker host, run:
+>
+> ```
+> docker exec neon-core python3 /app/neon_core.py --reset-password admin
+> ```
+>
+> The new password is printed in the terminal where you ran it. It also appears in the container log:
+>
+> ```
+> docker logs --tail 20 neon-core
+> ```
+>
+> With no username, it resets the first admin:
+>
+> ```
+> docker exec neon-core python3 /app/neon_core.py --reset-password
+> ```
+>
+> An unknown username fails with a clear message and changes nothing.
 
 It prints a block like:
 
@@ -323,12 +344,15 @@ It prints a block like:
 ================================================================
 ```
 
+Both output paths were verified on real Docker: the CLI writes the block to its own stdout (your terminal) and to
+the container's main stdout (`/proc/1/fd/1`), which is what `docker logs` shows. The settings page's Users list shows
+this command with each username filled in; it has no reset button.
+
 The new password is in `docker logs` until the log rotates, and anyone with Docker access on the host can read it.
 That is the deliberate trade-off for a recovery path. If the container is not running, use
 `docker compose run --rm --no-deps neon-core python3 /app/neon_core.py --reset-password admin` from the stack
 directory (`"/opt/dockhand/data/stacks/AMD Downloader/neontune"`); the password then appears only in that command's
-output. An admin who can still sign in can reset another user from `/settings` → Users → RESET PASSWORD; the
-password goes to `docker logs neon-core`, never to the browser.
+output (not verified on real Docker).
 
 Neon-Core has no change-password path yet (`changePassword` returns 501), so despite the block's wording the
 printed password stays in use until one exists. Store it in a password manager.
