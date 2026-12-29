@@ -22,9 +22,12 @@ A small HTTP API (FP_HTTP_PORT, default 9092, 0 disables) runs in a daemon threa
 user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
 
     GET  /health                  -> {"status":"ok"}
-    GET  /api/quarantine?u=&t=&s= -> {"status":"ok","items":[...]}   (read from the sidecars)
-    POST /api/quarantine/action   -> body {u,t,s,name,action}; action = discard|restore|replace
-    GET  /api/waveform?path=&u=&t=&s= -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
+    GET  /api/quarantine          -> {"status":"ok","items":[...]}   (read from the sidecars)
+    POST /api/quarantine/action   -> body {name,action}; action = discard|restore|replace
+    GET  /api/waveform?path=      -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
+
+Callers authenticate with the neontune web client's neon_session cookie (forwarded to the music
+server; POSTs also need the header X-Neon-Session: 1), or legacy ?u=&t=&s= / body u,t,s (Navidrome).
 
 The list and the actions are admin-only (the list exposes library paths): the caller's Subsonic credentials must pass the server's admin-only
 getScanStatus (same contract as admin_api.py). A client-supplied flag is never trusted.
@@ -380,14 +383,16 @@ class ApiError(Exception):
         self.msg = msg
 
 
-def subsonic_call(base_url, endpoint, u, t, s):
-    """Call a Subsonic endpoint. Returns (status, error_message_or_None). Same as admin_api.py."""
-    query = urllib.parse.urlencode({
-        "u": u, "t": t, "s": s, "v": API_VERSION, "c": CLIENT_NAME, "f": "json",
-    })
-    url = "%s/rest/%s?%s" % (base_url, endpoint, query)
+def subsonic_call(base_url, endpoint, u, t, s, cookie=None):
+    """Call a Subsonic endpoint as the caller: with their session cookie when given, else u/t/s.
+    Returns (status, error_message_or_None). Same as admin_api.py."""
+    q = {"v": API_VERSION, "c": CLIENT_NAME, "f": "json"}
+    if not cookie:
+        q.update(u=u, t=t, s=s)
+    url = "%s/rest/%s?%s" % (base_url, endpoint, urllib.parse.urlencode(q))
+    req = urllib.request.Request(url, headers={"Cookie": "%s=%s" % (SESSION_COOKIE, cookie)} if cookie else {})
     try:
-        with urllib.request.urlopen(url, timeout=NAVIDROME_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=NAVIDROME_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as e:
         return "error", str(e)
@@ -401,18 +406,41 @@ def subsonic_call(base_url, endpoint, u, t, s):
     return status or "error", err.get("message") if isinstance(err, dict) else str(err)
 
 
-def is_admin(base_url, u, t, s):
+def is_admin(base_url, u, t, s, cookie=None):
     """getScanStatus is admin-only on the server: "ok" means admin."""
-    status, _ = subsonic_call(base_url, "getScanStatus", u, t, s)
-    return status == "ok"
-
-
-def valid_user(base_url, u, t, s):
-    """Any signed-in user: ping succeeds only with valid credentials. NOT an admin check."""
-    if not (u and t and s):
+    if not (cookie or (u and t and s)):
         return False
-    status, _ = subsonic_call(base_url, "ping", u, t, s)
+    status, _ = subsonic_call(base_url, "getScanStatus", u, t, s, cookie)
     return status == "ok"
+
+
+def valid_user(base_url, u, t, s, cookie=None):
+    """Any signed-in user: ping succeeds only with valid credentials. NOT an admin check."""
+    if not (cookie or (u and t and s)):
+        return False
+    status, _ = subsonic_call(base_url, "ping", u, t, s, cookie)
+    return status == "ok"
+
+
+# The neontune web client signs in to Neon-Core with an HttpOnly session cookie (SPEC §6.11). The
+# browser sends it here too (same origin via nginx); it is forwarded to the music server, which
+# decides. Without it, legacy Subsonic u/t/s are forwarded (works only against Navidrome: Neon-Core
+# refuses token auth with error 41). Cookie-authenticated POSTs must carry X-Neon-Session: 1 (CSRF).
+SESSION_COOKIE = "neon_session"
+
+
+def session_cookie(headers):
+    """The neon_session cookie value from a request's headers, or None."""
+    for part in (headers.get("Cookie") or "").split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k == SESSION_COOKIE:
+            v = v.strip()
+            return v if 16 <= len(v) <= 128 and all(c.isalnum() or c in "-_" for c in v) else None
+    return None
+
+
+def csrf_ok(headers):
+    return (headers.get("X-Neon-Session") or "").strip() == "1"
 
 
 WAVEFORM_CACHE = "public, max-age=604800"  # peaks for a given path never change
@@ -692,7 +720,7 @@ class QuarantineHandler(BaseHTTPRequestHandler):
                 # actions. Missing credentials are a 403 too (nothing to tell an anonymous caller).
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
                 u, t, s = (qs.get(k, [""])[0] for k in ("u", "t", "s"))
-                if not (u and t and s) or not is_admin(self.cfg.navidrome, u, t, s):
+                if not is_admin(self.cfg.navidrome, u, t, s, session_cookie(self.headers)):
                     log("DENY    list user=%r: admin required" % u)
                     self._error(403, "admin required")
                     return
@@ -701,7 +729,7 @@ class QuarantineHandler(BaseHTTPRequestHandler):
                 # any signed-in user (not admin-only): everyone who can play a track may see it
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
                 u, t, s = (qs.get(k, [""])[0] for k in ("u", "t", "s"))
-                if not valid_user(self.cfg.navidrome, u, t, s):
+                if not valid_user(self.cfg.navidrome, u, t, s, session_cookie(self.headers)):
                     log("DENY    waveform user=%r: valid session required" % u)
                     self._error(403, "valid session required")
                     return
@@ -752,11 +780,17 @@ class QuarantineHandler(BaseHTTPRequestHandler):
             self._error(400, "invalid JSON")
             return
 
+        cookie = session_cookie(self.headers)
         u, t, s = req.get("u"), req.get("t"), req.get("s")
-        if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
-            self._error(400, "u, t and s are required")
+        if cookie:
+            if not csrf_ok(self.headers):
+                self._error(403, "missing X-Neon-Session header")
+                return
+            u = u if isinstance(u, str) and u else "(session)"
+        elif not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
+            self._error(400, "sign in first (session cookie), or send u, t and s")
             return
-        if not is_admin(self.cfg.navidrome, u, t, s):
+        if not is_admin(self.cfg.navidrome, u, t, s, cookie):
             log("DENY    user=%r: admin required" % u)
             self._error(403, "admin required")
             return

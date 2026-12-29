@@ -2,11 +2,9 @@
 
 Synthetic SQLite fixture (tests/libfixture.py), fake audio bytes, no ffmpeg.
 """
-import hashlib
 import json
 import logging
 import os
-import secrets
 import shutil
 import sys
 import tempfile
@@ -372,8 +370,7 @@ class TestState(LibBase):
 
 
 def tok(u, pw):
-    s = secrets.token_hex(8)
-    return {"u": u, "t": hashlib.md5((pw + s).encode()).hexdigest(), "s": s, "v": "1.16.1", "c": "test", "f": "json"}
+    return {"u": u, "p": pw, "v": "1.16.1", "c": "test", "f": "json"}
 
 
 class TestHttp(LibBase):

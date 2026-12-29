@@ -47,9 +47,7 @@ class Smoke:
             self.out(f"  FAIL  {label}  {detail}")
 
     def auth(self, pw=None):
-        s = secrets.token_hex(8)
-        return {"u": self.user, "t": hashlib.md5(((pw or self.pw) + s).encode()).hexdigest(), "s": s,
-                "v": "1.16.1", "c": "smoke"}
+        return {"u": self.user, "p": pw or self.pw, "v": "1.16.1", "c": "smoke"}
 
     def http(self, method, path, body=None, q=None, pw=None):
         url = f"{self.base}{path}?" + urllib.parse.urlencode({**self.auth(pw), **(q or {})})

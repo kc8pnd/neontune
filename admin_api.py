@@ -3,11 +3,12 @@
 
 Endpoints
   GET  /health      -> 200 {"status":"ok"}
-  POST /api/delete  -> body {"u","t","s","items":[{"id","path"}]}
+  POST /api/delete  -> body {"items":[{"id","path"}]} with the neon_session cookie and the
+                       header X-Neon-Session: 1 (legacy: body {"u","t","s",...} for Navidrome)
 
 Every delete request is authorised by asking the music server itself whether the
-supplied Subsonic credentials belong to an admin (getScanStatus is admin-only).
-A client-supplied admin flag is never trusted.
+caller (its session cookie, else the supplied Subsonic credentials) is an admin
+(getScanStatus is admin-only). A client-supplied admin flag is never trusted.
 """
 import json
 import os
@@ -26,20 +27,43 @@ NAVIDROME_TIMEOUT = 30
 MAX_BODY = 1024 * 1024  # 1 MiB is far more than any delete request needs
 
 
+# The neontune web client signs in to Neon-Core with an HttpOnly session cookie (SPEC §6.11). The
+# browser sends it here too (same origin via nginx); it is forwarded to the music server, which
+# decides. Without it, legacy Subsonic u/t/s are forwarded (works only against Navidrome: Neon-Core
+# refuses token auth with error 41). Cookie-authenticated POSTs must carry X-Neon-Session: 1 (CSRF).
+SESSION_COOKIE = "neon_session"
+
+
+def session_cookie(headers):
+    """The neon_session cookie value from a request's headers, or None."""
+    for part in (headers.get("Cookie") or "").split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k == SESSION_COOKIE:
+            v = v.strip()
+            return v if 16 <= len(v) <= 128 and all(c.isalnum() or c in "-_" for c in v) else None
+    return None
+
+
+def csrf_ok(headers):
+    return (headers.get("X-Neon-Session") or "").strip() == "1"
+
+
 def log(msg):
     print(msg, file=sys.stdout, flush=True)
 
 
 # ── Music server ────────────────────────────────────────────────────────────────
 
-def subsonic_call(endpoint, u, t, s):
-    """Call a Subsonic endpoint. Returns (status, error_message_or_None)."""
-    query = urllib.parse.urlencode({
-        "u": u, "t": t, "s": s, "v": API_VERSION, "c": CLIENT_NAME, "f": "json",
-    })
-    url = "%s/rest/%s?%s" % (NAVIDROME_URL, endpoint, query)
+def subsonic_call(endpoint, u, t, s, cookie=None):
+    """Call a Subsonic endpoint as the caller: with their session cookie when given, else u/t/s.
+    Returns (status, error_message_or_None)."""
+    q = {"v": API_VERSION, "c": CLIENT_NAME, "f": "json"}
+    if not cookie:
+        q.update(u=u, t=t, s=s)
+    url = "%s/rest/%s?%s" % (NAVIDROME_URL, endpoint, urllib.parse.urlencode(q))
+    req = urllib.request.Request(url, headers={"Cookie": "%s=%s" % (SESSION_COOKIE, cookie)} if cookie else {})
     try:
-        with urllib.request.urlopen(url, timeout=NAVIDROME_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=NAVIDROME_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as e:
         return "error", str(e)
@@ -53,8 +77,8 @@ def subsonic_call(endpoint, u, t, s):
     return status or "error", err.get("message") if isinstance(err, dict) else str(err)
 
 
-def is_admin(u, t, s):
-    status, _ = subsonic_call("getScanStatus", u, t, s)
+def is_admin(u, t, s, cookie=None):
+    status, _ = subsonic_call("getScanStatus", u, t, s, cookie)
     return status == "ok"
 
 
@@ -179,12 +203,18 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "invalid JSON")
             return
 
+        cookie = session_cookie(self.headers)
         u, t, s = req.get("u"), req.get("t"), req.get("s")
-        if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
-            self._error(400, "u, t and s are required")
+        if cookie:
+            if not csrf_ok(self.headers):
+                self._error(403, "missing X-Neon-Session header")
+                return
+            u = u if isinstance(u, str) and u else "(session)"
+        elif not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
+            self._error(400, "sign in first (session cookie), or send u, t and s")
             return
 
-        if not is_admin(u, t, s):
+        if not is_admin(u, t, s, cookie):
             log("DENY   user=%r: admin required" % u)
             self._error(403, "admin required")
             return

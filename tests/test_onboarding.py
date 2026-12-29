@@ -5,6 +5,7 @@
 HTTP-level tests run the real Handler on 127.0.0.1:<ephemeral> against a temp data dir.
 No ffmpeg or audio is needed: no scan is started (or the scanner is a stub).
 """
+import functools
 import hashlib
 import io
 import json
@@ -37,10 +38,22 @@ BLOCK_RE = re.compile(
     r"  Shown ONCE\. Change it after signing in\.\n={64}\n\Z")
 
 
-def tok(username, password):
+def cred(username, password):
+    """Subsonic plaintext auth (p=). Token auth (t/s) is refused with error 41 (SPEC §6.4)."""
+    return {"u": username, "p": password, "v": "1.16.1", "c": "test"}
+
+
+def token_cred(username, password):
     s = secrets.token_hex(8)
     return {"u": username, "t": hashlib.md5((password + s).encode()).hexdigest(), "s": s,
             "v": "1.16.1", "c": "test"}
+
+
+@functools.lru_cache(maxsize=None)
+def fast_hash(password):
+    """A real scrypt hash at a low cost (n=2^10) for fixtures: the stored string carries its
+    parameters, so it verifies exactly like a default-cost one, just faster."""
+    return neon_core.hash_password(password, n=1024)
 
 
 class AppBase(unittest.TestCase):
@@ -64,12 +77,12 @@ class AppBase(unittest.TestCase):
 
     def add_user(self, name, password, admin=False):
         with self.app.db_lock, self.app.db:
-            self.app.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
-                                'VALUES (?, ?, ?, 0)', (name, self.app.pwkey.seal(password), int(admin)))
+            self.app.db.execute('INSERT INTO "user"(username, password_hash, is_admin, created) '
+                                'VALUES (?, ?, ?, 0)', (name, fast_hash(password), int(admin)))
 
     def can_login(self, app, name, password):
         try:
-            app.authenticate(tok(name, password), "127.0.0.1")
+            app.authenticate(cred(name, password), "127.0.0.1")
             return True
         except neon_core.ApiError:
             return False
@@ -233,16 +246,16 @@ class TestPasswordReset(HttpBase):
     def test_http_reset_endpoint_is_no_longer_routed(self):
         """Reset is console-only (SPEC §6.9): the old path is an unknown endpoint and resets nothing."""
         def pw_enc():
-            return dict(self.app.db.execute('SELECT username, password_enc FROM "user"').fetchall())
+            return dict(self.app.db.execute('SELECT username, password_hash FROM "user"').fetchall())
         before = pw_enc()
         out = io.StringIO()
         with redirect_stdout(out):
-            for q in (tok("admin", "original-pw"), tok("Brady", "brady-pw"), None):
+            for q in (cred("admin", "original-pw"), cred("Brady", "brady-pw"), None):
                 got = self.jcall("POST", "/api/users/admin/reset-password", q=q)
                 unknown = self.jcall("POST", "/api/no-such-endpoint", q=q)
                 self.assertEqual(got, unknown, q)       # same answer as any unknown path
             self.assertEqual(self.jcall("POST", "/api/users/admin/reset-password",
-                                        q=tok("admin", "original-pw")),
+                                        q=cred("admin", "original-pw")),
                              (404, {"error": {"code": 70, "message": "no such API endpoint"}}))
         self.assertEqual(out.getvalue(), "")             # no block printed
         self.assertEqual(pw_enc(), before)               # nothing changed
@@ -394,9 +407,9 @@ class TestBrowse(HttpBase):
         self.add_user("Liam", "liam-pass")
         st, d = self.jcall("GET", "/api/browse", q=q)                # users exist: creds needed
         self.assertEqual((st, d["error"]["code"]), (401, 10))
-        st, d = self.jcall("GET", "/api/browse", q={**q, **tok("Liam", "liam-pass")})
+        st, d = self.jcall("GET", "/api/browse", q={**q, **cred("Liam", "liam-pass")})
         self.assertEqual((st, d["error"]["code"]), (403, 50))
-        st, d = self.jcall("GET", "/api/browse", q={**q, **tok("admin", "longenough")})
+        st, d = self.jcall("GET", "/api/browse", q={**q, **cred("admin", "longenough")})
         self.assertEqual((st, d["total"]), (200, 8))
 
     def test_browse_root_setting_validated(self):

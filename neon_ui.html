@@ -148,8 +148,8 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
   <section id="vLogin" class="hide">
     <div class="card">
       <h2>Sign in</h2>
-      <div class="hint">Use your Neon-Core account. The password is never stored:
-        the browser keeps a salted token, exactly like the neontune client.</div>
+      <div class="hint">Use your Neon-Core account. The password is never stored: signing in
+        sets a session cookie that page scripts cannot read.</div>
       <label for="liUser">Username</label><input type="text" id="liUser" autocomplete="username">
       <label for="liPw">Password</label><input type="password" id="liPw" autocomplete="current-password">
       <button id="liGo">SIGN IN</button>
@@ -242,63 +242,34 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
 </main>
 <script>
 'use strict';
-// ── md5 + makeAuth: the same code as neontune's index.html (Subsonic token auth) ──
-function md5(str) {
-  const bytes = new TextEncoder().encode(str);
-  const n = bytes.length;
-  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
-  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
-  words[n >> 2] |= 0x80 << ((n % 4) * 8);
-  words[words.length - 2] = n * 8;
-  const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
-  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-  for (let off = 0; off < words.length; off += 16) {
-    let a = a0, b = b0, c = c0, d = d0;
-    for (let i = 0; i < 64; i++) {
-      const round = i >> 4;
-      let f, g;
-      if (round === 0)      { f = (b & c) | (~b & d); g = i; }
-      else if (round === 1) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
-      else if (round === 2) { f = b ^ c ^ d;          g = (3 * i + 5) % 16; }
-      else                  { f = c ^ (b | ~d);       g = (7 * i) % 16; }
-      const k = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
-      const sum = (a + f + k + words[off + g]) | 0;
-      const s = shifts[round][i % 4];
-      a = d; d = c; c = b;
-      b = (b + ((sum << s) | (sum >>> (32 - s)))) | 0;
-    }
-    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
-  }
-  return Array.from(new Uint8Array(new Uint32Array([a0, b0, c0, d0]).buffer))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-}
-function makeAuth(username, password) {
-  const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-  return { username: username, salt: salt, token: md5(password + salt) };
-}
-
+// ── session: signing in makes the server set an HttpOnly cookie (neon_session) that scripts cannot
+//    read. This page never stores the password or any token; only the username, for display. ──
 const $ = id => document.getElementById(id);
-const AUTH_KEY = 'neoncore_auth';   // {username, salt, token}; never the password
-let auth = null;
-try { auth = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (e) { auth = null; }
-function saveAuth(a) { auth = a; if (a) localStorage.setItem(AUTH_KEY, JSON.stringify(a)); else localStorage.removeItem(AUTH_KEY); }
-function credQs() {
-  return auth ? 'u=' + encodeURIComponent(auth.username) + '&t=' + auth.token + '&s=' + auth.salt
-              + '&v=1.16.1&c=neon-core-ui' : '';
+const USER_KEY = 'neoncore_user';
+localStorage.removeItem('neoncore_auth');   // older versions kept {username, salt, token} here
+let auth = null;                            // {username} while signed in
+let sessionChecked = false;
+function saveAuth(a) {
+  auth = a;
+  if (a) localStorage.setItem(USER_KEY, a.username); else localStorage.removeItem(USER_KEY);
 }
-async function api(method, path, body, withAuth = true) {
-  const sep = path.includes('?') ? '&' : '?';
-  const url = path + (withAuth && auth ? sep + credQs() : '');
-  const opt = { method, headers: {} };
+async function api(method, path, body) {
+  // X-Neon-Session: the server requires it on cookie-authenticated changes (CSRF guard)
+  const opt = { method, headers: { 'X-Neon-Session': '1' }, credentials: 'same-origin' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-  const r = await fetch(url, opt);
+  const r = await fetch(path, opt);
   let j = null; try { j = await r.json(); } catch (e) { j = null; }
   if (!r.ok || (j && j.error)) {
     const e = new Error((j && j.error && j.error.message) || ('HTTP ' + r.status));
     e.code = j && j.error ? j.error.code : null; throw e;
   }
   return j;
+}
+async function loadSession() {   // once per page load: is the session cookie still valid?
+  if (sessionChecked) return;
+  sessionChecked = true;
+  try { const d = await api('GET', '/api/session'); saveAuth({ username: d.username }); }
+  catch (e) { saveAuth(null); }
 }
 async function scanStatus() {   // /api/scan, so progress works even with the Subsonic API off
   return (await api('GET', '/api/scan')).scanStatus;
@@ -357,8 +328,8 @@ $('obCreate').onclick = async () => {
   if (p.length < 8) return msg('obMsg1', 'The password must be at least 8 characters.');
   if (p !== p2) return msg('obMsg1', 'The passwords do not match.');
   try {
-    await api('POST', '/api/onboarding', { username: u, password: p, passwordConfirm: p2 }, false);
-    saveAuth(makeAuth(u, p));
+    await api('POST', '/api/onboarding', { username: u, password: p, passwordConfirm: p2 });
+    saveAuth({ username: u });   // the response set the session cookie
     $('obPw').value = $('obPw2').value = '';
     steps(2); renderBrowser('obBrowser', 'obPath', '/music');
   } catch (e) { msg('obMsg1', e.code === 50 ? 'Onboarding is closed: an account already exists. Sign in instead.' : e.message); }
@@ -395,11 +366,10 @@ let loginTarget = 'settings';   // the view the sign-in form leads to
 $('liGo').onclick = async () => {
   const u = $('liUser').value.trim(), p = $('liPw').value;
   if (!u || !p) return msg('liMsg', 'Enter username and password.');
-  const a = makeAuth(u, p);
-  saveAuth(a);
   let prof;
-  try { prof = await api('GET', '/api/profile'); }
+  try { prof = await api('POST', '/api/login', { username: u, password: p }); }
   catch (e) { saveAuth(null); return msg('liMsg', e.message); }
+  saveAuth({ username: prof.username });
   $('liPw').value = '';
   if (loginTarget === 'settings' && !prof.isAdmin) {
     // settings are admin-only; a regular user lands on their profile instead
@@ -407,15 +377,18 @@ $('liGo').onclick = async () => {
   }
   route(loginTarget);
 };
-$('navOut').onclick = () => { saveAuth(null); route(); };
+$('navOut').onclick = async () => {
+  try { await api('POST', '/api/logout'); } catch (e) { /* signed out anyway */ }
+  saveAuth(null); route();
+};
 $('navStatus').onclick = () => route('status');
 $('navProfile').onclick = () => route('profile');
 $('navSettings').onclick = $('ssSettings').onclick = () => route('settings');
 
 // ── profile (any signed-in user) ──
 let profileDoc = null;
-function avatarSrc(doc) {   // /api/avatar needs credentials like every other /api/ call
-  return doc.avatarUrl ? doc.avatarUrl + '&' + credQs() : '';
+function avatarSrc(doc) {   // /api/avatar is authorised by the session cookie the <img> request carries
+  return doc.avatarUrl || '';
 }
 function renderAvatar(doc) {
   const box = $('pfAvatar'); box.textContent = '';
@@ -472,7 +445,7 @@ $('pfPwGo').onclick = async () => {
   if (nw !== nw2) return msg('pfPwMsg', 'The new passwords do not match.');
   try {
     await api('POST', '/api/profile/password', { currentPassword: cur, newPassword: nw });
-    saveAuth(makeAuth(auth.username, nw));   // the old token no longer works
+    // this session stays signed in; the account's other web sessions were signed out
     $('pfCur').value = $('pfNew').value = $('pfNew2').value = '';
     msg('pfPwMsg', 'Password changed. Use the new password from now on, in every app.', true);
   } catch (e) { msg('pfPwMsg', e.message); }
@@ -614,10 +587,11 @@ function resetCommand(name) {
 // ── routing ──
 async function route(want, note) {
   let st;
-  try { st = await api('GET', '/api/state', undefined, false); }
+  try { st = await api('GET', '/api/state'); }
   catch (e) { $('sub').textContent = 'cannot reach the server: ' + e.message; return; }
   $('sub').textContent = st.server + ' ' + st.version;
   if (st.needsOnboarding) { saveAuth(null); show('vOnboard'); steps(1); return; }
+  await loadSession();
   const wantProfile = want === 'profile' || (!want && location.pathname === '/profile');
   if (wantProfile) {
     if (!auth) { loginTarget = 'profile'; show('vLogin'); return; }

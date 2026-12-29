@@ -47,9 +47,22 @@ NEON●TUNE has no accounts of its own. Accounts live on the music server, and e
 
 ### Security
 
-- Your password is never saved. The browser keeps a salted login token in `localStorage`.
-- That token works as a login until your password changes, so use **Switch user** on shared computers.
-- If NEON●TUNE or the music server can be reached from outside your network, serve both over HTTPS.
+- Your password is sent once, at sign-in, and never saved in the browser. The server answers with a
+  session cookie (`neon_session`, `HttpOnly`, `SameSite=Strict`, 30 days, renewed while you use it,
+  at most 90 days). Page scripts cannot read it; `localStorage` keeps only your username.
+- **Switch user** ends the session on the server. Changing your password signs out your other browsers.
+- The server stores passwords as one-way **scrypt** hashes: a copy of its database reveals no password.
+- If NEON●TUNE or the music server can be reached from outside your network, serve both over HTTPS
+  (the cookie is then marked `Secure`).
+
+### Other apps (Symfonium, DSub, …)
+
+The server does not accept Subsonic **token** authentication (`t`/`s` = salted MD5): that scheme
+needs the password stored in a reversible form. It answers token logins with the standard
+`Error 41` ("Token authentication not supported for LDAP users"), and apps fall back to sending the
+password (`p=`). In **Symfonium**, turn on **Legacy authentication** in the server settings.
+Use HTTPS when the app connects from outside your network, since the password is then in each
+request. API keys (`apiKey`) keep working.
 
 ## Deployment
 
@@ -78,7 +91,7 @@ docker run -d --name neontune --restart unless-stopped -p 8082:80 neontune
 
 Admins see a 🗑 button on each track in an album's tracklist and in the **Tracks** section of Search. It asks for confirmation, then deletes the audio file from the server, removes any folders left empty, and starts a library scan. **This cannot be undone.** Other users never see the button.
 
-Admin status is checked at every sign-in (the server's admin-only `getScanStatus`) and is never saved in the browser. The delete service checks it again against the server with the user's own login token before it touches any file, and refuses any path outside the music folder.
+Admin status comes from the server at every sign-in and is never saved in the browser. The delete service checks it again against the server (admin-only `getScanStatus`) with the user's own session cookie before it touches any file, and refuses any path outside the music folder. The same holds for the quarantine actions and the Deezer ARL update.
 
 Deleting needs a second container, `neontune-admin` (`admin_api.py`, Python standard library only), listening on port 9099 with the music library mounted read-write at `/music`. The neontune nginx forwards `/admin-api/` to it (`http://172.16.16.246:9099/`, see `cyberpunk.conf`).
 
@@ -98,13 +111,18 @@ Anyone who can open the site can read `config.js`, so don't put passwords in it 
 
 ## API
 
-Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) through the server's `/rest/` endpoint, and the server's own `/api/profile*` JSON endpoints (reached as `/neon-api/`) for the profile panel. Every request is made as the signed-in user with token authentication:
+Uses the [Subsonic API](http://www.subsonic.org/pages/api.jsp) (v1.16.1) through the server's `/rest/` endpoint, and the server's own JSON API (reached as `/neon-api/`) for sign-in and the profile panel:
 
 ```
-?v=1.16.1&c=cyberpunk-client&f=json&u=USER&t=TOKEN&s=SALT
+POST /neon-api/login   {"username", "password"}  → user doc + Set-Cookie: neon_session=…
+GET  /neon-api/session                            → user doc, or 401 (show the sign-in screen)
+POST /neon-api/logout                             → ends the session, expires the cookie
+GET  /rest/<endpoint>?v=1.16.1&c=cyberpunk-client&f=json     (no u/t/s: the cookie authenticates)
 ```
 
-`TOKEN` is `md5(password + salt)`, with a random salt created at each sign-in.
+Every request is made as the signed-in user by the session cookie. Requests that change something
+send the header `X-Neon-Session: 1`; the server refuses cookie-authenticated changes without it (CSRF guard).
+Streams and cover art (`<audio>`, `<img>`) need nothing but the cookie.
 
 ## Theme
 

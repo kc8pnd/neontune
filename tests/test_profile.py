@@ -22,9 +22,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import libfixture as fx  # noqa: E402
+import aes_gcm  # noqa: E402
 import library  # noqa: E402
 import neon_core  # noqa: E402
-from test_onboarding import HttpBase, tok  # noqa: E402
+from test_onboarding import HttpBase, cred  # noqa: E402
 
 PNG = library._png(2, 2, 0x40)
 GIF = b"GIF89a" + b"\x01\x00\x01\x00\x00\x00\x00;"
@@ -41,13 +42,13 @@ class ProfileBase(HttpBase):
         self.add_user("kid", "kid-password-1")
 
     def as_(self, name, pw, method, path, body=None, extra=None):
-        return self.jcall(method, path, body=body, q={**tok(name, pw), **(extra or {})})
+        return self.jcall(method, path, body=body, q={**cred(name, pw), **(extra or {})})
 
     def kid(self, method, path, body=None):
         return self.as_("kid", "kid-password-1", method, path, body)
 
     def rest(self, name, pw, ep, **q):
-        st, h, raw = self.call("GET", f"/rest/{ep}", q={**tok(name, pw), "f": "json", **q})
+        st, h, raw = self.call("GET", f"/rest/{ep}", q={**cred(name, pw), "f": "json", **q})
         return st, h, raw
 
 
@@ -124,15 +125,17 @@ class TestPasswordChange(ProfileBase):
             self.assertEqual(st, 400, new)
         self.assertTrue(self.can_login(self.app, "kid", "kid-password-1"))
 
-    def test_change_reseals_and_clears_throttle(self):
-        before = self.app.db.execute('SELECT password_enc FROM "user" WHERE username="kid"').fetchone()[0]
+    def test_change_rehashes_and_clears_throttle(self):
+        before = self.app.db.execute('SELECT password_hash FROM "user" WHERE username="kid"').fetchone()[0]
         st, doc = self.kid("POST", "/api/profile/password",
                            {"currentPassword": "kid-password-1", "newPassword": "brand-new-pass"})
         self.assertEqual((st, doc), (200, {"ok": True}))
-        after = self.app.db.execute('SELECT password_enc FROM "user" WHERE username="kid"').fetchone()[0]
-        self.assertNotEqual(before, after)
-        self.assertEqual(self.app.pwkey.open(after), "brand-new-pass")   # sealed with pwkey, not clear text
-        self.assertNotIn("brand-new-pass", after)
+        after = self.app.db.execute('SELECT password_hash, password_enc FROM "user" WHERE username="kid"').fetchone()
+        self.assertNotEqual(before, after[0])
+        self.assertTrue(after[0].startswith("$scrypt$n=32768,r=8,p=1$"))  # one-way, default cost
+        self.assertTrue(neon_core.verify_password(after[0], "brand-new-pass"))
+        self.assertIsNone(after[1])
+        self.assertNotIn("brand-new-pass", after[0])
         self.assertFalse(self.can_login(self.app, "kid", "kid-password-1"))
         self.assertTrue(self.can_login(self.app, "kid", "brand-new-pass"))
 
@@ -156,11 +159,11 @@ class TestAvatar(ProfileBase):
         sha = hashlib.sha1(PNG).hexdigest()
         self.assertTrue(doc["hasAvatar"])
         self.assertEqual(doc["avatarUrl"], f"/api/avatar/kid?v={sha[:8]}")
-        st, h, raw = self.call("GET", "/api/avatar/kid", q=tok("boss", "boss-password"))
+        st, h, raw = self.call("GET", "/api/avatar/kid", q=cred("boss", "boss-password"))
         self.assertEqual((st, h["Content-Type"], raw), (200, "image/png", PNG))
         self.assertEqual((h["ETag"], h["Cache-Control"]), (f'"{sha}"', "public, max-age=300"))
         # conditional request
-        req = urllib.request.Request(self.base + "/api/avatar/kid?" + urllib.parse.urlencode(tok("kid", "kid-password-1")),
+        req = urllib.request.Request(self.base + "/api/avatar/kid?" + urllib.parse.urlencode(cred("kid", "kid-password-1")),
                                      headers={"If-None-Match": f'"{sha}"'})
         try:
             urllib.request.urlopen(req, timeout=5)
@@ -169,11 +172,11 @@ class TestAvatar(ProfileBase):
             self.assertEqual(e.code, 304)
         # replace with a GIF
         st, doc = self.kid("POST", "/api/profile/avatar", {"mime": "image/gif", "data": b64(GIF)})
-        st, h, raw = self.call("GET", "/api/avatar/kid", q=tok("kid", "kid-password-1"))
+        st, h, raw = self.call("GET", "/api/avatar/kid", q=cred("kid", "kid-password-1"))
         self.assertEqual((h["Content-Type"], raw), ("image/gif", GIF))
         st, doc = self.kid("DELETE", "/api/profile/avatar")
         self.assertEqual((st, doc["hasAvatar"], doc["avatarUrl"]), (200, False, ""))
-        st, doc = self.jcall("GET", "/api/avatar/kid", q=tok("kid", "kid-password-1"))
+        st, doc = self.jcall("GET", "/api/avatar/kid", q=cred("kid", "kid-password-1"))
         self.assertEqual((st, doc["error"]["code"]), (404, 70))
         self.assertIn("has no avatar", doc["error"]["message"])
         self.assertIsNone(self.app.db.execute("SELECT 1 FROM user_avatar").fetchone())
@@ -296,13 +299,24 @@ class TestPrivateListening(unittest.TestCase):
 V4_MARKERS = ("avatar_sha1", "prefs_json", "user_avatar")
 
 
-def v4_schema():
-    """The schema as it was at v4: SCHEMA minus the v5 additions."""
-    s = neon_core.SCHEMA.replace(",\n  avatar_sha1 TEXT, prefs_json TEXT NOT NULL DEFAULT '{}');", ");")
-    start = s.index("CREATE TABLE IF NOT EXISTS user_avatar")
+def _drop_block(s, marker):
+    start = s.index(marker)
     end = s.index(");", start) + 2
-    s = s[:start] + s[end:]
-    assert not any(m in s for m in V4_MARKERS)
+    return s[:start] + s[end:]
+
+
+def v4_schema():
+    """The schema as it was at v4: SCHEMA minus the v5 (profile) and v6 (hash, session) additions."""
+    start = neon_core.SCHEMA.index('CREATE TABLE IF NOT EXISTS "user" (')
+    end = neon_core.SCHEMA.index("password_hash TEXT);", start) + len("password_hash TEXT);")
+    s = (neon_core.SCHEMA[:start] + 'CREATE TABLE IF NOT EXISTS "user" (\n'
+         "  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',\n"
+         "  password_enc TEXT, email TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0,\n"
+         "  nd_user_id TEXT UNIQUE, created INTEGER NOT NULL);" + neon_core.SCHEMA[end:])
+    s = _drop_block(s, "CREATE TABLE IF NOT EXISTS user_avatar")
+    s = _drop_block(s, "CREATE TABLE IF NOT EXISTS session")
+    s = "\n".join(ln for ln in s.split("\n") if "ON session(" not in ln and not ln.startswith("-- v6"))
+    assert not any(m in s for m in V4_MARKERS + ("password_hash", "session"))
     return s
 
 
@@ -322,6 +336,7 @@ class TestSchemaV5Upgrade(unittest.TestCase):
     def make_v4(self):
         path = os.path.join(self.data, "neon-core.db")
         pk = neon_core.PasswordKey(self.key, "test")
+        seal = lambda pw: aes_gcm.encrypt_password(pk.key, pw)   # noqa: E731  the pre-v6 storage
         c = sqlite3.connect(path)
         c.executescript(v4_schema())
         c.execute("INSERT INTO meta(k, v) VALUES ('schema_version', '4')")
@@ -329,7 +344,7 @@ class TestSchemaV5Upgrade(unittest.TestCase):
         c.execute("INSERT INTO meta(k, v) VALUES ('onboarding_done', '1')")
         for i, (name, admin) in enumerate((("alice", 1), ("bob", 0))):
             c.execute('INSERT INTO "user"(username, name, password_enc, email, is_admin, nd_user_id, created) '
-                      'VALUES (?, ?, ?, ?, ?, ?, ?)', (name, name.title(), pk.seal(name + "-password"),
+                      'VALUES (?, ?, ?, ?, ?, ?, ?)', (name, name.title(), seal(name + "-password"),
                                                        f"{name}@x.org", admin, f"nd-{i}", 1000 + i))
         c.commit()
         cols = [r[1] for r in c.execute('PRAGMA table_info("user")')]
@@ -341,7 +356,7 @@ class TestSchemaV5Upgrade(unittest.TestCase):
         self.make_v4()
         app = neon_core.App(self.lib, self.data, 0)
         try:
-            self.assertEqual(app.meta("schema_version"), "5")
+            self.assertEqual(app.meta("schema_version"), str(neon_core.SCHEMA_VERSION))
             cols = {r[1] for r in app.db.execute('PRAGMA table_info("user")')}
             self.assertTrue({"avatar_sha1", "prefs_json"} <= cols)
             self.assertIsNotNone(app.db.execute(
@@ -350,7 +365,7 @@ class TestSchemaV5Upgrade(unittest.TestCase):
                 'SELECT username, name, email, is_admin, nd_user_id, prefs_json, avatar_sha1 FROM "user" ORDER BY id')]
             self.assertEqual(users, [("alice", "Alice", "alice@x.org", 1, "nd-0", "{}", None),
                                      ("bob", "Bob", "bob@x.org", 0, "nd-1", "{}", None)])
-            app.authenticate(tok("bob", "bob-password"), "127.0.0.1")     # passwords still open
+            app.authenticate(cred("bob", "bob-password"), "127.0.0.1")     # passwords migrated to hashes
             bob = app.db.execute('SELECT * FROM "user" WHERE username = "bob"').fetchone()
             doc = app.put_profile(bob, {"prefs": {"max_bitrate": 320}})
             self.assertEqual(doc["prefs"]["max_bitrate"], 320)
@@ -358,10 +373,10 @@ class TestSchemaV5Upgrade(unittest.TestCase):
             self.assertEqual(app.avatar("bob")[2], PNG)
         finally:
             app.db.close()
-        # idempotent: re-opening a v5 DB changes nothing
+        # idempotent: re-opening the upgraded DB changes nothing
         app = neon_core.App(self.lib, self.data, 0)
         try:
-            self.assertEqual(app.meta("schema_version"), "5")
+            self.assertEqual(app.meta("schema_version"), str(neon_core.SCHEMA_VERSION))
             self.assertEqual(app.profile_doc("bob")["prefs"]["max_bitrate"], 320)
             self.assertTrue(app.profile_doc("bob")["hasAvatar"])
         finally:

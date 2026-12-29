@@ -6,7 +6,6 @@ the synthetic fixture DB and walks browse → album → song → stream, checkin
 
 No audio, no ffmpeg: the fixture's "audio" files are deterministic bytes. Startup scan disabled.
 """
-import hashlib
 import json
 import logging
 import os
@@ -53,9 +52,7 @@ class Smoke:
             self.out(f"  FAIL  {label}  {detail}")
 
     def req(self, ep, headers=None, method="GET", **q):
-        s = secrets.token_hex(8)
-        auth = {"u": fx.USER, "t": hashlib.md5((fx.PASSWORD + s).encode()).hexdigest(), "s": s,
-                "v": "1.16.1", "c": "smoke", "f": "json"}
+        auth = {"u": fx.USER, "p": fx.PASSWORD, "v": "1.16.1", "c": "smoke", "f": "json"}
         url = f"{self.base}/rest/{ep}.view?" + urllib.parse.urlencode({**auth, **q})
         r = urllib.request.Request(url, headers=headers or {}, method=method)
         try:

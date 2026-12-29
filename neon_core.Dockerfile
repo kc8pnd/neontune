@@ -1,7 +1,8 @@
 FROM python:3.12-alpine
 # ffmpeg provides ffprobe (tags, stream info) and ffmpeg (embedded art, waveform decode)
-# for the scanner (SPEC §3). No pip installs: the Python side is stdlib only, and
-# aes_gcm.py is a vendored pure-Python AES-256-GCM for password storage (SPEC §6.4).
+# for the scanner (SPEC §3). No pip installs: the Python side is stdlib only (passwords are
+# hashlib.scrypt hashes, SPEC §6.4). aes_gcm.py is a vendored pure-Python AES-256-GCM used only
+# to READ legacy encrypted passwords once (Navidrome import, pre-v6 migration).
 RUN apk add --no-cache ffmpeg
 WORKDIR /app
 # The migration script ships in the same image so it can run with

@@ -93,9 +93,13 @@ services:
       NEON_CORE_MUSIC: /music
       NEON_CORE_DATA: /data
       NEON_CORE_PORT: "4533"
-      # Password encryption key (SPEC §6.4). Set it in the Dockhand stack
-      # environment, never in git. Empty → /data/password.key is generated
-      # and used. Never change it after first use: that locks every user out.
+      # LEGACY, one-time migration only (SPEC §6.4). Passwords are now stored as
+      # one-way scrypt hashes; this key (or /data/password.key) is read once, at
+      # the first start of schema v6, to convert the old encrypted passwords, and
+      # is never needed again. Keep it set (to the ORIGINAL value) until the log
+      # says "migrated N password(s) to scrypt hashes", verify logins, then drop it
+      # from the Dockhand environment and delete /data/password.key. Empty is fine
+      # for a new install: no key is generated any more. Never in git.
       NEON_CORE_PASSWORD_KEY: "${NEON_CORE_PASSWORD_KEY:-}"
     volumes:
       # read-only: Neon-Core only reads the library (scan + stream)

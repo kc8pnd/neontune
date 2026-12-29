@@ -1,9 +1,16 @@
-"""Pure-Python AES-256-GCM (stdlib only) for Neon-Core password storage.
+"""Pure-Python AES-256-GCM (stdlib only) — MIGRATION ONLY: reads Navidrome's passwords.
+
+Since schema v6 Neon-Core stores passwords as one-way scrypt hashes (SPEC §6.4) and
+this module is NOT on its storage or verification path; neon_core.py does not import
+it at module level. It is used only to READ legacy ciphertexts once:
+  * migrate_navidrome.py: decrypt Navidrome's user.password (NAVIDROME_DEFAULT_KEY or
+    ND_PASSWORDENCRYPTIONKEY) so the plaintext can be hashed into neon-core.db;
+  * neon_core.migrate_password_hashes(): open pre-v6 Neon-Core password_enc values
+    (NEON_CORE_PASSWORD_KEY / password.key) so they can be hashed and NULLed.
 
 Why vendored: the Python standard library has no AES, and the Neon-Core image is
-stdlib-only by design (no pip installs). The only workload is password sealing and
-opening: tens of bytes per call, on login and in the migration. Pure Python handles
-that in well under a millisecond per call. It is NOT meant for bulk data.
+stdlib-only by design (no pip installs). Tens of bytes per call; pure Python handles
+that in well under a millisecond. It is NOT meant for bulk data.
 
 Compatible with Go's crypto/cipher GCM as used by Navidrome (utils/encrypt.go):
 12-byte nonce, 16-byte tag, no associated data, stored = base64_std(nonce || ct || tag).

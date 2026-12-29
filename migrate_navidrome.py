@@ -10,9 +10,12 @@ artist), scrobbles, playlists and their entries. Nothing is collapsed across use
 
 Passwords (SPEC §6.4): Navidrome stores them AES-256-GCM encrypted under
 SHA-256(PasswordEncryptionKey or "just for obfuscation"). They are decrypted with
-that key and re-encrypted under Neon-Core's own NEON_CORE_PASSWORD_KEY (or the
-target dir's password.key). The report proves the round trip per user without
-printing any password: only truncated SHA-256 fingerprints of ciphertexts.
+that key (aes_gcm.py, its only remaining use) and stored in Neon-Core as one-way
+scrypt hashes (user.password_hash); nothing reversible is written and no
+Neon-Core key is needed. The report proves the round trip per user without
+printing any password: the recovered plaintext re-seals to Navidrome's exact
+ciphertext, and the new hash verifies it. Only truncated SHA-256 fingerprints
+are printed.
 
 Join key: the library-relative path. Neon-Core's track ID is deterministic,
 ID("tr", relpath) (SPEC §3.7), so the migration can address tracks before the
@@ -24,7 +27,7 @@ Safety:
   * Refuses any target under /mnt/music/navidrome-data (that dir is the rollback).
   * Idempotent: users are upserted by username, annotations and playlists by key,
     playlist entries and source='migrated' scrobbles are replaced wholesale.
-    Re-running gives the same rows (passwords get a fresh nonce, same plaintext).
+    Re-running gives the same rows (password hashes get a fresh salt, same plaintext).
     Run it BEFORE cutover — it overwrites migrated keys and admin flags.
   * --dry-run computes everything and writes nothing (no target file is created).
 """
@@ -45,7 +48,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aes_gcm  # noqa: E402  vendored pure-Python AES-256-GCM
+import aes_gcm  # noqa: E402  vendored AES-256-GCM: reads Navidrome's passwords, nothing else
+import neon_core  # noqa: E402  hash_password / verify_password (SPEC §6.4)
 import scanner  # noqa: E402  shared N/NK/make_id/album_key_from (SPEC §3.4.2, §3.7)
 
 FORBIDDEN_ROOT = "/mnt/music/navidrome-data"
@@ -211,7 +215,7 @@ class Report:
             c = self.users[u]
             print("  " + f"{u:<10}" + "".join(f"{c[k]:>12}" for _, k in cols2))
         print("-" * 78)
-        print("PASSWORD ROUND TRIP (fingerprints = sha256(ciphertext)[:16]; no plaintext printed)")
+        print("PASSWORD ROUND TRIP (fingerprints = sha256(stored value)[:16]; no plaintext printed)")
         for u, lines in self.pw:
             print(f"  {u}")
             for ln in lines:
@@ -254,20 +258,6 @@ def migrate(args):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _nc_key_for(args, target):
-    """The Neon-Core password key. Write mode: the real one (created if needed).
-    Dry run: env or an existing key file, else an ephemeral key (nothing is created)."""
-    from neon_core import PasswordKey, load_password_key
-    data_dir = os.path.dirname(target)
-    if not args.dry_run:
-        return None  # loaded after init_db so the key check lands in meta
-    if os.environ.get("NEON_CORE_PASSWORD_KEY"):
-        return load_password_key(data_dir, None, create=False)
-    if os.path.exists(os.path.join(data_dir, "password.key")):
-        return load_password_key(data_dir, None, create=False)
-    return PasswordKey(aes_gcm.os.urandom(32).hex(), "ephemeral (dry run; no key configured)")
-
-
 def _migrate(nd, args, rep, target):
     now = int(time.time())
     q = lambda sql, *a: nd.execute(sql, a).fetchall()
@@ -278,7 +268,6 @@ def _migrate(nd, args, rep, target):
     nd_key = aes_gcm.derive_key(nd_pass)
     rep.notes.append("Navidrome password key: " + ("default 'just for obfuscation'"
                      if nd_pass == aes_gcm.NAVIDROME_DEFAULT_KEY else "custom (from option/env)"))
-    nc_key = _nc_key_for(args, target)
     users = q("SELECT id, user_name, name, email, password, is_admin, created_at FROM user "
               "ORDER BY created_at, user_name")
     uname = {u["id"]: u["user_name"] for u in users}
@@ -298,7 +287,8 @@ def _migrate(nd, args, rep, target):
             ]))
         except (ValueError, UnicodeDecodeError) as e:
             rep.pw.append((u["user_name"], [f"FAILED to decrypt ({e}); imported with no password"]))
-            rep.notes.append(f"user {u['user_name']!r}: password did not decrypt; password_enc = NULL")
+            rep.notes.append(f"user {u['user_name']!r}: password did not decrypt; imported with no password "
+                             "(set one with `neon_core.py user set-password`)")
     rep.source["users"] = len(users)
     rep.totals["users"] = len(users)
     rep.totals["admins"] = sum(1 for u in users if u["is_admin"])
@@ -521,50 +511,43 @@ def _migrate(nd, args, rep, target):
     rep.source["scrobbles"] = q("SELECT count(*) FROM scrobbles")[0][0]
     rep.totals["scrobbles"] = len(sc_out)
 
-    # ---- passwords under the Neon-Core key ------------------------------
-    def nc_roundtrip(pk):
-        enc = {}
+    # ---- passwords as one-way scrypt hashes (SPEC §6.4) ------------------
+    def nc_hashes():
+        hashes = {}
         for u in users:
             if u["id"] not in plain:
                 rep.user(u["user_name"])["w password"] = 0
                 continue
-            e = pk.seal(plain[u["id"]])
-            back = aes_gcm.decrypt_password(pk.key, e)
-            ok = hmac.compare_digest(back.encode(), plain[u["id"]].encode())
-            # re-seal under the Navidrome key with the original nonce: must equal the ND value
-            raw = base64.b64decode(u["password"])
-            again = aes_gcm.encrypt_password(nd_key, back, nonce=raw[:12])
+            h = neon_core.hash_password(plain[u["id"]])
+            ok = neon_core.verify_password(h, plain[u["id"]])
             for name, lines in rep.pw:
                 if name == u["user_name"]:
-                    lines.append(f"neon-core sealed      {fp(e)}  opens to the same plaintext: {ok}")
-                    lines.append(f"neon-core → re-sealed under ND key, ND nonce {fp(again)}  "
-                                 f"== navidrome stored: {hmac.compare_digest(again, u['password'])}")
+                    lines.append(f"neon-core scrypt hash {fp(h)}  verifies the recovered plaintext: {ok}")
+                    lines.append(f"PASSWORD ROUND TRIP {ok}")
             rep.user(u["user_name"])["w password"] = 1 if ok else 0
-            enc[u["id"]] = e
-        return enc
+            if ok:
+                hashes[u["id"]] = h
+        return hashes
 
+    hashes = nc_hashes()
+    rep.notes.append("Neon-Core passwords: one-way scrypt hashes (no Neon-Core key needed or created)")
     if args.dry_run:
-        nc_roundtrip(nc_key)
-        rep.notes.append(f"Neon-Core password key for the dry run: {nc_key.source}")
         rep.print(True, target)
         return 0
 
     # ---- write ----------------------------------------------------------
-    from neon_core import init_db, load_password_key
+    from neon_core import init_db
     os.makedirs(os.path.dirname(target), exist_ok=True)
     out = init_db(target)
-    pk = load_password_key(os.path.dirname(target), out)
-    rep.notes.append(f"Neon-Core password key: {pk.source}")
-    enc = nc_roundtrip(pk)
     with out:  # one transaction
         nc_uid = {}
         for u in users:
             out.execute(
-                'INSERT INTO "user"(username, name, password_enc, email, is_admin, nd_user_id, created) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET name = excluded.name, '
-                'password_enc = excluded.password_enc, email = excluded.email, '
-                'is_admin = excluded.is_admin, nd_user_id = excluded.nd_user_id',
-                (safe_text(u["user_name"]), safe_text(u["name"]), enc.get(u["id"]),
+                'INSERT INTO "user"(username, name, password_hash, password_enc, email, is_admin, nd_user_id, '
+                'created) VALUES (?, ?, ?, NULL, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET '
+                'name = excluded.name, password_hash = excluded.password_hash, password_enc = NULL, '
+                'email = excluded.email, is_admin = excluded.is_admin, nd_user_id = excluded.nd_user_id',
+                (safe_text(u["user_name"]), safe_text(u["name"]), hashes.get(u["id"]),
                  safe_text(u["email"]), 1 if u["is_admin"] else 0, u["id"],
                  to_epoch(u["created_at"]) or now))
             nc_uid[u["id"]] = out.execute('SELECT id FROM "user" WHERE username = ?',

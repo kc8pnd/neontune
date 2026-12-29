@@ -10,8 +10,12 @@ What is built so far:
       ping, getOpenSubsonicExtensions (no credentials), getScanStatus, startScan (stub);
   * every other known endpoint answers with its documented status (SPEC §4.4-§4.6)
     or HTTP 501 while it is not yet implemented here; unknown names get 404;
-  * multi-user: passwords are stored AES-256-GCM encrypted (SPEC §6.4) under
-    NEON_CORE_PASSWORD_KEY (base64 of nonce + AES-256-GCM);
+  * multi-user: passwords are stored as one-way scrypt hashes (SPEC §6.4); a database dump
+    yields no password. Subsonic token auth (t/s) is refused with error 41 so clients fall back
+    to p= (plaintext auth); apiKey auth is unchanged. Pre-v6 AES-GCM rows (password_enc) are
+    migrated once at startup (or `neon_core.py migrate-hashes`), then the key is obsolete;
+  * first-party web sessions (SPEC §6.11): POST /api/login → HttpOnly SameSite=Strict cookie
+    neon_session, valid on /api/ and /rest/; GET /api/session, POST /api/logout;
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
     GET /api/users, PUT /api/users/<username>;
   * self-service JSON API for any signed-in user (SPEC §6.7): GET/PUT /api/profile (name, email,
@@ -25,15 +29,21 @@ What is built so far:
   * its own web UI at / (neon_ui.html): first-run onboarding (SPEC §6.8), status,
     settings, a confined directory browser (GET /api/browse), and the folder watcher;
   * password reset (SPEC §6.9), console-only, no login needed:
-    `python3 neon_core.py --reset-password [username]`. There is deliberately no HTTP
+    `python3 neon_core.py --reset-password [username]` (or `user reset-password`, and
+    `user set-password USERNAME` reading the password from stdin). There is deliberately no HTTP
     reset endpoint (resetting a locked-out admin cannot require an admin login). The new password is
     printed ONLY to stdout (docker logs), never logged or returned.
 
-Stdlib only (plus the vendored aes_gcm.py). Config by environment:
+Stdlib only (hashlib.scrypt; the vendored aes_gcm.py is imported only by the one-time migration
+of legacy encrypted passwords). Config by environment:
   NEON_CORE_MUSIC         library root           (default /music)
   NEON_CORE_DATA          data dir               (default /data)
   NEON_CORE_PORT          listen port            (default 4533 — the container port, always)
-  NEON_CORE_PASSWORD_KEY  password encryption key (else $NEON_CORE_DATA/password.key, created once)
+  NEON_CORE_PASSWORD_KEY  LEGACY: only to migrate pre-v6 encrypted passwords once (else
+                          $NEON_CORE_DATA/password.key if present; never created any more)
+  AUTH_FAIL_LIMIT / AUTH_FAIL_WINDOW_S                per-(IP, user) throttle (default 5 / 20 s)
+  AUTH_ACCOUNT_FAIL_LIMIT / AUTH_ACCOUNT_FAIL_WINDOW_S / AUTH_LOCKOUT_S
+                          per-account lockout, any IP (default 10 / 300 s → 60 s)
   NEONCORE_USERNAME       first-start admin name (default admin)
   NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
@@ -51,7 +61,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
-import aes_gcm
 import library
 import scanner
 from library import ApiError, LibraryMixin, Params
@@ -59,7 +68,7 @@ from library import ApiError, LibraryMixin, Params
 SERVER_VERSION = "0.1.0-skeleton"
 API_VERSION = "1.16.1"
 SERVER_TYPE = os.environ.get("SERVER_TYPE", "neon-core")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 log = logging.getLogger("neon-core")
 
@@ -175,7 +184,19 @@ CREATE TABLE IF NOT EXISTS "user" (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
   password_enc TEXT, email TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0,
   nd_user_id TEXT UNIQUE, created INTEGER NOT NULL,
-  avatar_sha1 TEXT, prefs_json TEXT NOT NULL DEFAULT '{}');
+  avatar_sha1 TEXT, prefs_json TEXT NOT NULL DEFAULT '{}',
+  -- v6 (SPEC §6.4): one-way "$scrypt$n=..,r=..,p=..$salt$dk". password_enc (pre-v6, reversible)
+  -- is NULL on every migrated row and is read only by migrate_password_hashes().
+  password_hash TEXT);
+
+-- v6 (SPEC §6.11): first-party web sessions. Only sha256(cookie value) is stored.
+CREATE TABLE IF NOT EXISTS session (
+  token_sha256 TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL, expires INTEGER NOT NULL, last_seen INTEGER,
+  user_agent TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS session_user ON session(user_id);
+CREATE INDEX IF NOT EXISTS session_expires ON session(expires);
 
 CREATE TABLE IF NOT EXISTS user_avatar (
   username TEXT PRIMARY KEY REFERENCES "user"(username) ON DELETE CASCADE,
@@ -288,6 +309,7 @@ def init_db(db_path, music_dir="/music"):
     _upgrade_v2_track_unique(conn)
     with conn:
         _upgrade_v1_user_table(conn)
+        _upgrade_v5_password_hash(conn)
         conn.executescript(SCHEMA)
         _upgrade_v3_loudness(conn)
         _upgrade_v4_profile(conn)
@@ -339,6 +361,14 @@ def _upgrade_v4_profile(conn):
             conn.execute(f'ALTER TABLE "user" ADD COLUMN {col} {typ}')
 
 
+def _upgrade_v5_password_hash(conn):
+    """schema v6: add "user".password_hash to an existing table (additive). The session table
+    comes from SCHEMA; the rows are hashed by migrate_password_hashes()."""
+    have = {r[1] for r in conn.execute('PRAGMA table_info("user")')}
+    if have and "password_hash" not in have and "password_enc" in have:
+        conn.execute('ALTER TABLE "user" ADD COLUMN password_hash TEXT')
+
+
 def _upgrade_v2_track_unique(conn):
     """schema v3: track.path is unique per library root (folder_id, path), not globally,
     so several library.paths can hold the same relative path. Rebuild the table once."""
@@ -360,7 +390,7 @@ def _upgrade_v2_track_unique(conn):
 
 def _upgrade_v1_user_table(conn):
     """schema v1 kept a clear-text `password` column on a single-user table. Rename it so
-    SCHEMA recreates the v2 table; the rows are re-encrypted by load_password_key()."""
+    SCHEMA recreates the table; migrate_password_hashes() hashes the rows and drops user_v1."""
     cols = [r[1] for r in conn.execute('PRAGMA table_info("user")')]
     if "password" in cols and "password_enc" not in cols:
         # Keep other tables' REFERENCES "user" pointing at the (new) "user" table: SQLite
@@ -373,41 +403,143 @@ def _upgrade_v1_user_table(conn):
 
 
 # ---------------------------------------------------------------------------
-# Password encryption — SPEC §6.4
+# Password storage — one-way scrypt (SPEC §6.4)
+#
+# user.password_hash = "$scrypt$n=<N>,r=<r>,p=<p>$<b64(salt)>$<b64(dk)>". Self-describing: a row
+# keeps verifying after the defaults below are raised. Nothing reversible is stored, so a database
+# dump yields no password. Subsonic token auth (t = md5(password + s)) needs the plaintext on the
+# server and is therefore refused with error 41; clients fall back to p= (plaintext auth).
 # ---------------------------------------------------------------------------
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 32768, 8, 1          # n=2^15: ~127 ms in the alpine image
+SCRYPT_DKLEN, SCRYPT_SALT_BYTES = 32, 16
+# OpenSSL refuses scrypt above 32 MB by default ("memory limit exceeded" at n=2^15, r=8):
+# maxmem MUST be passed. 64 MB covers the defaults; larger stored parameters get what they need.
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+# Each scrypt call holds ~32 MB: bound how many run at once so a burst of logins cannot exhaust RAM.
+_SCRYPT_SLOTS = threading.BoundedSemaphore(int(os.environ.get("NEON_CORE_SCRYPT_CONCURRENCY", "4")))
+
+
+def _b64(b):
+    import base64
+    return base64.b64encode(b).decode("ascii")
+
+
+def _scrypt(password, salt, n, r, p, dklen):
+    need = 128 * r * (n + p + 2) + (1 << 20)
+    with _SCRYPT_SLOTS:
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen,
+                              maxmem=max(SCRYPT_MAXMEM, need))
+
+
+def hash_password(password, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):
+    """One-way hash of `password` in the stored "$scrypt$..." format (fresh 16-byte salt)."""
+    if not isinstance(password, str):
+        raise TypeError("password must be a string")
+    salt = secrets.token_bytes(SCRYPT_SALT_BYTES)
+    dk = _scrypt(password, salt, n, r, p, SCRYPT_DKLEN)
+    return f"$scrypt$n={n},r={r},p={p}${_b64(salt)}${_b64(dk)}"
+
+
+def _parse_hash(stored):
+    """(n, r, p, salt, dk) from a stored hash, or None when it is not a well-formed scrypt hash.
+    Parameters are bounded so a corrupt row cannot ask for gigabytes."""
+    import base64
+    import binascii
+    try:
+        empty, scheme, params, salt_b64, dk_b64 = stored.split("$")
+        if empty or scheme != "scrypt":
+            return None
+        kv = dict(item.split("=", 1) for item in params.split(","))
+        n, r, p = int(kv["n"]), int(kv["r"]), int(kv["p"])
+        salt = base64.b64decode(salt_b64, validate=True)
+        dk = base64.b64decode(dk_b64, validate=True)
+    except (AttributeError, ValueError, KeyError, binascii.Error):
+        return None
+    if not (2 <= n <= 1 << 20 and n & (n - 1) == 0 and 1 <= r <= 32 and 1 <= p <= 16
+            and 8 <= len(salt) <= 64 and 16 <= len(dk) <= 64):
+        return None
+    return n, r, p, salt, dk
+
+
+def verify_password(stored, candidate):
+    """True when `candidate` hashes to `stored` (parameters read from the stored string).
+    Constant-time comparison of the derived keys; False for a missing or malformed hash."""
+    parsed = _parse_hash(stored) if stored else None
+    if parsed is None or not isinstance(candidate, str):
+        return False
+    n, r, p, salt, dk = parsed
+    return hmac.compare_digest(_scrypt(candidate, salt, n, r, p, len(dk)), dk)
+
+
+_DUMMY_HASH = []
+
+
+def _dummy_hash():
+    """A hash to verify against when the user does not exist, so the response time does not
+    reveal which usernames are real."""
+    if not _DUMMY_HASH:
+        _DUMMY_HASH.append(hash_password(secrets.token_hex(16)))
+    return _DUMMY_HASH[0]
+
+
+class VerifiedCache:
+    """Remembers recently verified (user, candidate) pairs so only the first request per user per
+    process pays for scrypt. Holds HMAC-SHA256(per-process random key, candidate), never the
+    plaintext; an entry counts only while the user's password_hash is unchanged. Bounded LRU."""
+
+    def __init__(self, size=256):
+        from collections import OrderedDict
+        self._key = secrets.token_bytes(32)
+        self._d = OrderedDict()
+        self._size = size
+        self._lock = threading.Lock()
+
+    def _k(self, user_id, candidate):
+        return user_id, hmac.new(self._key, candidate.encode("utf-8"), hashlib.sha256).digest()
+
+    def hit(self, user_id, candidate, password_hash):
+        k = self._k(user_id, candidate)
+        with self._lock:
+            if self._d.get(k) == password_hash:
+                self._d.move_to_end(k)
+                return True
+        return False
+
+    def add(self, user_id, candidate, password_hash):
+        k = self._k(user_id, candidate)
+        with self._lock:
+            self._d[k] = password_hash
+            self._d.move_to_end(k)
+            while len(self._d) > self._size:
+                self._d.popitem(last=False)
+
+
+# --- legacy: reading password_enc for the one-time migration ONLY ---------
+# Before schema v6 passwords were stored AES-256-GCM encrypted (password_enc) under
+# NEON_CORE_PASSWORD_KEY or <data>/password.key. PasswordKey/load_password_key exist only so
+# migrate_password_hashes() can open those rows once and hash them. No login path uses them.
 _KEY_CHECK_MSG = b"neon-core password key check"
 
 
 class PasswordKey:
-    """The derived AES-256 key plus open/seal helpers and a small plaintext cache."""
+    """LEGACY (migration only): the derived AES-256 key that opens pre-v6 password_enc values."""
 
     def __init__(self, passphrase, source):
+        import aes_gcm
         self.key = aes_gcm.derive_key(passphrase)
         self.source = source
         self.check = hmac.new(self.key, _KEY_CHECK_MSG, hashlib.sha256).hexdigest()
-        self._cache = {}
-        self._lock = threading.Lock()
-
-    def seal(self, plaintext):
-        return aes_gcm.encrypt_password(self.key, plaintext)
 
     def open(self, password_enc):
-        with self._lock:
-            hit = self._cache.get(password_enc)
-        if hit is not None:
-            return hit
-        pw = aes_gcm.decrypt_password(self.key, password_enc)
-        with self._lock:
-            if len(self._cache) > 1024:
-                self._cache.clear()
-            self._cache[password_enc] = pw
-        return pw
+        import aes_gcm
+        return aes_gcm.decrypt_password(self.key, password_enc)
 
 
-def load_password_key(data_dir, conn=None, create=True):
-    """NEON_CORE_PASSWORD_KEY, else <data_dir>/password.key (created once, mode 0600).
-    With `conn`: verify against meta.password_key_check (set it on first use) and refuse
-    a changed key, because a changed key locks every user out (SPEC §6.4)."""
+def load_password_key(data_dir, conn=None):
+    """LEGACY (migration only): NEON_CORE_PASSWORD_KEY, else <data_dir>/password.key; None when
+    neither exists (never creates one). With `conn`: refuse a key that does not match
+    meta.password_key_check when that row exists (a wrong key would open nothing)."""
+    import aes_gcm
     env = os.environ.get("NEON_CORE_PASSWORD_KEY", "")
     if env:
         if env == aes_gcm.NAVIDROME_DEFAULT_KEY:
@@ -416,32 +548,107 @@ def load_password_key(data_dir, conn=None, create=True):
     else:
         path = os.path.join(data_dir, "password.key")
         if not os.path.exists(path):
-            if not create:
-                return None
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_hex(32) + "\n")
+            return None
         with open(path) as f:
             pk = PasswordKey(f.read().strip(), path)
     if conn is not None:
-        with conn:
-            row = conn.execute("SELECT v FROM meta WHERE k='password_key_check'").fetchone()
-            if row is None:
-                conn.execute("INSERT INTO meta(k, v) VALUES ('password_key_check', ?)", (pk.check,))
-            elif not hmac.compare_digest(row[0], pk.check):
-                raise SystemExit(
-                    "NEON_CORE_PASSWORD_KEY does not match the key this database was created with "
-                    "(meta.password_key_check). Starting would lock every user out; restore the "
-                    "original key or re-key offline (SPEC §6.4).")
-            # finish a v1 -> v2 upgrade: encrypt the old clear-text password
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='user_v1'").fetchone():
-                for r in conn.execute("SELECT * FROM user_v1").fetchall():
-                    conn.execute('INSERT OR IGNORE INTO "user"(id, username, password_enc, email, '
-                                 'is_admin, created) VALUES (?, ?, ?, ?, ?, ?)',
-                                 (r["id"], r["username"], pk.seal(r["password"]), r["email"],
-                                  r["is_admin"], r["created"]))
-                conn.execute("DROP TABLE user_v1")
+        row = conn.execute("SELECT v FROM meta WHERE k='password_key_check'").fetchone()
+        if row is not None and not hmac.compare_digest(row[0], pk.check):
+            raise SystemExit(
+                f"the password key ({pk.source}) does not match the key this database was created with "
+                "(meta.password_key_check), so the stored passwords cannot be migrated to hashes. Restore "
+                "the original NEON_CORE_PASSWORD_KEY or <data>/password.key and restart (SPEC §6.4).")
     return pk
+
+
+def migrate_password_hashes(conn, data_dir, dry_run=False, require_key=True, out=None):
+    """Schema v6 (SPEC §6.4): replace every reversible password_enc with a one-way password_hash.
+
+    Idempotent and transactional. Each password_enc is opened with the legacy key, hashed, and
+    NULLed. Rows left from a v1 database (user_v1, clear text) are hashed directly. With
+    require_key and rows to migrate but no key: SystemExit with an actionable message (starting
+    anyway would lock those users out). Returns the number of rows migrated (or, with dry_run,
+    that would be). Sets meta passwords_hashed = 1 once no password_enc remains."""
+    say = out or log.info
+    cols = {r[1] for r in conn.execute('PRAGMA table_info("user")')}
+    if "password_hash" not in cols:            # dry run on a pre-v6 file: nothing upgraded yet
+        if not dry_run:
+            raise RuntimeError("migrate_password_hashes needs the v6 schema (init_db first)")
+        pending = conn.execute('SELECT id, username, password_enc FROM "user" '
+                               'WHERE password_enc IS NOT NULL').fetchall()
+    else:
+        pending = conn.execute('SELECT id, username, password_enc FROM "user" '
+                               'WHERE password_enc IS NOT NULL AND password_hash IS NULL').fetchall()
+    v1 = conn.execute("SELECT 1 FROM sqlite_master WHERE name='user_v1'").fetchone() is not None
+    pk = None
+    if pending:
+        pk = load_password_key(data_dir, conn)
+        if pk is None:
+            msg = (f"{len(pending)} user password(s) are still stored reversibly encrypted (user.password_enc) "
+                   "and must be migrated to one-way scrypt hashes, but the key that opens them is unavailable. "
+                   "Set NEON_CORE_PASSWORD_KEY to the original key, or put the original password.key back in "
+                   f"{data_dir}, and restart; the migration then runs once and the key is no longer needed. "
+                   "If the key is lost for good, reset each affected user with "
+                   "`python3 neon_core.py --reset-password <username>`. Affected: "
+                   + ", ".join(repr(r["username"]) for r in pending))
+            if require_key:
+                raise SystemExit(msg)
+            log.error("%s", msg)
+            pending = []
+    hashed, failed = [], []
+    for r in pending:
+        try:
+            plain = pk.open(r["password_enc"])
+        except (ValueError, UnicodeDecodeError) as e:
+            failed.append(r["username"])
+            log.error("password of user %r does not open with %s (%s): left as is; reset it with "
+                      "--reset-password", r["username"], pk.source, e)
+            continue
+        hashed.append((r["id"], r["password_enc"], None if dry_run else hash_password(plain)))
+    if dry_run:
+        nv1 = conn.execute("SELECT count(*) FROM user_v1").fetchone()[0] if v1 else 0
+        say(f"dry run: would migrate {len(hashed) + nv1} password(s) to scrypt hashes; nothing written"
+            + (f"; {len(failed)} do not open: {', '.join(failed)}" if failed else "")
+            + (f" (key: {pk.source})" if pk else ""))
+        return len(hashed) + nv1
+    if conn.in_transaction:
+        conn.commit()
+    # zero the freed bytes of the overwritten ciphertexts (else they linger in free page space)
+    conn.execute("PRAGMA secure_delete=ON")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        n = 0
+        for uid, enc, h in hashed:
+            n += conn.execute('UPDATE "user" SET password_hash = ?, password_enc = NULL '
+                              'WHERE id = ? AND password_enc = ? AND password_hash IS NULL',
+                              (h, uid, enc)).rowcount
+        if v1:   # finish a v1 -> v2+ upgrade: the old table held the password in clear text
+            for r in conn.execute("SELECT * FROM user_v1").fetchall():
+                conn.execute('INSERT OR IGNORE INTO "user"(id, username, password_hash, email, is_admin, created) '
+                             'VALUES (?, ?, ?, ?, ?, ?)', (r["id"], r["username"], hash_password(r["password"]),
+                                                          r["email"], r["is_admin"], r["created"]))
+                n += 1
+            conn.execute("DROP TABLE user_v1")
+        # a row that already has a hash keeps no reversible copy
+        conn.execute('UPDATE "user" SET password_enc = NULL WHERE password_enc IS NOT NULL '
+                     'AND password_hash IS NOT NULL')
+        left = conn.execute('SELECT count(*) FROM "user" WHERE password_enc IS NOT NULL').fetchone()[0]
+        first = conn.execute("SELECT v FROM meta WHERE k='passwords_hashed'").fetchone() is None
+        if not left:
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('passwords_hashed', '1')")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    if n:
+        # move the scrubbed pages into the main file and empty the WAL, which may hold older frames
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        say(f"migrated {n} password(s) to scrypt hashes")
+    if n and not left and first and pk is not None:
+        say("password.key is no longer needed; delete it after verifying logins"
+            + (" (and remove NEON_CORE_PASSWORD_KEY from the environment)" if pk.source.startswith("env") else
+               f" ({pk.source})"))
+    return n
 
 
 # ---------------------------------------------------------------------------
@@ -473,10 +680,10 @@ def print_reset_block(username, password, stream=None):
     return text
 
 
-def reset_password(conn, pwkey, username=None):
+def reset_password(conn, username=None):
     """Set a fresh random password for `username` (default: the first admin by id).
-    Returns (username, password). Stores it only encrypted, the same PasswordKey.seal path
-    the migration uses. Raises LookupError when there is no such user."""
+    Returns (username, password). Stores only its scrypt hash, NULLs any legacy password_enc and
+    signs out the user's web sessions. Raises LookupError when there is no such user."""
     with conn:
         if username:
             row = conn.execute('SELECT id, username FROM "user" WHERE username = ?', (username,)).fetchone()
@@ -486,7 +693,9 @@ def reset_password(conn, pwkey, username=None):
         if row is None:
             raise LookupError(f"no user {username!r}" if username else "no admin user exists")
         pw = generate_password()
-        conn.execute('UPDATE "user" SET password_enc = ? WHERE id = ?', (pwkey.seal(pw), row[0]))
+        conn.execute('UPDATE "user" SET password_hash = ?, password_enc = NULL WHERE id = ?',
+                     (hash_password(pw), row[0]))
+        conn.execute("DELETE FROM session WHERE user_id = ?", (row[0],))
     clear_throttle(row[1])   # a locked-out user must be able to sign in right away
     return row[1], pw
 
@@ -641,11 +850,20 @@ NOT_YET = {
 
 
 # ---------------------------------------------------------------------------
-# Failed-login throttle — SPEC §6.5 (in memory).
+# Failed-login throttle — SPEC §6.5 (in memory). Two independent limits:
+#   per (client IP, username): AUTH_FAIL_LIMIT failures within AUTH_FAIL_WINDOW_S;
+#   per account, any IP:       AUTH_ACCOUNT_FAIL_LIMIT failures within AUTH_ACCOUNT_FAIL_WINDOW_S
+#                              lock the account for AUTH_LOCKOUT_S (rotating source IPs is no way round).
+# A valid session cookie is not a password check and is never throttled.
 # ---------------------------------------------------------------------------
 AUTH_FAIL_LIMIT = int(os.environ.get("AUTH_FAIL_LIMIT", "5"))
 AUTH_FAIL_WINDOW_S = float(os.environ.get("AUTH_FAIL_WINDOW_S", "20"))
+AUTH_ACCOUNT_FAIL_LIMIT = int(os.environ.get("AUTH_ACCOUNT_FAIL_LIMIT", "10"))
+AUTH_ACCOUNT_FAIL_WINDOW_S = float(os.environ.get("AUTH_ACCOUNT_FAIL_WINDOW_S", "300"))
+AUTH_LOCKOUT_S = float(os.environ.get("AUTH_LOCKOUT_S", "60"))
 _fail_lock = threading.Lock()
+# (ip, "u:"+name) -> [monotonic failure times]; ("*", "u:"+name) -> the per-account failures;
+# ("lock", "u:"+name) -> [monotonic unlock time]. One dict, so clearing it clears everything.
 _fails = {}
 
 
@@ -664,11 +882,49 @@ def _throttled(key):
 
 def _record_fail(key):
     with _fail_lock:
+        if len(_fails) > 20000:    # bound memory under a spray of made-up usernames
+            now = time.monotonic()
+            horizon = max(AUTH_FAIL_WINDOW_S, AUTH_ACCOUNT_FAIL_WINDOW_S, AUTH_LOCKOUT_S)
+            for k in [k for k, v in _fails.items() if not v or now - max(v) > horizon]:
+                del _fails[k]
         _fails.setdefault(key, []).append(time.monotonic())
 
 
+def login_blocked(username, ip):
+    """True while either limit refuses a password check for `username` from `ip`."""
+    with _fail_lock:
+        until = _fails.get(("lock", "u:" + username))
+        if until:
+            if time.monotonic() < until[0]:
+                return True
+            del _fails[("lock", "u:" + username)]
+    return _throttled((ip, "u:" + username))
+
+
+def login_failed(username, ip):
+    """Count one failed password check against both limits; lock the account when its limit is hit."""
+    _record_fail((ip, "u:" + username))
+    akey = ("*", "u:" + username)
+    now = time.monotonic()
+    with _fail_lock:
+        lst = [t for t in _fails.get(akey, []) if now - t < AUTH_ACCOUNT_FAIL_WINDOW_S] + [now]
+        if len(lst) < AUTH_ACCOUNT_FAIL_LIMIT:
+            _fails[akey] = lst
+            locked = False
+        else:
+            _fails.pop(akey, None)
+            _fails[("lock", "u:" + username)] = [now + AUTH_LOCKOUT_S]
+            locked = True
+    if locked:
+        log.warning("auth: account %r LOCKED for %ds after %d failed sign-ins within %ds (latest from %s)",
+                    username, AUTH_LOCKOUT_S, len(lst), AUTH_ACCOUNT_FAIL_WINDOW_S, ip)
+    else:
+        log.info("auth: failed sign-in for %r from %s", username, ip)
+
+
 def clear_throttle(username):
-    """Drop every failed-login entry for `username` (all client IPs), so a new password works at once."""
+    """Drop every failed-login entry and the account lock for `username` (all client IPs), so a new
+    password works at once."""
     with _fail_lock:
         for k in [k for k in _fails if k[1] == "u:" + username]:
             del _fails[k]
@@ -777,8 +1033,9 @@ class App(LibraryMixin):
         self.db_path = os.path.join(data_dir, "neon-core.db")
         self.db = init_db(self.db_path, music_dir)
         self.db_lock = threading.Lock()
-        self.pwkey = load_password_key(data_dir, self.db)
-        log.info("password key: %s", self.pwkey.source)
+        with self.db_lock:
+            migrate_password_hashes(self.db, data_dir)   # schema v6: SystemExit if it cannot
+        self.verified = VerifiedCache()
         self._bootstrap_user()
         self.scanner = scanner.Scanner(self.db_path)
 
@@ -819,8 +1076,8 @@ class App(LibraryMixin):
                             "(create the first admin), or run migrate_navidrome.py")
                 return
             name = os.environ.get("NEONCORE_USERNAME", "admin")
-            self.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
-                            'VALUES (?, ?, 1, ?)', (name, self.pwkey.seal(pw), int(time.time())))
+            self.db.execute('INSERT INTO "user"(username, password_hash, is_admin, created) '
+                            'VALUES (?, ?, 1, ?)', (name, hash_password(pw), int(time.time())))
             log.info("created user %r from NEONCORE_PASSWORD", name)
 
     def meta(self, k, default=""):
@@ -848,59 +1105,131 @@ class App(LibraryMixin):
             return r
         if not u:
             raise ApiError(10, "Required parameter is missing: u")
-        t, s, pw = p.get("t"), p.get("s"), p.get("p")
-        if t is not None and s is None:
-            raise ApiError(10, "Required parameter is missing: s")
-        if t is None and pw is None:
+        pw = p.get("p")
+        if pw is None:
+            if p.get("t") is not None or p.get("s") is not None:
+                # Token auth needs the plaintext on the server (t = md5(password + s)); passwords are
+                # stored one-way (SPEC §6.4). Code 41 makes clients fall back to p= (plaintext auth).
+                raise ApiError(41, "Token authentication not supported for LDAP users")
             raise ApiError(10, "Required parameter is missing: p")
-        key = (ip, "u:" + u)
-        if _throttled(key):
+        if login_blocked(u, ip):
             raise ApiError(40, "Wrong username or password")
+        if pw.startswith("enc:"):
+            try:
+                pw = bytes.fromhex(pw[4:]).decode("utf-8")
+            except ValueError:
+                pw = None
         with self.db_lock:
             row = self.db.execute('SELECT * FROM "user" WHERE username=?', (u,)).fetchone()
         ok = False
-        plain = None
-        if row is not None and row["password_enc"]:
-            try:
-                plain = self.pwkey.open(row["password_enc"])
-            except ValueError:
-                log.error("password of user %r does not decrypt with the configured key", u)
-        if row is not None:
-            if t is not None:
-                if plain is not None:
-                    want = hashlib.md5((plain + s).encode()).hexdigest()
-                    ok = hmac.compare_digest(want, t.lower())
+        if pw is not None:
+            if row is None:
+                verify_password(_dummy_hash(), pw)      # same cost as a real check: no user enumeration
             else:
-                if pw.startswith("enc:"):
-                    try:
-                        pw = bytes.fromhex(pw[4:]).decode("utf-8")
-                    except ValueError:
-                        pw = None
-                if pw is not None:
-                    ok = plain is not None and self.password_matches(row, pw, plain)
-                    if not ok:  # API key as password
-                        h = hashlib.sha256(pw.encode()).hexdigest()
-                        with self.db_lock:
-                            ok = self.db.execute(
-                                "SELECT 1 FROM api_key WHERE key_sha256=? AND user_id=? "
-                                "AND revoked IS NULL", (h, row["id"])).fetchone() is not None
+                ok = self.password_matches(row, pw)
+                if not ok:  # API key as password
+                    h = hashlib.sha256(pw.encode()).hexdigest()
+                    with self.db_lock:
+                        ok = self.db.execute(
+                            "SELECT 1 FROM api_key WHERE key_sha256=? AND user_id=? "
+                            "AND revoked IS NULL", (h, row["id"])).fetchone() is not None
         if not ok:
-            _record_fail(key)
+            login_failed(u, ip)
             raise ApiError(40, "Wrong username or password")
         return row
 
-    def password_matches(self, row, candidate, plain=None):
-        """The login path's key check: open password_enc with the configured key and compare in
-        constant time. Used by authenticate() and by the change-password verification."""
-        if plain is None:
-            if not row["password_enc"]:
-                return False
-            try:
-                plain = self.pwkey.open(row["password_enc"])
-            except ValueError:
-                log.error("password of user %r does not decrypt with the configured key", row["username"])
-                return False
-        return hmac.compare_digest(plain.encode(), candidate.encode())
+    def password_matches(self, row, candidate):
+        """The login path's password check: scrypt-verify `candidate` against row["password_hash"]
+        (constant-time). A verified pair is cached (keyed by a keyed hash of the candidate) while the
+        stored hash is unchanged. Used by authenticate(), /api/login and change-password."""
+        stored = row["password_hash"]
+        if not stored or not isinstance(candidate, str):
+            return False
+        if self.verified.hit(row["id"], candidate, stored):
+            return True
+        if verify_password(stored, candidate):
+            self.verified.add(row["id"], candidate, stored)
+            return True
+        return False
+
+    def login(self, body, ip):
+        """POST /api/login: verify {username, password} (same lockout as Subsonic auth).
+        Returns the user row; the caller mints the session."""
+        if not isinstance(body, dict):
+            raise ApiError(0, 'body must be {"username": "...", "password": "..."}')
+        u, pw = body.get("username"), body.get("password")
+        if not isinstance(u, str) or not u or not isinstance(pw, str) or not pw:
+            raise ApiError(10, "username and password are required")
+        if login_blocked(u, ip):
+            raise ApiError(40, "Wrong username or password")
+        row = self._user_row(u)
+        if row is None:
+            verify_password(_dummy_hash(), pw)
+        if row is None or not self.password_matches(row, pw):
+            login_failed(u, ip)
+            raise ApiError(40, "Wrong username or password")
+        log.info("auth: %r signed in (web session) from %s", u, ip)
+        return row
+
+    # --- first-party web sessions (SPEC §6.11) ----------------------------
+    def create_session(self, user_id, user_agent=""):
+        """Mint a session; returns the cookie value. Only its sha256 is stored. Sweeps expired rows."""
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.db_lock, self.db:
+            self.db.execute("DELETE FROM session WHERE expires <= ?", (now,))
+            self.db.execute("INSERT INTO session(token_sha256, user_id, created, expires, last_seen, user_agent) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", (_sha256(token), user_id, now,
+                                                         now + SESSION_TTL_S, now, (user_agent or "")[:256]))
+        return token
+
+    def resolve_session(self, token):
+        """The user row for a valid session cookie value, else None. Sliding expiry: each use (at most
+        once a minute) moves `expires` to now + SESSION_TTL_S, capped at created + SESSION_MAX_S.
+        The row is re-read every time, so the cookie never carries more than the user row says."""
+        if not token or len(token) > 128:
+            return None
+        h = _sha256(token)
+        now = int(time.time())
+        with self.db_lock, self.db:
+            s = self.db.execute("SELECT user_id, created, expires, last_seen FROM session WHERE token_sha256 = ?",
+                                (h,)).fetchone()
+            if s is None:
+                return None
+            if s["expires"] <= now:
+                self.db.execute("DELETE FROM session WHERE token_sha256 = ?", (h,))
+                return None
+            if s["last_seen"] is None or now - s["last_seen"] >= 60:
+                self.db.execute("UPDATE session SET last_seen = ?, expires = ? WHERE token_sha256 = ?",
+                                (now, min(now + SESSION_TTL_S, s["created"] + SESSION_MAX_S), h))
+            return self.db.execute('SELECT * FROM "user" WHERE id = ?', (s["user_id"],)).fetchone()
+
+    def session_expires(self, token):
+        with self.db_lock:
+            r = self.db.execute("SELECT expires FROM session WHERE token_sha256 = ?", (_sha256(token),)).fetchone()
+        return r[0] if r else 0
+
+    def delete_session(self, token):
+        with self.db_lock, self.db:
+            self.db.execute("DELETE FROM session WHERE token_sha256 = ?", (_sha256(token),))
+
+    def revoke_sessions(self, username, keep_token=None):
+        """Sign out every web session of `username` (except `keep_token`): after a password change."""
+        keep = _sha256(keep_token) if keep_token else ""
+        with self.db_lock, self.db:
+            self.db.execute('DELETE FROM session WHERE token_sha256 <> ? AND user_id = '
+                            '(SELECT id FROM "user" WHERE username = ?)', (keep, username))
+
+    def authenticate_request(self, p, ip, cookie_token):
+        """Auth precedence for /api/ and /rest/: a valid session cookie → that user; else the
+        credentials in the request (u/p, apiKey). Returns (user_row, via_cookie)."""
+        if cookie_token:
+            row = self.resolve_session(cookie_token)
+            if row is not None:
+                return row, True
+            if not any(k in p for k in ("u", "apiKey")):
+                raise ApiError(40, "Your session has expired or was signed out: sign in again")
+        return self.authenticate(p, ip), False
 
     # --- profile, preferences, avatar (SPEC §2.12, §6.7) ----------------
     def _user_row(self, username):
@@ -963,30 +1292,34 @@ class App(LibraryMixin):
         log.info("profile of %s updated: %s", user["username"], sorted(sets))
         return self.profile_doc(user["username"])
 
-    def set_password(self, username, new_password, by):
-        """Seal and store a new password for `username`, then clear that user's throttle."""
+    def set_password(self, username, new_password, by, keep_session=None):
+        """Hash and store a new password for `username`, sign out that user's other web sessions
+        (all but `keep_session`), then clear that user's throttle."""
         validate_new_password(new_password)
-        sealed = self.pwkey.seal(new_password)
+        hashed = hash_password(new_password)
         with self.db_lock, self.db:
-            n = self.db.execute('UPDATE "user" SET password_enc = ? WHERE username = ?',
-                                (sealed, username)).rowcount
+            n = self.db.execute('UPDATE "user" SET password_hash = ?, password_enc = NULL WHERE username = ?',
+                                (hashed, username)).rowcount
         if not n:
             raise ApiError(70, "User not found")
+        self.revoke_sessions(username, keep_session)
         clear_throttle(username)
         log.info("password of %s changed by %s", username, by)
 
-    def change_own_password(self, user, body, ip):
+    def change_own_password(self, user, body, ip, keep_session=None):
         if not isinstance(body, dict):
             raise ApiError(0, 'body must be {"currentPassword": "...", "newPassword": "..."}')
         cur, new = body.get("currentPassword"), body.get("newPassword")
         if not isinstance(cur, str) or not cur:
             raise ApiError(0, "currentPassword is required")
         validate_new_password(new)
+        if login_blocked(user["username"], ip):
+            raise ApiError(40, "Wrong username or password")
         row = self._user_row(user["username"])
         if row is None or not self.password_matches(row, cur):
-            _record_fail((ip, "u:" + user["username"]))   # same throttle as a failed login
+            login_failed(user["username"], ip)   # same throttle and lockout as a failed login
             raise ApiError(0, "current password is incorrect")
-        self.set_password(user["username"], new, user["username"])
+        self.set_password(user["username"], new, user["username"], keep_session)
         return {"ok": True}
 
     def set_avatar(self, user, body):
@@ -1167,7 +1500,7 @@ class App(LibraryMixin):
     @staticmethod
     def _user_json(r):
         return {"username": r["username"], "name": r["name"], "email": r["email"],
-                "isAdmin": bool(r["is_admin"]), "hasPassword": bool(r["password_enc"]),
+                "isAdmin": bool(r["is_admin"]), "hasPassword": bool(r["password_hash"]),
                 "created": iso(r["created"])}
 
     def list_users(self):
@@ -1228,7 +1561,7 @@ class App(LibraryMixin):
             raise ApiError(0, f"password must be at least {MIN_PASSWORD_LEN} characters")
         if "passwordConfirm" in body and body["passwordConfirm"] != password:
             raise ApiError(0, "password and confirmation do not match")
-        sealed = self.pwkey.seal(password)
+        hashed = hash_password(password)
         with self.db_lock:
             if self.db.in_transaction:
                 self.db.commit()
@@ -1238,8 +1571,8 @@ class App(LibraryMixin):
                 done = self.db.execute("SELECT v FROM meta WHERE k = 'onboarding_done'").fetchone()
                 if n or (done and done[0]):
                     raise ApiError(50, "onboarding is closed: a user already exists")
-                self.db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) '
-                                'VALUES (?, ?, 1, ?)', (username, sealed, int(time.time())))
+                self.db.execute('INSERT INTO "user"(username, password_hash, is_admin, created) '
+                                'VALUES (?, ?, 1, ?)', (username, hashed, int(time.time())))
                 self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('onboarding_done', ?)",
                                 (str(int(time.time())),))
                 self.db.commit()
@@ -1293,7 +1626,36 @@ def replay_gain_object(tags, computed, source="computed", enabled=True):
 MIN_PASSWORD_LEN = 8
 NO_AUTH = {"getOpenSubsonicExtensions"}
 
-API_HTTP_STATUS = {10: 401, 40: 401, 43: 401, 44: 401, 50: 403, 70: 404, 0: 400}
+API_HTTP_STATUS = {10: 401, 40: 401, 41: 401, 43: 401, 44: 401, 50: 403, 70: 404, 0: 400}
+
+# --- web sessions (SPEC §6.11) ---------------------------------------------
+SESSION_COOKIE = "neon_session"
+SESSION_TTL_S = 30 * 86400          # sliding: refreshed on use
+SESSION_MAX_S = 90 * 86400          # absolute cap from creation
+CSRF_HEADER = "X-Neon-Session"      # required (value "1") on cookie-authenticated state changes
+# Subsonic endpoints that change state: with cookie auth they need CSRF_HEADER like /api/ writes.
+REST_WRITES = {"star", "unstar", "setRating", "scrobble", "changePassword", "startScan",
+               "createPlaylist", "updatePlaylist", "deletePlaylist", "savePlayQueue",
+               "savePlayQueueByIndex", "createBookmark", "deleteBookmark", "reportPlayback",
+               "createInternetRadioStation", "updateInternetRadioStation", "deleteInternetRadioStation",
+               "createShare", "updateShare", "deleteShare", "jukeboxControl"}
+
+
+def _sha256(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def cookie_value(header, name=SESSION_COOKIE):
+    """The first `name` value in a Cookie header (no SimpleCookie: it rejects whole headers on
+    one odd cookie from another app on the same host). Only URL-safe base64 is accepted."""
+    for part in (header or "").split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k == name:
+            v = v.strip().strip('"')
+            if 16 <= len(v) <= 128 and all(c.isalnum() or c in "-_" for c in v):
+                return v
+            return None
+    return None
 
 
 _REDACT = __import__("re").compile(r"(?i)([?&](?:p|t|s|apiKey|password)=)[^&\s\"]*")
@@ -1485,10 +1847,12 @@ class Handler(BaseHTTPRequestHandler):
                 break
             n -= len(chunk)
 
-    def _json(self, status, obj):
+    def _json(self, status, obj, headers=None):
         data = json.dumps(obj).encode()
         self.send_response(status)
         self._cors()
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -1519,16 +1883,25 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state" and m == "GET":
                 return self._json(200, self.app.public_state())
             if path == "/api/onboarding" and m == "POST":
-                return self._json(200, self.app.onboard(body))
+                doc = self.app.onboard(body)
+                row = self.app._user_row(doc["username"])     # signed in as the new admin at once
+                token = self.app.create_session(row["id"], self.headers.get("User-Agent", ""))
+                return self._json(200, doc, {"Set-Cookie": self._session_cookie(token, SESSION_TTL_S),
+                                             "Cache-Control": "no-store"})
+            if path in ("/api/login", "/api/logout", "/api/session"):
+                return self._session_route(m, path, body)
             no_users = self.app.user_count() == 0
             if path == "/api/browse" and m == "GET" and no_users:
                 return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
-            if not any(k in p for k in ("u", "apiKey")):
-                raise ApiError(10, "Required parameter is missing: u (or apiKey)")
-            user = self.app.authenticate(p, self.client_address[0])
+            tok = self._cookie_token()
+            if not tok and not any(k in p for k in ("u", "apiKey")):
+                raise ApiError(10, "Required parameter is missing: u (or apiKey), or sign in")
+            user, via_cookie = self.app.authenticate_request(p, self.client_address[0], tok)
+            if via_cookie and m not in ("GET", "HEAD"):
+                self._require_csrf_header()
             # self-service tier: any signed-in user, acting on their own account only
             if path in SELF_SERVICE_PATHS or path.startswith("/api/avatar/"):
-                return self._self_service(m, path, body, user)
+                return self._self_service(m, path, body, user, tok if via_cookie else None)
             if not user["is_admin"]:
                 raise ApiError(50, "User not authorized: admin only")
             if path == "/api/browse" and m == "GET":
@@ -1558,7 +1931,55 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("error in %s %s", self.command, path)
             return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
 
-    def _self_service(self, m, path, body, user):
+    # --- web sessions (SPEC §6.11) ---------------------------------------
+    def _cookie_token(self):
+        return cookie_value(self.headers.get("Cookie"))
+
+    def _is_tls(self):
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        return proto == "https" or hasattr(self.connection, "getpeercert")
+
+    def _session_cookie(self, value, max_age):
+        parts = [f"{SESSION_COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/", f"Max-Age={int(max_age)}"]
+        if self._is_tls():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _require_csrf_header(self):
+        """Cookie-authenticated state changes need X-Neon-Session: 1. A cross-site page cannot set a
+        custom header without a CORS preflight, which this server never grants with credentials."""
+        if (self.headers.get(CSRF_HEADER) or "").strip() != "1":
+            raise ApiError(50, f"missing {CSRF_HEADER}: 1 header (required on cookie-authenticated changes)")
+
+    def _session_route(self, m, path, body):
+        app, ip = self.app, self.client_address[0]
+        nostore = {"Cache-Control": "no-store"}
+        tok = self._cookie_token()
+        if path == "/api/login" and m == "POST":
+            row = app.login(body, ip)
+            if tok:                                    # replacing a session: drop the old row
+                app.delete_session(tok)
+            token = app.create_session(row["id"], self.headers.get("User-Agent", ""))
+            return self._json(200, app.profile_doc(row["username"]),
+                              {"Set-Cookie": self._session_cookie(token, SESSION_TTL_S), **nostore})
+        if path == "/api/session" and m in ("GET", "HEAD"):
+            row = app.resolve_session(tok) if tok else None
+            if row is None:
+                hdr = {"Set-Cookie": self._session_cookie("", 0), **nostore} if tok else nostore
+                return self._json(401, {"error": {"code": 40, "message": "not signed in"}}, hdr)
+            left = max(0, app.session_expires(tok) - int(time.time()))   # re-send: the browser slides too
+            return self._json(200, app.profile_doc(row["username"]),
+                              {"Set-Cookie": self._session_cookie(tok, left), **nostore})
+        if path == "/api/logout" and m == "POST":
+            row = app.resolve_session(tok) if tok else None
+            if row is not None:
+                self._require_csrf_header()
+                app.delete_session(tok)
+                log.info("auth: %r signed out (web session)", row["username"])
+            return self._json(200, {"ok": True}, {"Set-Cookie": self._session_cookie("", 0), **nostore})
+        return self._json(405, {"error": {"code": 0, "message": f"{m} is not allowed on {path}"}})
+
+    def _self_service(self, m, path, body, user, session_token=None):
         app = self.app
         if path.startswith("/api/avatar/") and m in ("GET", "HEAD"):
             from urllib.parse import unquote
@@ -1573,8 +1994,8 @@ class Handler(BaseHTTPRequestHandler):
             if m == "GET":
                 return self._json(200, app.profile_doc(user["username"]))
             return self._json(200, app.put_profile(user, body))
-        if path == "/api/profile/password":
-            return self._json(200, app.change_own_password(user, body, self.client_address[0]))
+        if path == "/api/profile/password":   # keeps the session that made the change, ends the others
+            return self._json(200, app.change_own_password(user, body, self.client_address[0], session_token))
         if m == "POST":
             return self._json(200, app.set_avatar(user, body))
         return self._json(200, app.delete_avatar(user))
@@ -1631,7 +2052,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(10, f"Required parameter is missing: {req}")
             if name in TIER_C:  # status before credentials (SPEC §4.6)
                 return self._status_only(TIER_C[name])
-            user = self.app.authenticate(p, self.client_address[0])
+            # a valid neon_session cookie (the first-party web client) stands in for u/p (SPEC §6.11)
+            user, via_cookie = self.app.authenticate_request(p, self.client_address[0], self._cookie_token())
+            if via_cookie and name in REST_WRITES:
+                self._require_csrf_header()
             if name in DISABLED or name in NOT_YET:
                 return self._status_only(501)
             if name in library.BINARY or name in CORE_BINARY:   # stream / getCoverArt / getAvatar
@@ -1646,19 +2070,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(envelope(error=ApiError(0, f"internal error: {e}")), p)
 
 
-def cli_reset_password(data_dir, music_dir, username=None, stream=None):
-    """`neon_core.py --reset-password [username]`: no login needed (SPEC §6.9). Opens the DB
-    directly with the configured password key, prints the block to stdout, and also to the
-    server process's stdout (/proc/1/fd/1) when run with `docker exec`, so it lands in
-    `docker logs neon-core` too. Returns the process exit code."""
+def _cli_db(data_dir, music_dir):
     db_path = os.path.join(data_dir, "neon-core.db")
     if not os.path.exists(db_path):
-        print(f"no database at {db_path}; nothing to reset. Open the web UI to onboard.", file=sys.stderr)
+        print(f"no database at {db_path}. Open the web UI to onboard.", file=sys.stderr)
+        return None
+    return init_db(db_path, music_dir)
+
+
+def cli_reset_password(data_dir, music_dir, username=None, stream=None):
+    """`neon_core.py --reset-password [username]` (alias `user reset-password`): no login needed
+    (SPEC §6.9). Opens the DB directly, stores a scrypt hash of a fresh random password, prints the
+    block to stdout, and also to the server process's stdout (/proc/1/fd/1) when run with
+    `docker exec`, so it lands in `docker logs neon-core` too. Returns the process exit code.
+    Works even when the legacy password key is lost: the other rows are left for the migration."""
+    conn = _cli_db(data_dir, music_dir)
+    if conn is None:
         return 2
-    conn = init_db(db_path, music_dir)
-    pk = load_password_key(data_dir, conn)
     try:
-        name, pw = reset_password(conn, pk, username)
+        migrate_password_hashes(conn, data_dir, require_key=False)
+        name, pw = reset_password(conn, username)
     except LookupError as e:
         print(f"reset failed: {e}. With no users at all, open the web UI to onboard.", file=sys.stderr)
         return 1
@@ -1675,12 +2106,76 @@ def cli_reset_password(data_dir, music_dir, username=None, stream=None):
     return 0
 
 
+def cli_set_password(data_dir, music_dir, username, password=None):
+    """`neon_core.py user set-password USERNAME`: read the new password (twice from a terminal, else
+    one line of stdin), store its scrypt hash, sign out the user's web sessions. Never echoed."""
+    if password is None:
+        if sys.stdin.isatty():
+            import getpass
+            password = getpass.getpass(f"new password for {username}: ")
+            if getpass.getpass("again: ") != password:
+                print("the passwords do not match; nothing changed", file=sys.stderr)
+                return 1
+        else:
+            password = sys.stdin.readline().rstrip("\r\n")
+    try:
+        validate_new_password(password)
+    except ApiError as e:
+        print(f"refused: {e.message}", file=sys.stderr)
+        return 1
+    conn = _cli_db(data_dir, music_dir)
+    if conn is None:
+        return 2
+    try:
+        migrate_password_hashes(conn, data_dir, require_key=False)
+        with conn:
+            row = conn.execute('SELECT id FROM "user" WHERE username = ?', (username,)).fetchone()
+            if row is None:
+                print(f"no user {username!r}", file=sys.stderr)
+                return 1
+            conn.execute('UPDATE "user" SET password_hash = ?, password_enc = NULL WHERE id = ?',
+                         (hash_password(password), row[0]))
+            conn.execute("DELETE FROM session WHERE user_id = ?", (row[0],))
+    finally:
+        conn.close()
+    clear_throttle(username)
+    print(f"password of {username} set (stored as a one-way scrypt hash)")
+    return 0
+
+
+def cli_migrate_hashes(data_dir, music_dir, dry_run=False):
+    """`neon_core.py migrate-hashes [--dry-run]`: the startup migration, on demand (SPEC §6.4)."""
+    db_path = os.path.join(data_dir, "neon-core.db")
+    if not os.path.exists(db_path):
+        print(f"no database at {db_path}; nothing to migrate", file=sys.stderr)
+        return 2
+    conn = connect(db_path) if dry_run else init_db(db_path, music_dir)   # dry run: no schema change
+    try:
+        n = migrate_password_hashes(conn, data_dir, dry_run=dry_run, out=print)
+    finally:
+        conn.close()
+    if not n:
+        print("nothing to migrate: every password is already a one-way hash")
+    return 0
+
+
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(description="Neon-Core server")
+    ap = argparse.ArgumentParser(description="Neon-Core server",
+                                 epilog="With no command: run the server.")
     ap.add_argument("--reset-password", nargs="?", const="", metavar="USERNAME",
                     help="set a new random password for USERNAME (default: the first admin), "
                          "print it to stdout, and exit. Needs no login.")
+    sub = ap.add_subparsers(dest="cmd")
+    up = sub.add_parser("user", help="user accounts (console, no login needed)")
+    usub = up.add_subparsers(dest="ucmd", required=True)
+    sp = usub.add_parser("set-password", help="set USERNAME's password (read from the terminal or stdin)")
+    sp.add_argument("username")
+    rp = usub.add_parser("reset-password", help="same as --reset-password")
+    rp.add_argument("username", nargs="?")
+    mh = sub.add_parser("migrate-hashes", help="turn legacy encrypted passwords into scrypt hashes "
+                                               "(also runs automatically at startup)")
+    mh.add_argument("--dry-run", action="store_true", help="report only; write nothing")
     args = ap.parse_args(argv)
     logging.basicConfig(level=os.environ.get("NEON_CORE_LOGLEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1688,6 +2183,12 @@ def main(argv=None):
     data = os.path.abspath(os.environ.get("NEON_CORE_DATA", "/data"))
     if args.reset_password is not None:
         return cli_reset_password(data, music, args.reset_password or None)
+    if args.cmd == "user" and args.ucmd == "reset-password":
+        return cli_reset_password(data, music, args.username or None)
+    if args.cmd == "user" and args.ucmd == "set-password":
+        return cli_set_password(data, music, args.username)
+    if args.cmd == "migrate-hashes":
+        return cli_migrate_hashes(data, music, args.dry_run)
     port = int(os.environ.get("NEON_CORE_PORT", "4533"))
     os.makedirs(data, exist_ok=True)
     log.info("neon-core %s starting", SERVER_VERSION)

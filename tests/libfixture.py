@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import library  # noqa: E402
+import neon_core  # noqa: E402
 import scanner  # noqa: E402
 from scanner import OK, index_letter, make_id  # noqa: E402
 
@@ -77,12 +78,22 @@ def file_bytes(size):
     return bytes((i * 7 + 3) % 251 for i in range(size))
 
 
+_HASHES = {}
+
+
+def fixture_hash(password):
+    """scrypt at n=2^10: verifies like a default-cost hash (parameters are in the string), faster."""
+    if password not in _HASHES:
+        _HASHES[password] = neon_core.hash_password(password, n=1024)
+    return _HASHES[password]
+
+
 def build(app, lib_dir, now=10_000):
     db = app.db
     with app.db_lock, db:
         for name in (USER, OTHER):
-            db.execute('INSERT INTO "user"(username, password_enc, is_admin, created) VALUES (?, ?, ?, ?)',
-                       (name, app.pwkey.seal(PASSWORD), int(name == USER), now))
+            db.execute('INSERT INTO "user"(username, password_hash, is_admin, created) VALUES (?, ?, ?, ?)',
+                       (name, fixture_hash(PASSWORD), int(name == USER), now))
         uid = db.execute('SELECT id FROM "user" WHERE username = ?', (USER,)).fetchone()[0]
         kid = db.execute('SELECT id FROM "user" WHERE username = ?', (OTHER,)).fetchone()[0]
         db.execute("UPDATE music_folder SET path = ? WHERE id = 1", (lib_dir,))

@@ -24,9 +24,10 @@ None of the six consumers is edited at any point.
 
 - `/mnt/music/navidrome-data` belongs to Navidrome. **Nothing in this runbook writes to it.** It is only ever
   mounted `:ro` or read with `cp`. It is the rollback.
-- `/mnt/music/neon-core-data` holds Neon-Core's `neon-core.db` (mode 0600). It holds every user's password,
-  AES-256-GCM encrypted under `NEON_CORE_PASSWORD_KEY` (SPEC §6.4). If that variable is unset, the key is the file
-  `password.key` in the same directory, created on first start.
+- `/mnt/music/neon-core-data` holds Neon-Core's `neon-core.db` (mode 0600). Since schema v6 it stores every user's
+  password as a one-way **scrypt hash** (SPEC §6.4): a copy of the directory reveals no password. Older installs
+  kept them AES-256-GCM encrypted under `NEON_CORE_PASSWORD_KEY` or the file `password.key` here; §7 covers the
+  one-time, automatic migration, after which that key is obsolete and is deleted.
 - `/mnt/music/media` is mounted read-only into Neon-Core.
 
 **Where things run on the docker host.**
@@ -78,17 +79,9 @@ grep -s NEON_CORE_PORT .env                # expect no output, or NEON_CORE_PORT
 # 1. Neon-Core's own data dir (never navidrome-data)
 sudo install -d -m 0700 /mnt/music/neon-core-data
 
-# 1a. Neon-Core's password key: a real secret, set ONCE, before the first migration.
-#     Every user's password is encrypted under it. Changing it later locks everyone out,
-#     and Neon-Core refuses to start with a different key (SPEC §6.4). Generate it:
-python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
-#     Put the value in the Dockhand UI → neontune stack → environment as NEON_CORE_PASSWORD_KEY
-#     (compose.yaml passes it into the container). Keep it out of git and keep a copy in your
-#     password manager: without it, neon-core.db's passwords cannot be read. If you leave it
-#     unset, Neon-Core uses /mnt/music/neon-core-data/password.key instead. That works, but
-#     anyone who copies the whole data dir then has every password.
-#     For the hand-run `docker compose run` below, export the same value in your shell first:
-read -rs -p "NEON_CORE_PASSWORD_KEY: " NEON_CORE_PASSWORD_KEY; echo; export NEON_CORE_PASSWORD_KEY
+# 1a. No password key is needed any more (schema v6, SPEC §6.4): the migration stores one-way
+#     scrypt hashes and Neon-Core never creates a key. Leave NEON_CORE_PASSWORD_KEY unset for a
+#     fresh migration. (It matters only to an install that predates v6: see §7.)
 
 # 2. Deploy the stack with Dockhand. Hand-run `docker compose build/up` is not the deploy path.
 #    In the Dockhand UI, open the neontune stack:
@@ -109,9 +102,9 @@ docker compose run --rm --no-deps \
 
 #    Then for real. This imports ALL Navidrome users (today: 5, two of them admins), each with
 #    their own stars, play counts, scrobbles and playlists. Passwords are decrypted from Navidrome
-#    (default key; this deployment sets no ND_PASSWORDENCRYPTIONKEY) and re-encrypted under
-#    NEON_CORE_PASSWORD_KEY. Nobody needs a password reset. The report's PASSWORD ROUND TRIP
-#    section must say True on every line, and it prints fingerprints only, never a password.
+#    (default key; this deployment sets no ND_PASSWORDENCRYPTIONKEY) and stored as one-way scrypt
+#    hashes. Nobody needs a password reset. The report's PASSWORD ROUND TRIP section must say
+#    "PASSWORD ROUND TRIP True" for every user, and it prints fingerprints only, never a password.
 docker compose run --rm --no-deps \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
@@ -156,7 +149,7 @@ Do not change your main profiles.
 # 1. Stop Navidrome. Its container and its data dir stay exactly as they are.
 docker stop navidrome
 
-# 2. Final migration, from a consistent DB (Navidrome is stopped now). Same NEON_CORE_PASSWORD_KEY as in §1.
+# 2. Final migration, from a consistent DB (Navidrome is stopped now). No key needed (§1a).
 docker compose run --rm --no-deps \
   -v /mnt/music/navidrome-data:/nd:ro \
   neon-core python3 /app/migrate_navidrome.py --source /nd/navidrome.db --target /data/neon-core.db
@@ -200,15 +193,17 @@ To go forward again after a rollback, repeat §2.
 
 ## 4. Verify
 
-Set the target first. Credentials use the same token scheme as neontune (`t = md5(password + salt)`):
+Set the target first. Neon-Core refuses Subsonic token auth (`t`/`s`) with **error 41** (SPEC §6.4), so the
+checks send the password hex-encoded (`p=enc:<hex>`, Subsonic's plaintext form; hex is an encoding, not a secret:
+keep this shell private):
 
 ```sh
 PORT=4534                                  # 4534 in rehearsal, 4533 after cutover
 read -rs -p "admin's existing Navidrome password: " NEONCORE_PASSWORD; echo
 B="http://172.16.16.246:$PORT/rest"
-S=$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')
-T=$(printf '%s' "${NEONCORE_PASSWORD}${S}" | md5sum | cut -d' ' -f1)
-A="u=admin&t=$T&s=$S&v=1.16.1&c=cutover-check&f=json"
+P=$(printf '%s' "${NEONCORE_PASSWORD}" | od -An -tx1 | tr -d ' \n')
+A="u=admin&p=enc:$P&v=1.16.1&c=cutover-check&f=json"
+curl -s "$B/ping?u=admin&t=x&s=y&v=1.16.1&c=cutover-check&f=json"   # error code 41: token auth refused
 ```
 
 **4.1 `getOpenSubsonicExtensions` needs no credentials and returns exactly the 8.**
@@ -251,13 +246,14 @@ albums), a starred track shows its star, a playlist opens with its tracks, a tra
 After cutover, also check the normal saved profile with no change, through nginx at `:8082`.
 
 **4.5 Symfonium syncs without compatibility mode.** Add a server profile at `http://172.16.16.246:$PORT` (after
-cutover: the existing profile, unchanged). Run a full sync. In the server's info screen, check that it
+cutover: the existing profile) with **"Legacy authentication" turned ON** in its server settings: Neon-Core
+refuses token auth (error 41), and Symfonium then sends the password instead. Run a full sync. In the server's info screen, check that it
 is detected as OpenSubsonic and that **"Compatibility mode (very slow sync)" is not shown**. The library count
 must match 4.2, and stars and playlists must be present. If the old profile logged in with a Navidrome API key
 (`nds_…`), it has to log in again with the password: API keys are not migrated (SPEC §10.7).
 
 **4.6 Every migrated user can log in with their existing password.** For each of the five accounts, the
-user (or you, with their password) runs `ping` with their `u`/`t`/`s`. The answer must be `status: ok`. `getScanStatus` must be
+user (or you, with their password) runs `ping` with their `u`/`p`. The answer must be `status: ok`. `getScanStatus` must be
 `ok` for `admin` and `Dad`, and error **50** for `Brady`, `Liam` and `gigatest`. neontune shows its admin bar only to the
 first two.
 
@@ -265,9 +261,9 @@ first two.
 
 ```sh
 API="http://172.16.16.246:$PORT/api"
-curl -s "$API/settings?u=admin&t=$T&s=$S" | python3 -m json.tool | head -20   # 200: settings, schema, users
-curl -s -o /dev/null -w '%{http_code}\n' "$API/settings?u=Brady&t=<brady token>&s=<salt>"  # 403, error.code 50
-curl -s "$API/users?u=admin&t=$T&s=$S"                                          # 5 users with isAdmin
+curl -s "$API/settings?u=admin&p=enc:$P" | python3 -m json.tool | head -20     # 200: settings, schema, users
+curl -s -o /dev/null -w '%{http_code}\n' "$API/settings?u=Brady&p=enc:<brady hex>"  # 403, error.code 50
+curl -s "$API/users?u=admin&p=enc:$P"                                           # 5 users with isAdmin
 ```
 
 **neontune's admin bar should point at these endpoints.** `GET`/`PUT /api/settings` (scan schedule, transcoding on/off,
@@ -364,3 +360,58 @@ output (not verified on real Docker).
 
 Neon-Core has no change-password path yet (`changePassword` returns 501), so despite the block's wording the
 printed password stays in use until one exists. Store it in a password manager.
+
+## 7. Auth v3: passwords become one-way hashes (schema v6)
+
+From schema v6 Neon-Core stores passwords as **scrypt hashes** (SPEC §6.4) and no longer keeps anything a stolen
+`neon-core.db` or backup could turn back into a password. Consequences, in order:
+
+**7.1 The one-time migration is automatic and needs the OLD key once.** At the first start of the v6 image,
+Neon-Core finds rows with `password_enc` (the old AES-GCM values), opens each with the existing key, hashes it,
+and NULLs `password_enc`. Nobody re-enters a password. Keep `NEON_CORE_PASSWORD_KEY` (Dockhand environment) set to
+its ORIGINAL value, or leave `/mnt/music/neon-core-data/password.key` in place, for this one start. The log says:
+
+```
+INFO neon-core: migrated 5 password(s) to scrypt hashes
+INFO neon-core: password.key is no longer needed; delete it after verifying logins (...)
+```
+
+If the key is missing or wrong, Neon-Core **refuses to start** with a message naming the affected users and the
+fix (restore the key and restart). It never starts with everyone locked out. To check first without writing
+anything (the container must be stopped, or use a copy of the DB):
+
+```sh
+docker compose run --rm --no-deps neon-core python3 /app/neon_core.py migrate-hashes --dry-run
+```
+
+`migrate-hashes` (without `--dry-run`) runs the same migration on demand; running it twice is a no-op.
+
+**7.2 Then retire the key.** After every account has signed in once (or §4.6 passes for all five), remove
+`NEON_CORE_PASSWORD_KEY` from the Dockhand environment, redeploy, and delete the key file:
+
+```sh
+sudo rm -f /mnt/music/neon-core-data/password.key
+```
+
+Old backups of `neon-core.db` still contain the encrypted values; they stay readable with that key, so destroy
+the key's copies (password manager entry) only once those backups have aged out or been deleted.
+
+**7.3 Clients.** Subsonic token auth (`t`/`s`) is refused with the standard `Error 41` ("Token authentication not
+supported for LDAP users"). **Symfonium: turn on "Legacy authentication"** in the server profile (§4.5). Apps that
+support the fallback switch to `p=` on their own. API keys (`apiKey`) are unaffected. neontune and the Neon-Core
+web UI sign in with `POST /api/login` and an HttpOnly session cookie (SPEC §6.11); the sidecars (`admin_api`,
+`fp_gate`, `deezer_api`) check admin rights by forwarding that cookie to Neon-Core, so they must be redeployed
+together with neontune.
+
+**7.4 Lockout.** Besides the per-IP throttle (5 failures / 20 s), an account is locked for 60 s after 10 failed
+sign-ins within 5 minutes from any mix of IPs, logged as a WARNING with the username and the latest IP. A
+`--reset-password` (or `user set-password`) clears it. Tunables: `AUTH_FAIL_LIMIT`, `AUTH_FAIL_WINDOW_S`,
+`AUTH_ACCOUNT_FAIL_LIMIT`, `AUTH_ACCOUNT_FAIL_WINDOW_S`, `AUTH_LOCKOUT_S`.
+
+**7.5 Setting a password from the console.** Besides `--reset-password` (random password, printed once):
+
+```sh
+docker exec -i neon-core python3 /app/neon_core.py user set-password Brady   # reads the password from stdin
+```
+
+Either command also works when the old key is lost (that user's encrypted value is simply replaced).

@@ -24,7 +24,8 @@ Endpoints
   GET  /api/downloads         -> persisted download state
   GET  /api/arl/status        -> {"status": "missing"|"valid"|"invalid"|"unknown"}
                                  (no auth; "unknown" = inconclusive check, NOT bad)
-  POST /api/arl               -> body {"arl","u","t","s"} -> {"status": "ok"|"invalid"}
+  POST /api/arl               -> body {"arl"} + neon_session cookie + X-Neon-Session: 1
+                                 (legacy: {"arl","u","t","s"}) -> {"status": "ok"|"invalid"}
                                  (admin only; 403 otherwise)
   POST /api/local-request     -> body {"unique_id"} or {"artist","title"}
   POST /api/deezer-request    -> body {"artist","title","deezer_url"}
@@ -465,14 +466,16 @@ def sync_loop(store, extractor):
 
 # ── Music server (admin check) ──────────────────────────────────────────────────
 
-def subsonic_call(endpoint, u, t, s):
-    """Call a Subsonic endpoint. Returns (status, error_message_or_None)."""
-    query = urllib.parse.urlencode({
-        "u": u, "t": t, "s": s, "v": SUBSONIC_API_VERSION, "c": SUBSONIC_CLIENT, "f": "json",
-    })
-    url = "%s/rest/%s?%s" % (NAVIDROME_URL, endpoint, query)
+def subsonic_call(endpoint, u, t, s, cookie=None):
+    """Call a Subsonic endpoint as the caller: with their session cookie when given, else u/t/s.
+    Returns (status, error_message_or_None)."""
+    q = {"v": SUBSONIC_API_VERSION, "c": SUBSONIC_CLIENT, "f": "json"}
+    if not cookie:
+        q.update(u=u, t=t, s=s)
+    url = "%s/rest/%s?%s" % (NAVIDROME_URL, endpoint, urllib.parse.urlencode(q))
+    req = urllib.request.Request(url, headers={"Cookie": "%s=%s" % (SESSION_COOKIE, cookie)} if cookie else {})
     try:
-        with urllib.request.urlopen(url, timeout=NAVIDROME_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=NAVIDROME_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as e:
         return "error", str(e)
@@ -486,9 +489,30 @@ def subsonic_call(endpoint, u, t, s):
     return status or "error", err.get("message") if isinstance(err, dict) else str(err)
 
 
-def is_admin(u, t, s):
-    status, _ = subsonic_call("getScanStatus", u, t, s)
+def is_admin(u, t, s, cookie=None):
+    status, _ = subsonic_call("getScanStatus", u, t, s, cookie)
     return status == "ok"
+
+
+# The neontune web client signs in to Neon-Core with an HttpOnly session cookie (SPEC §6.11). The
+# browser sends it here too (same origin via nginx); it is forwarded to the music server, which
+# decides. Without it, legacy Subsonic u/t/s are forwarded (works only against Navidrome: Neon-Core
+# refuses token auth with error 41). Cookie-authenticated POSTs must carry X-Neon-Session: 1 (CSRF).
+SESSION_COOKIE = "neon_session"
+
+
+def session_cookie(headers):
+    """The neon_session cookie value from a request's headers, or None."""
+    for part in (headers.get("Cookie") or "").split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k == SESSION_COOKIE:
+            v = v.strip()
+            return v if 16 <= len(v) <= 128 and all(c.isalnum() or c in "-_" for c in v) else None
+    return None
+
+
+def csrf_ok(headers):
+    return (headers.get("X-Neon-Session") or "").strip() == "1"
 
 
 # ── ARL lifecycle ────────────────────────────────────────────────────────────
@@ -1565,12 +1589,19 @@ class Handler(BaseHTTPRequestHandler):
     def _post_arl(self, data):
         # Admin first: nothing about the ARL is looked at until the server has
         # confirmed these Subsonic credentials belong to an admin.
+        cookie = session_cookie(self.headers)
         u, t, s = data.get("u"), data.get("t"), data.get("s")
-        if not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
+        if cookie:
+            if not csrf_ok(self.headers):
+                log("DENY   ARL update: cookie without X-Neon-Session header")
+                self._error(403, "admin required")
+                return
+            u = u if isinstance(u, str) and u else "(session)"
+        elif not (isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s):
             log("DENY   ARL update: no credentials")
             self._error(403, "admin required")
             return
-        if not is_admin(u, t, s):
+        if not is_admin(u, t, s, cookie):
             log("DENY   ARL update user=%r: admin required" % u)
             self._error(403, "admin required")
             return

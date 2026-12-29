@@ -2093,8 +2093,8 @@ const state = {
   serverUrl: window.location.origin, // always this app's own server, same-origin via the nginx /rest/ proxy
   profile: null, // GET /neon-api/profile of the signed-in user (name, email, avatar, prefs)
   prefs: { max_bitrate: 0, replaygain: true, private_listening: false }, // the user's server-side prefs
-  auth: null, // signed-in user: { username, salt, token }
-  isAdmin: false, // re-derived every session from getScanStatus; never persisted
+  auth: null, // signed-in user: { username } (display only; the credential is the HttpOnly session cookie)
+  isAdmin: false, // from the server's user doc at each sign-in / session check; never persisted
   arlStatus: 'unknown', // last Deezer ARL status; drives the genre-browser gate (only 'valid' = Connected)
   dzHot: { tracks: [], next: 0, genre: null, busy: false }, // Deezer HOT chart (session only, never persisted)
   dzDecades: [], // Deezer genre decade filter: selected decade start years (session only, not persisted)
@@ -2327,52 +2327,16 @@ document.addEventListener('touchstart', () => primeAudio(), { once: true });
 <script>
 /* ── Music server API (Subsonic) ── */
 
-// Subsonic token auth needs MD5, which browsers don't provide (crypto.subtle has
-// no MD5, and is unavailable on plain http:// pages).
-function md5(str) {
-  const bytes = new TextEncoder().encode(str);
-  const n = bytes.length;
-  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
-  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
-  words[n >> 2] |= 0x80 << ((n % 4) * 8);
-  words[words.length - 2] = n * 8;
-  const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
-  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-  for (let off = 0; off < words.length; off += 16) {
-    let a = a0, b = b0, c = c0, d = d0;
-    for (let i = 0; i < 64; i++) {
-      const round = i >> 4;
-      let f, g;
-      if (round === 0)      { f = (b & c) | (~b & d); g = i; }
-      else if (round === 1) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
-      else if (round === 2) { f = b ^ c ^ d;          g = (3 * i + 5) % 16; }
-      else                  { f = c ^ (b | ~d);       g = (7 * i) % 16; }
-      const k = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
-      const sum = (a + f + k + words[off + g]) | 0;
-      const s = shifts[round][i % 4];
-      a = d; d = c; c = b;
-      b = (b + ((sum << s) | (sum >>> (32 - s)))) | 0;
-    }
-    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
-  }
-  return Array.from(new Uint8Array(new Uint32Array([a0, b0, c0, d0]).buffer))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-}
-function makeAuth(username, password) {
-  const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-  return { username: username, salt: salt, token: md5(password + salt) };
-}
+// Auth rides an HttpOnly session cookie (neon_session) that Neon-Core sets at sign-in
+// (POST /neon-api/login). The browser sends it on every same-origin request (/rest/, /neon-api/,
+// the sidecars); page scripts cannot read it, and nothing secret is kept in localStorage.
+// X-Neon-Session: 1 goes on every request: the server requires it on cookie-authenticated
+// changes (a cross-site page cannot set it), and it is harmless on reads.
+const SESSION_HDR = { 'X-Neon-Session': '1' };
 
-// Every request is made as the signed-in user, so the server returns that
-// user's favorites, playlists and play counts.
 function apiUrl(endpoint) {
   const sep = endpoint.includes('?') ? '&' : '?';
-  let url = state.serverUrl.replace(/\/+$/, '') + '/rest/' + endpoint + sep + 'v=1.16.1&c=cyberpunk-client';
-  if (state.auth) {
-    url += '&u=' + encodeURIComponent(state.auth.username) + '&t=' + state.auth.token + '&s=' + state.auth.salt;
-  }
-  return url;
+  return state.serverUrl.replace(/\/+$/, '') + '/rest/' + endpoint + sep + 'v=1.16.1&c=cyberpunk-client';
 }
 function navUrl(endpoint) {
   return apiUrl(endpoint) + '&f=json';
@@ -2385,16 +2349,12 @@ function streamUrl(songId) {
   const br = Math.max(0, parseInt(state.prefs.max_bitrate, 10) || 0);
   return apiUrl('stream?id=' + encodeURIComponent(songId) + '&maxBitRate=' + br);
 }
-// The server's own JSON API (profile), through the nginx /neon-api/ -> /api/ proxy, same u/t/s auth
-function authQs() {
-  return state.auth ? 'u=' + encodeURIComponent(state.auth.username) + '&t=' + state.auth.token
-    + '&s=' + state.auth.salt + '&v=1.16.1&c=cyberpunk-client' : '';
-}
+// The server's own JSON API (profile, session), through the nginx /neon-api/ -> /api/ proxy
 function coreUrl(path) {
-  return state.serverUrl.replace(/\/+$/, '') + '/neon-api/' + path + (path.includes('?') ? '&' : '?') + authQs();
+  return state.serverUrl.replace(/\/+$/, '') + '/neon-api/' + path;
 }
 async function coreApi(method, path, body) {
-  const opt = { method: method, headers: {} };
+  const opt = { method: method, headers: { ...SESSION_HDR }, credentials: 'same-origin' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const res = await fetch(coreUrl(path), opt);
   let j = null;
@@ -2402,13 +2362,33 @@ async function coreApi(method, path, body) {
   if (!res.ok || (j && j.error)) {
     const err = new Error((j && j.error && j.error.message) || ('HTTP ' + res.status));
     err.code = j && j.error ? j.error.code : null;
+    err.status = res.status;
     throw err;
   }
   return j;
 }
+// The service worker caches /rest/ responses by URL. Those URLs no longer carry the username, so the
+// per-user entries (favorites, playlists, play counts) are dropped whenever the signed-in user
+// changes or signs out; cover art is the same for everyone and stays.
+async function clearUserApiCache() {
+  if (!('caches' in window)) return;   // no Cache API (plain http): the service worker is not active
+  try {
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      for (const req of await cache.keys()) {
+        const p = new URL(req.url).pathname;
+        if (p.includes('/rest/') && !p.includes('/rest/getCoverArt')) await cache.delete(req);
+      }
+    }
+  } catch (e) { /* best effort */ }
+}
+// Fire-and-forget Subsonic call that changes state (e.g. startScan): needs the session header
+function navPoke(endpoint) {
+  return fetch(navUrl(endpoint), { headers: SESSION_HDR }).catch(function(){});
+}
 const ERR_BAD_LOGIN = 40; // Subsonic: wrong username or password
 async function navFetch(endpoint) {
-  const res = await fetch(navUrl(endpoint));
+  const res = await fetch(navUrl(endpoint), { headers: SESSION_HDR });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
   const body = data['subsonic-response'];
@@ -2418,7 +2398,7 @@ async function navFetch(endpoint) {
     const err = new Error(body.error?.message || 'Request failed');
     err.code = body.error?.code;
     if (err.code === ERR_BAD_LOGIN && state.signedIn) {
-      signOut('Your sign-in is no longer valid. Please sign in again.');
+      signOut('Your sign-in is no longer valid. Please sign in again.', true);
     }
     throw err;
   }
@@ -2432,35 +2412,38 @@ const NOTICE_KEY = 'neontune_notice';
 function updateLoginBtn() {
   loginBtn.disabled = !($('username').value.trim() && $('password').value);
 }
-async function signIn(auth) {
+// Sign in with the password: the server answers with the profile and sets the session cookie.
+// The password is sent once, here, and never kept.
+async function signIn(username, password) {
   state.serverUrl = window.location.origin;
-  state.auth = auth;
   loginBtn.disabled = true;
   loginBtn.textContent = 'CONNECTING...';
   loginError.textContent = '';
+  let doc;
   try {
-    await navFetch('ping');
+    doc = await coreApi('POST', 'login', { username: username, password: password });
   } catch (err) {
-    state.auth = null;
-    if (err.code === ERR_BAD_LOGIN) {
-      localStorage.removeItem(SESSION_KEY);
-      loginError.textContent = 'Wrong username or password';
-    } else {
-      loginError.textContent = 'Connection failed: ' + err.message;
-    }
+    loginError.textContent = (err.code === ERR_BAD_LOGIN || err.status === 401)
+      ? 'Wrong username or password' : 'Connection failed: ' + err.message;
     loginBtn.textContent = 'CONNECT';
     updateLoginBtn();
     return;
   }
-  // getScanStatus is admin-only on the server: success means this user is an admin
-  try { await navFetch('getScanStatus'); state.isAdmin = true; }
-  catch (e) { state.isAdmin = false; }
-  state.signedIn = true;
-  // The password itself is never stored, only the salted token
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ auth: auth }));
   $('password').value = '';
-  $('nav-username').textContent = auth.username;
-  $('nav-username').title = auth.username;
+  await startSession(doc);
+}
+// Everything after a valid session is known (fresh sign-in, or a cookie from an earlier visit).
+async function startSession(doc) {
+  state.serverUrl = window.location.origin;
+  let prev = null;
+  try { prev = (JSON.parse(localStorage.getItem(SESSION_KEY)) || {}).username || null; } catch (e) { prev = null; }
+  if (prev !== doc.username) await clearUserApiCache();   // never show another user's cached data
+  state.auth = { username: doc.username };   // display only; the credential is the HttpOnly cookie
+  state.isAdmin = !!doc.isAdmin;
+  state.signedIn = true;
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ username: doc.username }));   // never a secret
+  $('nav-username').textContent = doc.username;
+  $('nav-username').title = doc.username;
   renderNavUser();
   await loadProfile(); // prefs (max_bitrate, replaygain) apply before anything plays
   loginScreen.style.display = 'none';
@@ -2483,10 +2466,15 @@ async function signIn(auth) {
 }
 // Reloading drops everything belonging to the old user at once: audio, queue,
 // library data, Soulseek session, timers and requests still in flight.
-function signOut(notice) {
+// `local` = the server already ended the session (401): only clear this page.
+async function signOut(notice, local) {
   state.isAdmin = false;
   state.signedIn = false;
+  if (!local) {
+    try { await coreApi('POST', 'logout'); } catch (e) { /* the cookie is cleared either way */ }
+  }
   localStorage.removeItem(SESSION_KEY);
+  await clearUserApiCache();
   if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
   location.reload();
 }
@@ -2494,7 +2482,7 @@ function signOut(notice) {
 $('login-form').addEventListener('submit', e => {
   e.preventDefault();
   if (loginBtn.disabled) return;
-  signIn(makeAuth($('username').value.trim(), $('password').value));
+  signIn($('username').value.trim(), $('password').value);
 });
 ['username', 'password'].forEach(id => $(id).addEventListener('input', updateLoginBtn));
 $('nav-logout').addEventListener('click', () => signOut());
@@ -2506,15 +2494,24 @@ $('nav-logout').addEventListener('click', () => signOut());
   // (plain http on the LAN and https through the tunnel alike), so there is no address
   // to enter or remember. Drop the key older versions saved it under.
   localStorage.removeItem('server_url');
+  state.serverUrl = window.location.origin;
   const notice = sessionStorage.getItem(NOTICE_KEY);
   if (notice) { loginError.textContent = notice; sessionStorage.removeItem(NOTICE_KEY); }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { /* ignore a corrupt entry */ }
-  if (saved && saved.auth) {
-    $('username').value = saved.auth.username;
-    // Wait for the rest of the page's scripts to load
-    setTimeout(() => signIn(saved.auth), 50);
+  if (saved && saved.auth) {   // older versions kept {username, salt, token}: drop the token
+    saved = { username: saved.auth.username };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
   }
+  if (saved && saved.username) $('username').value = saved.username;
+  // Is the session cookie from an earlier visit still valid? 401 → stay on the sign-in screen.
+  // Wait for the rest of the page's scripts to load.
+  setTimeout(async () => {
+    let doc = null;
+    try { doc = await coreApi('GET', 'session'); } catch (e) { doc = null; }
+    if (doc) startSession(doc);
+    else updateLoginBtn();
+  }, 50);
 })();
 
 /* ── Refresh Library ── */
@@ -2882,7 +2879,7 @@ async function openAlbum(albumId) {
 
 /* ── Admin: delete track ── */
 // Only shown to admins; the neontune-admin service re-checks admin
-// rights against the server with the same u/t/s before touching any file.
+// rights against the server with the caller's session cookie before touching any file.
 async function deleteTrack(song, btn) {
   if (!state.isAdmin) return false;
   if (!song || !song.id || !song.path) { toast('Cannot delete: no file path', 'error'); return false; }
@@ -2892,9 +2889,8 @@ async function deleteTrack(song, btn) {
   try {
     const res = await fetch('/admin-api/api/delete', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
-                             items: [{ id: song.id, path: song.path }] }),
+      headers: { 'Content-Type': 'application/json', ...SESSION_HDR },
+      body: JSON.stringify({ u: state.auth.username, items: [{ id: song.id, path: song.path }] }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.status !== 'ok' || (data.failed && data.failed.length)) {
@@ -2915,7 +2911,7 @@ async function deleteTrack(song, btn) {
 /* ── Quarantine ──
    Downloads the fingerprint arrival gate (neontune-fp-gate) held back instead of
    moving them into the library. The list (it shows library paths) and every action
-   are admin-only: the gate re-checks u/t/s against the server. A 403 is the normal
+   are admin-only: the gate re-checks the session cookie with the server. A 403 is the normal
    answer for non-admins, not an error: the list stays empty and the badge hidden. */
 async function loadQuarantine() {
   if (!state.auth) { // not signed in: nothing to send
@@ -2926,10 +2922,7 @@ async function loadQuarantine() {
     return state.quarantine;
   }
   try {
-    var q = '?u=' + encodeURIComponent(state.auth.username)
-          + '&t=' + encodeURIComponent(state.auth.token)
-          + '&s=' + encodeURIComponent(state.auth.salt);
-    const res = await fetch('/fp-api/api/quarantine' + q, { cache: 'no-store' });
+    const res = await fetch('/fp-api/api/quarantine', { cache: 'no-store', headers: SESSION_HDR });
     const data = await res.json().catch(() => ({}));
     if (res.status === 403) {
       state.quarantine = [];
@@ -3029,9 +3022,8 @@ async function quarantineAction(item, action, btn) {
   try {
     const res = await fetch('/fp-api/api/quarantine/action', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
-                             name: item.name, action: action }),
+      headers: { 'Content-Type': 'application/json', ...SESSION_HDR },
+      body: JSON.stringify({ u: state.auth.username, name: item.name, action: action }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.status !== 'ok') throw new Error(data.error || ('HTTP ' + res.status));
@@ -3334,11 +3326,7 @@ async function npWaveformLoad(track) {
   npWaveformPaint();
   let peaks = null;
   try {
-    const q = '?path=' + encodeURIComponent(path)
-            + '&u=' + encodeURIComponent(state.auth.username)
-            + '&t=' + encodeURIComponent(state.auth.token)
-            + '&s=' + encodeURIComponent(state.auth.salt);
-    const res = await fetch('/fp-api/api/waveform' + q);
+    const res = await fetch('/fp-api/api/waveform?path=' + encodeURIComponent(path), { headers: SESSION_HDR });
     if (res.ok) {
       const data = await res.json();
       const bin = atob(data.peaks || '');
@@ -3516,7 +3504,7 @@ function avatarImgUrl() {
   const p = state.profile;
   if (!p || !p.hasAvatar || !p.avatarUrl) return '';
   // the server answers with /api/avatar/<user>?v=<hash>; the browser reaches /api/ as /neon-api/
-  return state.serverUrl.replace(/\/+$/, '') + p.avatarUrl.replace(/^\/api\//, '/neon-api/') + '&' + authQs();
+  return state.serverUrl.replace(/\/+$/, '') + p.avatarUrl.replace(/^\/api\//, '/neon-api/');   // cookie-authorised
 }
 function fillAvatar(box) {
   box.textContent = '';
@@ -3608,9 +3596,7 @@ $('pf-pw-go').addEventListener('click', async () => {
   $('pf-pw-go').disabled = true;
   try {
     await coreApi('POST', 'profile/password', { currentPassword: cur, newPassword: nw });
-    // the old token stops working at once: switch this session to the new password
-    state.auth = makeAuth(state.auth.username, nw);
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ auth: state.auth }));
+    // this session stays signed in; the server signed out this account's other web sessions
     $('pf-cur').value = $('pf-new').value = $('pf-new2').value = '';
     renderNavUser();
     pfMsg('pf-pw-msg', 'Password changed. Use the new password in your other apps too.', true);
@@ -4479,7 +4465,7 @@ async function applyReplacement(entry) {
   if (!landed) {
     if (!entry.scanAt || Date.now() - entry.scanAt > 30000) { // nudge the server, at most every 30 s
       entry.scanAt = Date.now();
-      fetch(navUrl('startScan')).catch(function(){});
+      navPoke('startScan');
     }
     if (Date.now() - entry.at <= REPLACE_MAX_AGE) state.pendingReplacements.push(entry);
     return;
@@ -4487,9 +4473,8 @@ async function applyReplacement(entry) {
   try {
     const res = await fetch('/admin-api/api/delete', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ u: state.auth.username, t: state.auth.token, s: state.auth.salt,
-                             items: [{ id: entry.oldId, path: entry.oldPath }] }),
+      headers: { 'Content-Type': 'application/json', ...SESSION_HDR },
+      body: JSON.stringify({ u: state.auth.username, items: [{ id: entry.oldId, path: entry.oldPath }] }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.status !== 'ok' || (data.failed && data.failed.length)) {
@@ -4521,7 +4506,7 @@ async function downloadSlskdFile(btn) {
     toast('Download queued: ' + f.filename.split(/[\\/]/).pop(), 'success');
     pollSlskdDownloads();
     // Trigger a library scan so the server picks up new files
-    fetch(navUrl('startScan')).catch(function(){});
+    navPoke('startScan');
   } catch (err) {
     setButtons('DL', false);
     toast('Download failed: ' + err.message, 'error');
@@ -4653,7 +4638,7 @@ const DZ = '/deezer-api/api/';
 
 async function dzFetch(path, opts) {
   opts = opts || {};
-  const headers = { ...(opts.headers || {}) };
+  const headers = { ...SESSION_HDR, ...(opts.headers || {}) };
   if (opts.body && typeof opts.body === 'object') {
     headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.body);
@@ -4785,7 +4770,7 @@ async function submitArlDialog() {
   try {
     d = await dzFetch('arl', { method: 'POST', body: {
       arl: input.value.trim(),
-      u: state.auth.username, t: state.auth.token, s: state.auth.salt,
+      u: state.auth.username,
     } });
   } catch (e) { err = e; }
   input.value = ''; // never keep it in the page
@@ -5370,7 +5355,7 @@ async function dzQueueAlbumTracks(btn, label, tracks, replace) {
   if (queued || failed) toast('Album: ' + queued + ' queued' + (failed ? ', ' + failed + ' failed' : ''), failed ? 'error' : 'success');
   else toast('Album: nothing to queue', 'success');
   pollDownloads();
-  fetch(navUrl('startScan')).catch(function(){});
+  navPoke('startScan');
 }
 
 async function runDzRequest(dl, found) {
@@ -5383,7 +5368,7 @@ async function runDzRequest(dl, found) {
     dl.textContent = '✓';
     toast('Queued: ' + (dl.dataset.title || 'track'), 'success');
     pollDownloads();
-    fetch(navUrl('startScan')).catch(function(){});
+    navPoke('startScan');
   } catch (err) {
     dl.disabled = false;
     dl.textContent = 'DL';

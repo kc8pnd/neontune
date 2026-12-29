@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import neon_core  # noqa: E402
 import scanner  # noqa: E402
 from test_scanner import ScannerTestBase, mp3  # noqa: E402
-from test_onboarding import HttpBase, tok  # noqa: E402
+from test_onboarding import HttpBase, cred  # noqa: E402
 
 # Captured shape of `ffmpeg -hide_banner -nostats -v info -i x.mp3 -af ebur128=peak=true -f null -`:
 # per-frame progress lines first (I: stuck at the -70 LUFS floor at the start), then the Summary.
@@ -272,10 +272,10 @@ class TestSettingsAdditions(HttpBase):
     def setUp(self):
         super().setUp()
         self.app.onboard({"username": "admin", "password": "longenough"})
-        self.q = tok("admin", "longenough")
+        self.q = cred("admin", "longenough")
 
     def put(self, k, v):
-        st, r = self.jcall("PUT", "/api/settings", {k: v}, q=tok("admin", "longenough"))
+        st, r = self.jcall("PUT", "/api/settings", {k: v}, q=cred("admin", "longenough"))
         self.assertEqual(st, 200, r)
 
     def test_subsonic_off_refuses_rest_but_not_api_or_ui(self):
@@ -290,10 +290,10 @@ class TestSettingsAdditions(HttpBase):
             self.assertEqual((st, sr["status"], sr["error"]["code"]), (200, "failed", 0), ep)
             self.assertIn("disabled", sr["error"]["message"])
         self.assertEqual(self.call("GET", "/")[0], 200)
-        self.assertEqual(self.jcall("GET", "/api/settings", q=tok("admin", "longenough"))[0], 200)
-        self.assertEqual(self.jcall("GET", "/api/scan", q=tok("admin", "longenough"))[0], 200)
+        self.assertEqual(self.jcall("GET", "/api/settings", q=cred("admin", "longenough"))[0], 200)
+        self.assertEqual(self.jcall("GET", "/api/scan", q=cred("admin", "longenough"))[0], 200)
         self.put("api.subsonic_enabled", True)                          # an admin can turn it back on
-        st, _, raw = self.call("GET", "/rest/ping", q={**tok("admin", "longenough"), "f": "json"})
+        st, _, raw = self.call("GET", "/rest/ping", q={**cred("admin", "longenough"), "f": "json"})
         self.assertEqual(json.loads(raw)["subsonic-response"]["status"], "ok")
 
     def test_unset_client_url_renders_no_link(self):
@@ -323,7 +323,7 @@ class TestSettingsAdditions(HttpBase):
         self.assertEqual(neon_core.validate_setting("ui.client_url", "  http://h:8082/ "), "http://h:8082/")
 
     def test_new_settings_defaults(self):
-        st, d = self.jcall("GET", "/api/settings", q=tok("admin", "longenough"))
+        st, d = self.jcall("GET", "/api/settings", q=cred("admin", "longenough"))
         s = d["settings"]
         self.assertEqual((s["analysis.loudness_enabled"], s["replaygain.source"], s["api.subsonic_enabled"]),
                          (True, "computed", True))
