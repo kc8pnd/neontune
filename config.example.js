@@ -8,7 +8,8 @@ window.NEONTUNE_CONFIG = {
   // through the nginx /rest/ proxy. A serverUrl here is ignored.
 
   // Neon-Core admin UI base URL for the admin-only "Settings" sidebar link
-  // (optional). Leave unset to use this page's host on port 4533.
+  // (optional). Leave unset to use '/core', the same-origin nginx proxy to the
+  // Core; set it only for a Core that is not reachable through that proxy.
   // coreUrl: 'http://your-server:4533',
 
   // Soulseek / slskd (optional — can also be set from the UI)

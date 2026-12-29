@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!--base-->
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#0a0a1a">
 <meta name="referrer" content="no-referrer">
@@ -245,6 +246,10 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
 // ── session: signing in makes the server set an HttpOnly cookie (neon_session) that scripts cannot
 //    read. This page never stores the password or any token; only the username, for display. ──
 const $ = id => document.getElementById(id);
+// Path prefix this page is served under (e.g. behind the client's nginx); the server injects it
+// from a validated X-Forwarded-Prefix. '' on direct access.
+const BASE = window.NEON_BASE || '';
+const VIEW_PATH = location.pathname.startsWith(BASE + '/') ? location.pathname.slice(BASE.length) : location.pathname;
 const USER_KEY = 'neoncore_user';
 localStorage.removeItem('neoncore_auth');   // older versions kept {username, salt, token} here
 let auth = null;                            // {username} while signed in
@@ -257,7 +262,7 @@ async function api(method, path, body) {
   // X-Neon-Session: the server requires it on cookie-authenticated changes (CSRF guard)
   const opt = { method, headers: { 'X-Neon-Session': '1' }, credentials: 'same-origin' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-  const r = await fetch(path, opt);
+  const r = await fetch(BASE + path, opt);   // the one place API URLs are built
   let j = null; try { j = await r.json(); } catch (e) { j = null; }
   if (!r.ok || (j && j.error)) {
     const e = new Error((j && j.error && j.error.message) || ('HTTP ' + r.status));
@@ -592,14 +597,14 @@ async function route(want, note) {
   $('sub').textContent = st.server + ' ' + st.version;
   if (st.needsOnboarding) { saveAuth(null); show('vOnboard'); steps(1); return; }
   await loadSession();
-  const wantProfile = want === 'profile' || (!want && location.pathname === '/profile');
+  const wantProfile = want === 'profile' || (!want && VIEW_PATH === '/profile');
   if (wantProfile) {
     if (!auth) { loginTarget = 'profile'; show('vLogin'); return; }
     try { await renderProfile(); show('vProfile'); if (note) msg('pfMsg', note); }
     catch (e) { if (e.code === 40 || e.code === 10) { saveAuth(null); loginTarget = 'profile'; show('vLogin'); msg('liMsg', e.message); } else $('sub').textContent = e.message; }
     return;
   }
-  if (want === 'settings' || (!want && location.pathname === '/settings')) {
+  if (want === 'settings' || (!want && VIEW_PATH === '/settings')) {
     loginTarget = 'settings';
     if (!auth) { show('vLogin'); return; }
     try { await renderSettings(); show('vSettings'); }

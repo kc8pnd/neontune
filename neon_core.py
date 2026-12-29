@@ -1244,18 +1244,20 @@ class App(LibraryMixin):
             r = self.db.execute('SELECT prefs_json FROM "user" WHERE id = ?', (user_id,)).fetchone()
         return parse_prefs(r[0] if r else "{}")
 
-    def profile_doc(self, username):
+    def profile_doc(self, username, prefix=""):
+        """prefix: the validated X-Forwarded-Prefix (Handler.url_prefix), "" on direct access. avatarUrl
+        goes into an <img src>, so it must carry the prefix itself."""
         from urllib.parse import quote
         r = self._user_row(username)
         if r is None:
             raise ApiError(70, "User not found")
-        url = (f"/api/avatar/{quote(r['username'], safe='')}?v={r['avatar_sha1'][:8]}"
+        url = (f"{prefix}/api/avatar/{quote(r['username'], safe='')}?v={r['avatar_sha1'][:8]}"
                if r["avatar_sha1"] else "")
         return {"username": r["username"], "name": r["name"], "email": r["email"],
                 "isAdmin": bool(r["is_admin"]), "hasAvatar": bool(r["avatar_sha1"]),
                 "avatarUrl": url, "prefs": self.user_prefs(r)}
 
-    def put_profile(self, user, body):
+    def put_profile(self, user, body, prefix=""):
         """Partial update of name / email / prefs. Validates everything first (all or nothing)."""
         if not isinstance(body, dict) or not body:
             raise ApiError(0, 'body must be a JSON object with any of "name", "email", "prefs"')
@@ -1290,7 +1292,7 @@ class App(LibraryMixin):
             for col, val in sets.items():   # col is from the fixed set above
                 self.db.execute(f'UPDATE "user" SET {col} = ? WHERE id = ?', (val, user["id"]))
         log.info("profile of %s updated: %s", user["username"], sorted(sets))
-        return self.profile_doc(user["username"])
+        return self.profile_doc(user["username"], prefix)
 
     def set_password(self, username, new_password, by, keep_session=None):
         """Hash and store a new password for `username`, sign out that user's other web sessions
@@ -1322,7 +1324,7 @@ class App(LibraryMixin):
         self.set_password(user["username"], new, user["username"], keep_session)
         return {"ok": True}
 
-    def set_avatar(self, user, body):
+    def set_avatar(self, user, body, prefix=""):
         mime, raw = decode_avatar(body)
         sha = hashlib.sha1(raw).hexdigest()
         with self.db_lock, self.db:
@@ -1333,13 +1335,13 @@ class App(LibraryMixin):
                             (user["username"], mime, len(raw), sha, raw, int(time.time())))
             self.db.execute('UPDATE "user" SET avatar_sha1 = ? WHERE id = ?', (sha, user["id"]))
         log.info("avatar of %s set (%s, %d bytes)", user["username"], mime, len(raw))
-        return self.profile_doc(user["username"])
+        return self.profile_doc(user["username"], prefix)
 
-    def delete_avatar(self, user):
+    def delete_avatar(self, user, prefix=""):
         with self.db_lock, self.db:
             self.db.execute("DELETE FROM user_avatar WHERE username = ?", (user["username"],))
             self.db.execute('UPDATE "user" SET avatar_sha1 = NULL WHERE id = ?', (user["id"],))
-        return self.profile_doc(user["username"])
+        return self.profile_doc(user["username"], prefix)
 
     def avatar(self, username):
         """(mime, sha1, data) or None."""
@@ -1667,6 +1669,26 @@ def _redact(line):
 
 
 _UI_CACHE = {}
+_PREFIX_RE = __import__("re").compile(r"/[A-Za-z0-9._-]*")
+
+
+def clean_prefix(raw):
+    """Validate an X-Forwarded-Prefix value. The header is attacker-controlled (the Core is reachable
+    directly), so only a single path segment of [A-Za-z0-9._-] is accepted; anything else is "".
+    "" also means "no prefix": direct access behaves exactly as without a proxy."""
+    v = (raw or "").split(",")[0].strip()
+    if v.endswith("/"):
+        v = v[:-1]                                   # one trailing slash; "//" stays invalid
+    if len(v) > 64 or not _PREFIX_RE.fullmatch(v) or v in ("/.", "/.."):
+        return ""
+    return v
+
+
+def base_script(prefix):
+    """<script> carrying the prefix for the page's JS. json.dumps + escaping '<' keeps any value
+    inside the string literal (belt and braces on top of clean_prefix)."""
+    js = json.dumps(prefix).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"<script>window.NEON_BASE = {js};</script>"
 
 
 def ui_html():
@@ -1678,12 +1700,15 @@ def ui_html():
     return _UI_CACHE["data"]
 
 
-def client_link_html(app):
+def client_link_html(app, prefix=""):
     """The link to the music client (setting ui.client_url), rendered into the page by the server.
-    Unset, or before onboarding: nothing at all (no dead link)."""
+    Unset, or before onboarding: nothing at all (no dead link). Served under a proxy prefix, the
+    client is the site root of the same origin, so link "/" (survives a tunnel hostname)."""
     url = app.setting("ui.client_url") if app.user_count() else ""
     if not url:
         return ""
+    if prefix:
+        url = "/"
     return (f'<div class="clientlink" id="clientLink"><a href={quoteattr(url)} rel="noopener noreferrer">'
             f'Open the music client &#8594;</a> <span class="hint">{escape(url)}</span></div>')
 
@@ -1935,6 +1960,10 @@ class Handler(BaseHTTPRequestHandler):
     def _cookie_token(self):
         return cookie_value(self.headers.get("Cookie"))
 
+    def url_prefix(self):
+        """Validated X-Forwarded-Prefix (e.g. /core behind the client's nginx); "" when absent/invalid."""
+        return clean_prefix(self.headers.get("X-Forwarded-Prefix"))
+
     def _is_tls(self):
         proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return proto == "https" or hasattr(self.connection, "getpeercert")
@@ -1960,7 +1989,7 @@ class Handler(BaseHTTPRequestHandler):
             if tok:                                    # replacing a session: drop the old row
                 app.delete_session(tok)
             token = app.create_session(row["id"], self.headers.get("User-Agent", ""))
-            return self._json(200, app.profile_doc(row["username"]),
+            return self._json(200, app.profile_doc(row["username"], self.url_prefix()),
                               {"Set-Cookie": self._session_cookie(token, SESSION_TTL_S), **nostore})
         if path == "/api/session" and m in ("GET", "HEAD"):
             row = app.resolve_session(tok) if tok else None
@@ -1968,7 +1997,7 @@ class Handler(BaseHTTPRequestHandler):
                 hdr = {"Set-Cookie": self._session_cookie("", 0), **nostore} if tok else nostore
                 return self._json(401, {"error": {"code": 40, "message": "not signed in"}}, hdr)
             left = max(0, app.session_expires(tok) - int(time.time()))   # re-send: the browser slides too
-            return self._json(200, app.profile_doc(row["username"]),
+            return self._json(200, app.profile_doc(row["username"], self.url_prefix()),
                               {"Set-Cookie": self._session_cookie(tok, left), **nostore})
         if path == "/api/logout" and m == "POST":
             row = app.resolve_session(tok) if tok else None
@@ -1992,16 +2021,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(405, {"error": {"code": 0, "message": f"{m} is not allowed on {path}"}})
         if path == "/api/profile":
             if m == "GET":
-                return self._json(200, app.profile_doc(user["username"]))
-            return self._json(200, app.put_profile(user, body))
+                return self._json(200, app.profile_doc(user["username"], self.url_prefix()))
+            return self._json(200, app.put_profile(user, body, self.url_prefix()))
         if path == "/api/profile/password":   # keeps the session that made the change, ends the others
             return self._json(200, app.change_own_password(user, body, self.client_address[0], session_token))
         if m == "POST":
-            return self._json(200, app.set_avatar(user, body))
-        return self._json(200, app.delete_avatar(user))
+            return self._json(200, app.set_avatar(user, body, self.url_prefix()))
+        return self._json(200, app.delete_avatar(user, self.url_prefix()))
 
     def _ui(self):
-        data = ui_html().replace(b"<!--client-link-->", client_link_html(self.app).encode("utf-8"))
+        prefix = self.url_prefix()
+        data = (ui_html().replace(b"<!--base-->", base_script(prefix).encode("utf-8"))
+                .replace(b"<!--client-link-->", client_link_html(self.app, prefix).encode("utf-8")))
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))

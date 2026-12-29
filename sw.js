@@ -2,7 +2,7 @@
 // static assets, stale-while-revalidate for the Subsonic API.
 // Bump VERSION on every deploy (keep it equal to NEONTUNE_BUILD in index.html).
 // Even if a bump is forgotten, index.html is network-first, so deploys still land.
-const VERSION = '21';
+const VERSION = '22';
 const CACHE = 'neontune-' + VERSION;
 const SHELL = [
   '/',
@@ -36,7 +36,7 @@ self.addEventListener('activate', e => {
 });
 
 // Fetch: network-first for HTML/navigations, cache-first for static assets,
-// SWR for the Subsonic API, network-only for streams, /deezer-api/ and /neon-api/
+// SWR for the Subsonic API, network-only for streams, /deezer-api/, /neon-api/ and /core/
 self.addEventListener('fetch', e => {
   // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
   if (e.request.method !== 'GET') return;
@@ -50,6 +50,12 @@ self.addEventListener('fetch', e => {
 
   // The server's own JSON API (profile, avatar) — always live, never cached
   if (url.pathname.startsWith('/neon-api/')) {
+    e.respondWith(fetch(e.request));
+    return;
+  }
+
+  // Neon-Core admin UI (proxied at /core/) — network-only, never cache
+  if (url.pathname.startsWith('/core/')) {
     e.respondWith(fetch(e.request));
     return;
   }

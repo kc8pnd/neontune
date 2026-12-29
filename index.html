@@ -2277,7 +2277,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '21';
+const NEONTUNE_BUILD = '22';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2437,15 +2437,12 @@ async function signIn(username, password) {
   $('password').value = '';
   await startSession(doc);
 }
-// Base URL of Neon-Core (the server's own admin UI). config.js coreUrl wins;
-// otherwise the same host on port 4533 (LAN: client on :8082, Core on :4533).
-// Read at sign-in, not page load, because window.location can differ.
-// KNOWN LIMITATION: over the Cloudflare tunnel the hostname is not the LAN host,
-// so the derived URL will not resolve. Fixing that means serving the Core UI
-// and its /api/ same-origin through this client's nginx — a separate change.
+// Base URL of Neon-Core (the server's own admin UI). Default: same-origin
+// '/core', which this client's nginx proxies to the Core (works on the LAN and
+// over the tunnel alike). config.js coreUrl overrides it for a separate Core.
 function coreBaseUrl() {
   const cfg = window.NEONTUNE_CONFIG || {};
-  const base = cfg.coreUrl || (window.location.protocol + '//' + window.location.hostname + ':4533');
+  const base = cfg.coreUrl || '/core';
   return String(base).replace(/\/+$/, '');
 }
 // Admin-only sidebar link to the Core's /settings. Hidden (not just styled away)
