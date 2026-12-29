@@ -1389,6 +1389,41 @@ body.np-wave #np-progress-thumb { display: none; }
 @keyframes toastIn { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
 @keyframes toastOut { to { opacity: 0; transform: translateX(40px); } }
 
+/* ── Track context menu (right-click on a library track row) ── */
+.track-ctx-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 160px;
+  padding: 4px 0;
+  background: var(--bg2);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.6), 0 0 12px rgba(0,240,255,0.12);
+  font-family: var(--font);
+  font-size: 0.75rem;
+  letter-spacing: 1px;
+}
+.track-ctx-menu[hidden] { display: none; }
+.track-ctx-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 14px;
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  color: var(--text);
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.track-ctx-menu button:hover, .track-ctx-menu button:focus-visible {
+  background: rgba(0,240,255,0.08);
+  border-left-color: var(--primary);
+  color: var(--primary);
+  outline: none;
+}
+
 /* ── Mobile Hamburger ── */
 #hamburger {
   display: none;
@@ -2277,7 +2312,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '25';
+const NEONTUNE_BUILD = '26';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2884,6 +2919,7 @@ async function openAlbum(albumId) {
     });
     // Wire row clicks
     Array.from($('album-tracklist').querySelectorAll('.track-row')).forEach(row => {
+      row.__song = songs[parseInt(row.dataset.idx)]; // read by the track context menu
       row.addEventListener('click', () => playAlbum(albumId, parseInt(row.dataset.idx)));
     });
     // Wire admin delete buttons (song objects keep their `path` from getAlbum)
@@ -3693,6 +3729,7 @@ function renderTrackList(container, list, emptyText, opts) {
   container.innerHTML = html;
   syncStarButtons();
   container.querySelectorAll('.track-row').forEach(row => {
+    row.__song = list[parseInt(row.dataset.songIndex)]; // read by the track context menu
     row.addEventListener('click', function(e) {
       const star = e.target.closest('.track-star-btn');
       if (star) { toggleStar(star.dataset.id); return; }
@@ -3754,6 +3791,7 @@ async function openPlaylist(playlistId) {
       btn.addEventListener('click', e => { e.stopPropagation(); playPlaylistSong(songs, parseInt(btn.dataset.idx)); });
     });
     Array.from($('playlist-detail-tracklist').querySelectorAll('.track-row')).forEach(row => {
+      row.__song = songs[parseInt(row.dataset.idx)]; // read by the track context menu
       row.addEventListener('click', () => playPlaylistSong(songs, parseInt(row.dataset.idx)));
     });
     switchView('playlist-detail');
@@ -3770,6 +3808,92 @@ function playPlaylistSong(songs, idx) {
   state.queueIndex = idx >= 0 && idx < songs.length ? idx : 0;
   playCurrent();
 }
+
+/* ── Track context menu: Play next / Add to queue ──
+   Only library track rows get it: each library renderer sets row.__song on the rows it
+   builds. Remote rows (Soulseek results, Deezer previews) never do, so they keep the
+   browser's own menu and never touch the queue. */
+function toQueueSong(s) {
+  return {
+    id: s.id, title: s.title || s.name || 'Unknown',
+    artist: s._albumArtist || s.artist || '', album: s._albumName || s.album || '',
+    coverArt: s.coverArt || null, duration: s.duration || 0, replayGain: s.replayGain || null,
+    path: s.path || null,
+  };
+}
+function queueSong(song, next) {
+  const track = toQueueSong(song);
+  if (state.queueIndex < 0 || state.queueIndex >= state.albumQueue.length) {
+    // Nothing playing to queue next to: just play it
+    primeAudio(); // iOS: still inside the click gesture
+    state.albumQueue = [track];
+    state.queueIndex = 0;
+    playCurrent();
+    toast('Playing: ' + track.title, 'success');
+    return;
+  }
+  // Inserting strictly after queueIndex leaves the current track at queueIndex
+  if (next) state.albumQueue.splice(state.queueIndex + 1, 0, track);
+  else state.albumQueue.push(track);
+  toast((next ? 'Playing next: ' : 'Queued: ') + track.title, 'success');
+}
+let _trackCtxMenu = null;
+let _trackCtxSong = null;
+function trackCtxMenu() {
+  if (_trackCtxMenu) return _trackCtxMenu;
+  const m = document.createElement('div');
+  m.className = 'track-ctx-menu';
+  m.setAttribute('role', 'menu');
+  m.hidden = true;
+  m.innerHTML = '<button type="button" role="menuitem" data-act="next">Play next</button>'
+    + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>';
+  m.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    e.stopPropagation();
+    const song = _trackCtxSong;
+    closeTrackCtxMenu();
+    if (song) queueSong(song, btn.dataset.act === 'next');
+  });
+  m.addEventListener('contextmenu', e => e.preventDefault());
+  document.body.appendChild(m);
+  _trackCtxMenu = m;
+  return m;
+}
+function closeTrackCtxMenu() {
+  if (_trackCtxMenu) _trackCtxMenu.hidden = true;
+  _trackCtxSong = null;
+}
+function openTrackCtxMenu(song, x, y) {
+  const m = trackCtxMenu();
+  _trackCtxSong = song;
+  m.style.left = '0px'; m.style.top = '0px';
+  m.hidden = false;
+  const w = m.offsetWidth, h = m.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  // Flip left/up when it would run past the right/bottom edge, then clamp inside
+  let left = x + w > vw ? x - w : x;
+  let top = y + h > vh ? y - h : y;
+  left = Math.max(0, Math.min(left, vw - w));
+  top = Math.max(0, Math.min(top, vh - h));
+  m.style.left = left + 'px'; m.style.top = top + 'px';
+}
+document.addEventListener('contextmenu', e => {
+  const row = e.target.closest && e.target.closest('.track-row');
+  if (!row || !row.__song) { closeTrackCtxMenu(); return; } // native menu elsewhere
+  e.preventDefault();
+  e.stopPropagation();
+  openTrackCtxMenu(row.__song, e.clientX, e.clientY);
+});
+document.addEventListener('mousedown', e => {
+  if (_trackCtxMenu && !_trackCtxMenu.hidden && !_trackCtxMenu.contains(e.target)) closeTrackCtxMenu();
+}, true);
+document.addEventListener('click', e => {
+  if (_trackCtxMenu && !_trackCtxMenu.hidden && !_trackCtxMenu.contains(e.target)) closeTrackCtxMenu();
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTrackCtxMenu(); });
+window.addEventListener('scroll', closeTrackCtxMenu, true); // capture: inner scroll containers too
+window.addEventListener('resize', closeTrackCtxMenu);
 
 /* ── Most Played & Favorites ── */
 // The Subsonic API can list a user's most played albums but not tracks. Each play
