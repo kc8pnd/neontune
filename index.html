@@ -1774,6 +1774,7 @@ body.np-wave #np-progress-thumb { display: none; }
   <div class="dup-dialog ql-dialog" role="dialog" aria-modal="true" aria-labelledby="ql-dialog-title">
     <h2 id="ql-dialog-title">Quick list</h2>
     <p class="ql-count" id="ql-dialog-count"></p>
+    <p class="ql-count" id="ql-dialog-note" hidden></p>
     <p class="ql-preview-note" id="ql-dialog-preview-note">&#9888; These are <strong>30-second Deezer previews</strong>,
       not full songs &mdash; the queue plays only the previews. <strong>DL</strong> downloads the full track;
       a <span class="ql-key-star">&#9733;</span> / IN LIBRARY tag means you already have it.</p>
@@ -2346,7 +2347,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '29';
+const NEONTUNE_BUILD = '30';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3915,7 +3916,8 @@ function deezerRowTrack(t) {
   };
 }
 let _quickListBusy = false;
-async function quickList(song) {
+// note: why this is the Deezer list (set when the library Quick list fell back to it)
+async function quickList(song, note) {
   if (_quickListBusy) return;
   const rawArtist = song.artist || song._albumArtist || '';
   const artist = quickSeedArtist(rawArtist);
@@ -3945,21 +3947,66 @@ async function quickList(song) {
     if (!raw.length) {
       const why = data.reason || 'Deezer has no related artists for ' + like;
       toast('Quick list: nothing similar to ' + like + ' \u2014 ' + why, 'error');
-      openQuickPanel([], title, like, why); // say why, never an empty silent panel
+      openQuickPanel([], title, like, why, note); // say why, never an empty silent panel
       return;
     }
     state.albumQueue = raw.map(deezerQueueItem);
     state.queueIndex = 0;
     playCurrent();
-    openQuickPanel(raw, title, like, null);
+    openQuickPanel(raw, title, like, null, note);
     toast('Quick list: ' + raw.length + ' Deezer previews like ' + like, 'success');
   } finally {
     _quickListBusy = false;
   }
 }
+/* ── Quick list: similar tracks from YOUR library (Neon-Core getSimilarSongs2) ──
+   The server ranks every analysed track by cosine similarity of its Essentia style
+   embedding to the clicked one. Every result is a library track: it plays in full via
+   /rest/stream, with its waveform and ReplayGain. The result REPLACES the queue, like the
+   Deezer list. When the track has no embedding yet (the analysis pass takes ~10 s per
+   track, in the background), or the server cannot answer, it says so and falls back to
+   the Deezer Quick list rather than coming back empty. */
+let _similarBusy = false;
+async function quickListSimilar(song) {
+  if (_similarBusy || _quickListBusy) return;
+  const title = song.title || song.name || 'this track';
+  if (!song.id) { quickList(song); return; }
+  _similarBusy = true;
+  let fallback = '';
+  try {
+    toast('Finding similar tracks in your library\u2026');
+    let res;
+    try {
+      const data = await navFetch('getSimilarSongs2?id=' + encodeURIComponent(song.id) + '&count=30');
+      res = data['subsonic-response'].similarSongs2 || {};
+    } catch (e) {
+      fallback = 'similar-track search failed (' + (e.message || 'server unreachable') + ')';
+      return;
+    }
+    const songs = (res.song || []).filter(s => s && s.id && s.id !== song.id);
+    if (!songs.length) {
+      fallback = res.seedAnalyzed === false
+        ? '\u201c' + title + '\u201d has not been analysed yet, so there is no style fingerprint to match'
+        : 'no analysed tracks in your library are similar to \u201c' + title + '\u201d yet';
+      return;
+    }
+    state.albumQueue = songs.map(toQueueSong);
+    state.queueIndex = 0;
+    playCurrent();
+    toast('Quick list: ' + songs.length + ' tracks from your library like \u201c' + title + '\u201d', 'success');
+  } finally {
+    _similarBusy = false;
+    if (fallback) {
+      toast('Quick list: ' + fallback + ' \u2014 showing Deezer suggestions instead', 'error');
+      quickList(song, fallback);
+    }
+  }
+}
 // The Quick list panel: the suggestions as Deezer rows (preview / owned star / DL)
-function openQuickPanel(tracks, title, artist, reason) {
+function openQuickPanel(tracks, title, artist, reason, note) {
   dzPreviewStop();
+  $('ql-dialog-note').textContent = note ? 'Not from your library: ' + note + '.' : '';
+  $('ql-dialog-note').hidden = !note;
   $('ql-dialog-title').textContent = 'Quick list \u2014 similar to ' + (title || 'this track') + ' by ' + (artist || 'this artist');
   $('ql-dialog-count').textContent = tracks.length ? tracks.length + (tracks.length === 1 ? ' track' : ' tracks') + ' \u00b7 checking your library\u2026' : '';
   const list = $('ql-dialog-list');
@@ -3992,7 +4039,7 @@ function closeQuickPanel() {
   $('ql-dialog-list').innerHTML = '';
 }
 
-/* ── Track context menu: Play next / Add to queue / Quick list ──
+/* ── Track context menu: Play next / Add to queue / Quick list (library) / Quick list (Deezer) ──
    Library track rows get it: each library renderer sets row.__song on the rows it
    builds. Remote rows (Soulseek results, Deezer previews) never do, so they keep the
    browser's own menu and never touch the queue. Cover-art cards (renderAlbumCards) get
@@ -4070,7 +4117,8 @@ function trackCtxMenu() {
   m.innerHTML = '<button type="button" role="menuitem" data-act="next">Play next</button>'
     + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>'
     + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
-    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with 30-second Deezer previews of similar tracks">Quick list</button>';
+    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with similar-sounding tracks from your library (full tracks)">Quick list</button>'
+    + '<button type="button" role="menuitem" data-act="quick-deezer" title="Replace the queue with 30-second Deezer previews of similar tracks, with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -4079,7 +4127,11 @@ function trackCtxMenu() {
     closeTrackCtxMenu();
     if (!target) return;
     if (btn.dataset.act === 'quick') {
-      if (target.song) { primeAudio(); quickList(target.song); } // prime: still in the click
+      if (target.song) { primeAudio(); quickListSimilar(target.song); } // prime: still in the click
+      return;
+    }
+    if (btn.dataset.act === 'quick-deezer') {
+      if (target.song) { primeAudio(); quickList(target.song); }
       return;
     }
     const next = btn.dataset.act === 'next';
@@ -4100,6 +4152,7 @@ function openTrackCtxMenu(target, x, y) {
   _trackCtxTarget = target;
   // Quick list is seeded from one song: not offered on album cards
   m.querySelector('[data-act="quick"]').hidden = !target.song;
+  m.querySelector('[data-act="quick-deezer"]').hidden = !target.song;
   m.querySelector('[data-sep="quick"]').hidden = !target.song;
   m.style.left = '0px'; m.style.top = '0px';
   m.hidden = false;
