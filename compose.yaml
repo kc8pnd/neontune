@@ -74,12 +74,12 @@ services:
 
   # Neon-Core: the stdlib Subsonic/OpenSubsonic music server
   # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The container always
-  # listens on 4533; only the host side varies. The live server runs with
-  # NEON_CORE_PORT=4533 (set in .env next to this file, so a later plain
-  # `docker compose up -d` keeps it); the 4534 default is a side-by-side
-  # rehearsal port. nginx (/rest/, /neon-api/), the sidecars (env var
-  # NAVIDROME_URL, name kept for compatibility) and the clients all point
-  # at 172.16.16.246:4533.
+  # listens on 4533; only the host side varies. The host port defaults to
+  # 4533, the live port, so a stack with NEON_CORE_PORT unset serves the
+  # live server. To run a second instance side by side, set
+  # NEON_CORE_PORT=4534 explicitly. nginx (/rest/, /neon-api/), the
+  # sidecars (env var NAVIDROME_URL, name kept for compatibility) and the
+  # clients all point at 172.16.16.246:4533.
   neon-core:
     build:
       context: .
@@ -88,7 +88,7 @@ services:
     container_name: neon-core
     restart: unless-stopped
     ports:
-      - "${NEON_CORE_PORT:-4534}:4533"
+      - "${NEON_CORE_PORT:-4533}:4533"
     environment:
       NEON_CORE_MUSIC: /music
       NEON_CORE_DATA: /data
