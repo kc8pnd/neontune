@@ -8,4 +8,8 @@ WORKDIR /app
 # `docker compose run --rm neon-core python3 /app/migrate_navidrome.py ...`.
 COPY neon_core.py library.py aes_gcm.py scanner.py fp_lib.py migrate_navidrome.py neon_ui.html /app/
 EXPOSE 4533
+# Health: public /api/state must answer 200. Any other status, refused connection or timeout -> exit 1
+# (no traceback). start-period covers a first-boot scan before the HTTP server answers.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python3", "-c", "import sys, urllib.request as u\ntry:\n    sys.exit(0 if u.urlopen('http://127.0.0.1:4533/api/state', timeout=4).status == 200 else 1)\nexcept Exception:\n    sys.exit(1)"]
 CMD ["python3", "/app/neon_core.py"]
