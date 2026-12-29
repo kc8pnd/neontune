@@ -102,6 +102,12 @@ PORT = int(cfg("PORT", "9091"))
 EXTRACTOR = cfg("EXTRACTOR", "deemix")
 ARL_FILE = cfg("ARL_FILE", "/data/arl")
 STATE_DB = cfg("STATE_DB", "/data/state.db")
+# The LIBRARY root, read for ownership only: scan_for_new_downloads() / _root_mp3s() (what is
+# already owned) and delete_track()'s *.deleted rename. This service never writes audio: deemix
+# (DEEMIX_URL, its own container) writes each download to ITS downloadLocation, which is set in
+# deemix, not here. Point that at deemix's mount of the fp-gate staging ROOT (/mnt/music/staging);
+# the gate moves the file to the library root, where scan_for_new_downloads() sees it as before.
+# Never repoint MUSIC_DIR at staging: ownership checks would then miss the whole library.
 MUSIC_DIR = cfg("MUSIC_DIR", "/music")
 AZURA_URL = cfg("AZURA_URL", "http://azuracast").rstrip("/")
 AZURA_API_KEY = cfg("AZURA_API_KEY", "")
@@ -132,7 +138,8 @@ REQUEST_SPACING = 150  # seconds between auto-requests of new downloads (AzuraCa
 # ── Extractor interface ──────────────────────────────────────────────────────
 
 class Extractor(abc.ABC):
-    """A backend that turns a Deezer URL into a file in MUSIC_DIR.
+    """A backend that turns a Deezer URL into a downloaded file. Where the file is written is the
+    backend's own setting (deemix: downloadLocation), not MUSIC_DIR; see the note at MUSIC_DIR.
 
     Job refs are opaque strings owned by the extractor. list_queue() maps each
     ref it still knows about to {"state", "progress", "error"}, where state is
