@@ -92,6 +92,27 @@ services:
     volumes:
       - /mnt/music/jamendo-data:/data:rw
 
+  # Essentia analysis sidecar (essentia_api.py): BPM, key, Discogs styles and the 1280-d
+  # style embedding per track, for Neon-Core's similarity endpoints. Neon-Core calls
+  # POST /analyze from its background analysis pass (~10 s/track, one at a time);
+  # nginx exposes only GET /essentia-api/health and /status. The models are baked into
+  # the image at build time, so no model cache volume is needed. The library mount must
+  # use the SAME container path as neon-core's (/music): the Core sends its own absolute
+  # paths, and anything outside ESSENTIA_LIBRARY_ROOTS is refused.
+  neontune-essentia:
+    build:
+      context: .
+      dockerfile: essentia_api.Dockerfile
+    image: neontune-essentia:latest
+    container_name: neontune-essentia
+    restart: unless-stopped
+    ports:
+      - "9094:9094"
+    environment:
+      ESSENTIA_LIBRARY_ROOTS: /music
+    volumes:
+      - /mnt/music/media:/music:ro
+
   # Neon-Core: the stdlib Subsonic/OpenSubsonic music server
   # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The container always
   # listens on 4533; only the host side varies. The host port defaults to
@@ -121,6 +142,9 @@ services:
       # from the Dockhand environment and delete /data/password.key. Empty is fine
       # for a new install: no key is generated any more. Never in git.
       NEON_CORE_PASSWORD_KEY: "${NEON_CORE_PASSWORD_KEY:-}"
+      # neontune-essentia (above). Empty = the tempo/style/embedding analysis is off and
+      # getSimilarSongs2 / getSonicSimilarTracks have nothing to rank.
+      NEON_CORE_ESSENTIA_URL: "${NEON_CORE_ESSENTIA_URL:-http://172.16.16.246:9094}"
     volumes:
       # read-only: Neon-Core only reads the library (scan + stream)
       - /mnt/music/media:/music:ro
