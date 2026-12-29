@@ -1171,6 +1171,57 @@ body.np-wave #np-progress-thumb { display: none; }
   letter-spacing: 0; text-align: center; line-height: 1.5;
 }
 .quarantine-note { color: var(--text-dim); font-size: 0.75rem; margin: 0 0 12px; }
+/* ── Processing (admin): per-pass coverage, live pass, per-track status ── */
+.proc-block { padding: 12px 14px; margin-bottom: 12px; background: var(--card-bg);
+  border: 1px solid var(--card-border); border-radius: 10px; }
+.proc-line { margin-bottom: 10px; }
+.proc-line:last-child { margin-bottom: 0; }
+.proc-line-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.75rem; margin-bottom: 4px; }
+.proc-line-head .proc-label { color: var(--text); letter-spacing: 1px; }
+.proc-line-head .proc-count { color: var(--text-dim); white-space: nowrap; }
+.proc-count .proc-ok { color: var(--primary); }
+.proc-count .proc-errn { color: var(--secondary); }
+.proc-count .proc-gap { color: var(--accent); }
+.proc-bar { height: 6px; border-radius: 3px; background: rgba(106,106,138,0.25); overflow: hidden; }
+.proc-bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.6s; }
+.proc-bar.complete > i { background: var(--primary); box-shadow: 0 0 8px rgba(0,240,255,0.6); }
+.proc-bar.unknown > i { width: 100% !important; background: repeating-linear-gradient(45deg,
+  rgba(106,106,138,0.35) 0 6px, transparent 6px 12px); }
+.proc-bar.indeterminate > i { width: 30% !important; background: var(--primary);
+  animation: proc-slide 1.4s linear infinite; }
+@keyframes proc-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.proc-live { border-color: var(--primary); }
+.proc-live .proc-live-title { color: var(--primary); font-size: 0.8rem; letter-spacing: 1px; margin-bottom: 4px; }
+.proc-live .proc-live-track { font-size: 0.75rem; color: var(--text); margin-bottom: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-meta { font-size: 0.7rem; color: var(--text-dim); margin-top: 6px; }
+.proc-meta .proc-errn { color: var(--secondary); }
+.proc-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 4px 0 10px; font-size: 0.75rem; }
+.proc-controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
+.proc-controls input[type=search] { flex: 1; min-width: 140px; background: rgba(10,10,26,0.6); color: var(--text);
+  border: 1px solid var(--card-border); border-radius: 6px; padding: 6px 8px; font-family: var(--font); font-size: 0.75rem; }
+.proc-controls button, .proc-more button { background: transparent; color: var(--primary); border: 1px solid var(--card-border);
+  border-radius: 6px; padding: 5px 10px; font-family: var(--font); font-size: 0.7rem; cursor: pointer; }
+.proc-head, .proc-row { display: grid; grid-template-columns: minmax(0,1fr) repeat(3, 44px); gap: 6px; align-items: center; }
+.proc-head { font-size: 0.6rem; color: var(--text-dim); letter-spacing: 1px; padding: 0 8px 4px;
+  border-bottom: 1px solid rgba(0,240,255,0.15); }
+.proc-head span:not(:first-child) { text-align: center; }
+.proc-row { padding: 7px 8px; border-bottom: 1px solid rgba(106,106,138,0.15); font-size: 0.75rem; cursor: default; }
+.proc-row.has-err { cursor: pointer; }
+.proc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-name .proc-artist { color: var(--text-dim); }
+.pf { justify-self: center; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 4px; font-size: 0.8rem; font-weight: bold; }
+.pf-ok { color: var(--primary); }
+.pf-missing { color: var(--accent); border: 1px dashed rgba(255,170,0,0.6); }
+.pf-error { color: #0a0a1a; background: var(--secondary); box-shadow: 0 0 6px rgba(255,0,170,0.6); }
+.pf-unknown { color: var(--text-dim); opacity: 0.6; }
+.proc-err { grid-column: 1 / -1; color: var(--secondary); font-size: 0.68rem; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.proc-row.open .proc-err { white-space: normal; word-break: break-word; }
+.proc-legend { font-size: 0.65rem; color: var(--text-dim); margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.proc-legend .pf { width: 18px; height: 18px; font-size: 0.7rem; margin-right: 4px; }
+.proc-more { text-align: center; padding: 12px 0; font-size: 0.7rem; color: var(--text-dim); }
 .q-card {
   display: flex; gap: 16px; align-items: flex-start; justify-content: space-between;
   padding: 14px 16px; margin-bottom: 10px; background: var(--card-bg);
@@ -1909,6 +1960,10 @@ body.np-wave #np-progress-thumb { display: none; }
         QUARANTINE
         <span class="nav-badge" id="quarantine-badge" style="display:none"></span>
       </button>
+      <button class="nav-item" data-view="processing" id="nav-processing" style="display:none">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="none" stroke="currentColor" stroke-width="0.5"/><line x1="5" y1="7" x2="19" y2="7" stroke="currentColor" stroke-width="1.5" opacity="0.4"/><line x1="5" y1="7" x2="15" y2="7" stroke="currentColor" stroke-width="1.5"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="1.5"/><line x1="5" y1="17" x2="19" y2="17" stroke="currentColor" stroke-width="1.5" opacity="0.4"/><line x1="5" y1="17" x2="9" y2="17" stroke="currentColor" stroke-width="1.5"/></svg>
+        PROCESSING
+      </button>
       <button class="nav-item" data-view="soulseek">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="5" cy="7" r="1.5" fill="currentColor"/><circle cx="19" cy="7" r="1.5" fill="currentColor"/><circle cx="5" cy="17" r="1.5" fill="currentColor"/><circle cx="19" cy="17" r="1.5" fill="currentColor"/></svg>
         SOULSEEK
@@ -1991,6 +2046,20 @@ body.np-wave #np-progress-thumb { display: none; }
     <div class="view" id="view-quarantine">
       <div class="section-header"><h2>Quarantine</h2><span id="quarantine-count" style="color:var(--text-dim);font-size:0.75rem;"></span></div>
       <div id="quarantine-list"></div>
+    </div>
+
+    <!-- Processing View (admin): which tracks each pass has covered (GET /neon-api/processing) -->
+    <div class="view" id="view-processing">
+      <div class="section-header"><h2>Processing</h2><span id="proc-updated" style="color:var(--text-dim);font-size:0.7rem;"></span></div>
+      <div id="proc-live"></div>
+      <div id="proc-summary"></div>
+      <div class="proc-controls">
+        <label><input type="checkbox" id="proc-incomplete"> Show only incomplete</label>
+        <input type="search" id="proc-q" placeholder="Filter title / artist" autocomplete="off">
+        <button type="button" id="proc-refresh" title="Reload the coverage">Refresh</button>
+      </div>
+      <div id="proc-table"></div>
+      <div class="proc-more" id="proc-more"></div>
     </div>
 
     <!-- Latest Artists View -->
@@ -2228,6 +2297,8 @@ const state = {
   slskdQuery: '',
   slskdAlbums: [],
   deezerPollTimer: null,
+  // Processing view (admin): loaded rows, last /neon-api/processing reply, poll timer (cleared on leaving)
+  proc: { rows: [], total: 0, doc: null, timer: null, run: 0, busy: false, q: '', wasRunning: false, error: null },
   _audioPrimed: false, // iOS audio priming
 };
 
@@ -2299,6 +2370,7 @@ function toast(msg, type) {
 
 /* ── View Switching ── */
 function switchView(name) {
+  if (name !== 'processing') processingLeaveView(); // its poll lives only while the view is open
   state.currentView = name;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const navName = name === 'genre-detail' ? 'genres' : name; // genre detail lives under GENRES
@@ -2317,6 +2389,7 @@ function switchView(name) {
   if (name === 'genres') { $('genre-grid').innerHTML = spinner(); loadGenres().then(renderGenreGrid); }
   if (name === 'deemix') deezerEnterView();
   if (name === 'quarantine') { $('quarantine-list').innerHTML = spinner(); loadQuarantine().then(renderQuarantine); }
+  if (name === 'processing') processingEnterView();
 }
 document.querySelectorAll('.nav-item').forEach(b => {
   b.addEventListener('click', () => switchView(b.dataset.view));
@@ -2532,6 +2605,8 @@ function coreBaseUrl() {
 // Admin-only sidebar link to the Core's /settings. Hidden (not just styled away)
 // for non-admins so it cannot be tabbed to.
 function updateSettingsLink() {
+  $('nav-processing').style.display = state.isAdmin ? '' : 'none';   // admin-only, like Settings
+  if (!state.isAdmin && state.currentView === 'processing') switchView('home');
   const a = $('nav-settings');
   if (state.isAdmin) {
     a.href = coreBaseUrl() + '/settings';
@@ -3416,6 +3491,245 @@ function checkPlayed(audio) {
     reportPlay(track.id, true).then(counted => { if (counted) onPlayCounted(track.id); });
   }
 }
+// ── Processing (admin) ──
+// GET /neon-api/processing: per-pass coverage (waveform from the fp-gate, loudness and tempo/style
+// from the Core), the live pass, and per-track status. The table is loaded PROC_PAGE rows at a
+// time ("Load more"), never the whole library at once. While the view is open AND a pass is
+// running, only the summary/live block is polled (limit=1); the table reloads when the pass ends.
+// The timer is a setTimeout chain cleared by processingLeaveView() (switchView on leaving).
+const PROC_PAGE = 50;
+const PROC_POLL_MS = 3000;
+const PROC_INCOMPLETE_KEY = 'processing-incomplete';   // persisted like 'replaygain' / 'volume'
+
+function procIncomplete() { return localStorage.getItem(PROC_INCOMPLETE_KEY) === '1'; }
+
+function procQuery(offset, limit) {
+  const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (procIncomplete()) qs.set('incomplete', '1');
+  if (state.proc.q) qs.set('q', state.proc.q);
+  return coreApi('GET', 'processing?' + qs.toString());
+}
+
+function processingLeaveView() {
+  if (state.proc.timer) { clearTimeout(state.proc.timer); state.proc.timer = null; }
+  state.proc.run++;   // replies still in flight are ignored
+}
+
+function processingEnterView() {
+  $('proc-incomplete').checked = procIncomplete();
+  $('proc-q').value = state.proc.q;
+  if (!state.isAdmin) {
+    $('proc-summary').innerHTML = '<p class="quarantine-note">Processing status is for admins only.</p>';
+    $('proc-live').innerHTML = ''; $('proc-table').innerHTML = ''; $('proc-more').innerHTML = '';
+    return;
+  }
+  $('proc-table').innerHTML = spinner();
+  procReload();
+}
+
+// Reload from the first page (view opened, filter changed, a pass finished, Refresh).
+async function procReload() {
+  processingLeaveView();
+  const run = state.proc.run;
+  state.proc.busy = true;
+  try {
+    const doc = await procQuery(0, PROC_PAGE);
+    if (run !== state.proc.run || state.currentView !== 'processing') return;
+    state.proc.doc = doc; state.proc.rows = doc.tracks; state.proc.total = doc.total; state.proc.error = null;
+  } catch (e) {
+    if (run !== state.proc.run) return;
+    state.proc.doc = null; state.proc.rows = []; state.proc.total = 0;   // nothing stale on screen
+    state.proc.error = e.status === 403 ? 'Admins only.' : ('Could not load processing status: ' + e.message);
+  } finally {
+    if (run === state.proc.run) state.proc.busy = false;
+  }
+  renderProcessing();
+  procSchedule();
+}
+
+async function procLoadMore() {
+  if (state.proc.busy || state.proc.rows.length >= state.proc.total) return;
+  const run = state.proc.run;
+  state.proc.busy = true;
+  renderProcMore();
+  try {
+    const doc = await procQuery(state.proc.rows.length, PROC_PAGE);
+    if (run !== state.proc.run) return;
+    state.proc.rows = state.proc.rows.concat(doc.tracks);
+    state.proc.total = doc.total;
+    state.proc.doc = Object.assign({}, doc, { tracks: state.proc.rows });
+  } catch (e) {
+    if (run === state.proc.run) toast('Could not load more: ' + e.message, 'error');
+  } finally {
+    if (run === state.proc.run) state.proc.busy = false;
+  }
+  renderProcessing();
+}
+
+function procIsRunning(doc) {
+  return !!(doc && ((doc.running && doc.running.pass) || (doc.crawl && doc.crawl.running)));
+}
+
+// Poll only while the view is open and something is running.
+function procSchedule() {
+  if (state.proc.timer) { clearTimeout(state.proc.timer); state.proc.timer = null; }
+  const running = procIsRunning(state.proc.doc);
+  if (!running || state.currentView !== 'processing') { state.proc.wasRunning = running; return; }
+  state.proc.wasRunning = true;
+  const run = state.proc.run;
+  state.proc.timer = setTimeout(async function() {
+    state.proc.timer = null;
+    if (run !== state.proc.run || state.currentView !== 'processing') return;
+    let doc;
+    try { doc = await procQuery(0, 1); } catch (e) { doc = null; }
+    if (run !== state.proc.run || state.currentView !== 'processing') return;
+    if (!doc) { procSchedule(); return; }   // a blip: keep the last state, try again
+    if (!procIsRunning(doc)) { procReload(); return; }   // pass finished: refresh the table too
+    state.proc.doc = Object.assign({}, doc, { tracks: state.proc.rows, total: state.proc.total });
+    renderProcSummary(); renderProcLive();
+    procSchedule();
+  }, PROC_POLL_MS);
+}
+
+function fmtEta(sec) {
+  if (sec == null) return null;
+  if (sec < 60) return sec + 's';
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return h ? h + 'h ' + m + 'm' : m + 'm';
+}
+
+function procLine(label, done, total, errors, unknownWhy) {
+  if (done == null) {
+    return '<div class="proc-line"><div class="proc-line-head"><span class="proc-label">' + esc(label) + '</span>'
+      + '<span class="proc-count">unknown — ' + esc(unknownWhy || 'not reported') + '</span></div>'
+      + '<div class="proc-bar unknown"><i></i></div></div>';
+  }
+  const complete = total > 0 && done >= total;
+  const pct = total > 0 ? Math.min(100, Math.round(done / total * 1000) / 10) : 0;
+  let count = (complete ? '<span class="proc-ok">✓ ' : '') + done + '/' + total + (complete ? ' complete</span>' : '');
+  if (!complete && total > 0) count += ' · <span class="proc-gap">' + (total - done) + ' missing</span>';
+  if (errors) count += ' · <span class="proc-errn">' + errors + ' error' + (errors === 1 ? '' : 's') + '</span>';
+  return '<div class="proc-line"><div class="proc-line-head"><span class="proc-label">' + esc(label) + '</span>'
+    + '<span class="proc-count">' + count + '</span></div>'
+    + '<div class="proc-bar' + (complete ? ' complete' : '') + '"><i style="width:' + pct + '%"></i></div></div>';
+}
+
+function renderProcSummary() {
+  const doc = state.proc.doc;
+  if (state.proc.error) { $('proc-summary').innerHTML = '<p class="quarantine-note">' + esc(state.proc.error) + '</p>'; return; }
+  if (!doc) return;
+  const s = doc.summary, ess = doc.essentia || {}, cr = doc.crawl || {};
+  let html = '<div class="proc-block">'
+    + procLine('WAVEFORM', s.waveform, s.tracks, 0, 'fp-gate unreachable')
+    + procLine('LOUDNESS', s.loudness, s.tracks, s.loudnessErrors)
+    + procLine('TEMPO & STYLE', s.sonic, s.tracks, s.sonicErrors);
+  const meta = [];
+  if (s.waveformIndexed != null) meta.push('fp-gate index ' + s.waveformIndexed + ' file' + (s.waveformIndexed === 1 ? '' : 's')
+    + (s.waveformWithoutPeaks ? ' (<span class="proc-errn">' + s.waveformWithoutPeaks + ' without peaks</span>)' : ''));
+  if (cr.reachable && cr.lastEnd) meta.push('last re-crawl ' + new Date(cr.lastEnd * 1000).toLocaleString()
+    + (cr.added || cr.removed ? ' (+' + (cr.added || 0) + ' / −' + (cr.removed || 0) + ')' : ''));
+  if (!ess.configured) meta.push('Essentia: not configured');
+  else if (!ess.reachable) meta.push('<span class="proc-errn">Essentia: unreachable</span>');
+  else meta.push('Essentia: ' + (ess.busy ? 'busy' : 'idle') + (ess.queue ? ' · queue ' + ess.queue : ''));
+  html += '<div class="proc-meta">' + meta.join(' · ') + '</div></div>';
+  $('proc-summary').innerHTML = html;
+  $('proc-updated').textContent = 'updated ' + new Date().toLocaleTimeString();
+}
+
+function renderProcLive() {
+  const doc = state.proc.doc;
+  const r = doc && doc.running;
+  const cr = doc && doc.crawl;
+  let html = '';
+  if (r && r.pass) {
+    const name = r.pass === 'analysis' ? 'ANALYSING — loudness · tempo & style'
+      : r.pass === 'scan' ? 'SCANNING LIBRARY — reading tags' : String(r.pass).toUpperCase();
+    const cur = r.current ? (esc(r.current.title || r.current.id) + (r.current.artist ? ' <span class="proc-artist" style="color:var(--text-dim)">· ' + esc(r.current.artist) + '</span>' : ''))
+      : '<span style="color:var(--text-dim)">current track not reported</span>';
+    const known = r.total != null && r.total > 0;
+    const pct = known ? Math.min(100, Math.round(r.done / r.total * 1000) / 10) : 0;
+    const bits = [known ? r.done + '/' + r.total : r.done + ' files so far'];
+    if (r.ratePerMinute != null) bits.push(r.ratePerMinute + '/min');
+    const eta = fmtEta(r.etaSeconds);
+    if (eta != null) bits.push('ETA ' + eta);
+    html += '<div class="proc-block proc-live"><div class="proc-live-title">' + esc(name) + '</div>'
+      + '<div class="proc-live-track">' + cur + '</div>'
+      + '<div class="proc-bar' + (known ? '' : ' indeterminate') + '"><i style="width:' + pct + '%"></i></div>'
+      + '<div class="proc-meta">' + bits.join(' · ') + '</div></div>';
+  }
+  if (cr && cr.running) {
+    html += '<div class="proc-block proc-live"><div class="proc-live-title">FP-GATE RE-CRAWL RUNNING</div>'
+      + '<div class="proc-bar indeterminate"><i></i></div>'
+      + '<div class="proc-meta">waveform coverage refreshes about every 10 s while it runs</div></div>';
+  }
+  $('proc-live').innerHTML = html;
+}
+
+function procFlag(label, done, err) {
+  if (err) return '<span class="pf pf-error" title="' + esc(label + ': error — ' + err) + '">!</span>';
+  if (done === true) return '<span class="pf pf-ok" title="' + esc(label) + ': done">✓</span>';
+  if (done === false) return '<span class="pf pf-missing" title="' + esc(label) + ': missing">—</span>';
+  return '<span class="pf pf-unknown" title="' + esc(label) + ': unknown (service unreachable)">?</span>';
+}
+
+function renderProcTable() {
+  const rows = state.proc.rows;
+  if (state.proc.error) { $('proc-table').innerHTML = ''; return; }
+  if (!rows.length) {
+    $('proc-table').innerHTML = '<p class="quarantine-note">' + (state.proc.q ? 'No tracks match the filter.'
+      : procIncomplete() ? 'Nothing incomplete — every pass has covered every track.' : 'No tracks in the library.') + '</p>';
+    return;
+  }
+  let html = '<div class="proc-head"><span>TITLE · ARTIST</span><span>WAVE</span><span>LUFS</span><span>STYLE</span></div>';
+  rows.forEach(function(t, i) {
+    const errs = [];
+    if (t.loudnessError) errs.push('Loudness: ' + t.loudnessError);
+    if (t.sonicError) errs.push('Tempo & style: ' + t.sonicError);
+    html += '<div class="proc-row' + (errs.length ? ' has-err' : '') + '" data-idx="' + i + '">'
+      + '<div class="proc-name" title="' + esc((t.title || '') + ' · ' + (t.artist || '') + (t.album ? ' — ' + t.album : '')) + '">'
+      + esc(t.title || t.id) + ' <span class="proc-artist">· ' + esc(t.artist || '') + '</span></div>'
+      + procFlag('Waveform', t.waveform, null)
+      + procFlag('Loudness', t.loudness, t.loudnessError)
+      + procFlag('Tempo & style', t.sonic, t.sonicError)
+      + (errs.length ? '<div class="proc-err">' + esc(errs.join(' · ')) + '</div>' : '')
+      + '</div>';
+  });
+  html += '<div class="proc-legend"><span><span class="pf pf-ok">✓</span>done</span><span><span class="pf pf-missing">—</span>missing</span>'
+    + '<span><span class="pf pf-error">!</span>error (tap the row for the message)</span><span><span class="pf pf-unknown">?</span>unknown</span></div>';
+  $('proc-table').innerHTML = html;
+}
+
+function renderProcMore() {
+  const n = state.proc.rows.length, total = state.proc.total;
+  if (state.proc.error || !n) { $('proc-more').innerHTML = ''; return; }
+  $('proc-more').innerHTML = 'Showing ' + n + ' of ' + total
+    + (n < total ? ' <button type="button" id="proc-more-btn"' + (state.proc.busy ? ' disabled' : '') + '>'
+      + (state.proc.busy ? 'Loading…' : 'Load ' + Math.min(PROC_PAGE, total - n) + ' more') + '</button>' : '');
+}
+
+function renderProcessing() {
+  renderProcLive(); renderProcSummary(); renderProcTable(); renderProcMore();
+}
+
+$('proc-incomplete').addEventListener('change', function(e) {
+  localStorage.setItem(PROC_INCOMPLETE_KEY, e.target.checked ? '1' : '0');
+  procReload();
+});
+let _procSearchTimer = null;
+$('proc-q').addEventListener('input', function(e) {
+  clearTimeout(_procSearchTimer);
+  _procSearchTimer = setTimeout(function() {
+    state.proc.q = e.target.value.trim();
+    if (state.currentView === 'processing') procReload();
+  }, 300);
+});
+$('proc-refresh').addEventListener('click', function() { if (state.currentView === 'processing') procReload(); });
+$('proc-more').addEventListener('click', function(e) { if (e.target.id === 'proc-more-btn') procLoadMore(); });
+$('proc-table').addEventListener('click', function(e) {   // tap a row with an error: show the whole message
+  const row = e.target.closest('.proc-row.has-err');
+  if (row) row.classList.toggle('open');
+});
+
 // ── Waveform on the progress bar ──
 // The track's shape from the fingerprint index (GET /fp-api/api/waveform: 1000 peaks, 0..255),
 // two-tone split at the playhead + a 1px playhead line. Static data, no AudioContext, so unlike
