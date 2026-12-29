@@ -2,7 +2,7 @@
 // static assets, stale-while-revalidate for the Subsonic API.
 // Bump VERSION on every deploy (keep it equal to NEONTUNE_BUILD in index.html).
 // Even if a bump is forgotten, index.html is network-first, so deploys still land.
-const VERSION = '27';
+const VERSION = '28';
 const CACHE = 'neontune-' + VERSION;
 const SHELL = [
   '/',
@@ -36,7 +36,7 @@ self.addEventListener('activate', e => {
 });
 
 // Fetch: network-first for HTML/navigations, cache-first for static assets,
-// SWR for the Subsonic API, network-only for streams, /deezer-api/, /neon-api/ and /core/
+// SWR for the Subsonic API, network-only for streams, /deezer-api/, /jamendo-api/, /neon-api/ and /core/
 self.addEventListener('fetch', e => {
   // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
   if (e.request.method !== 'GET') return;
@@ -44,6 +44,13 @@ self.addEventListener('fetch', e => {
 
   // neontune-deezer (ARL status, downloads, browse) — always live, never cached
   if (url.pathname.startsWith('/deezer-api/')) {
+    e.respondWith(fetch(e.request));
+    return;
+  }
+
+  // neontune-jamendo (Quick list, audio proxy, waveforms) — always live, never cached
+  // here: the sidecar keeps everything on disk, and audio needs Range requests intact
+  if (url.pathname.startsWith('/jamendo-api/')) {
     e.respondWith(fetch(e.request));
     return;
   }

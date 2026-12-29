@@ -1,0 +1,5 @@
+{
+  "_comment": "neontune-jamendo config. Copy to /opt/neontune-jamendo/config.json on the host (mounted at /data). Placeholder only — never commit the real client_id. The environment variable of the same name overrides it.",
+
+  "NEONTUNE_JAMENDO_CLIENT_ID": "YOUR_CLIENT_ID"
+}

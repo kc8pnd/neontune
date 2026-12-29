@@ -1403,7 +1403,8 @@ body.np-wave #np-progress-thumb { display: none; }
   font-size: 0.75rem;
   letter-spacing: 1px;
 }
-.track-ctx-menu[hidden] { display: none; }
+.track-ctx-menu[hidden], .track-ctx-menu button[hidden] { display: none; }
+.track-ctx-menu .ctx-sep { height: 1px; margin: 4px 0; background: var(--card-border); }
 .track-ctx-menu button {
   display: block;
   width: 100%;
@@ -2312,7 +2313,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '27';
+const NEONTUNE_BUILD = '28';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3302,9 +3303,10 @@ function playCurrent() {
     _installTimeupdateCheck(audio);
     audio._tuInstalled = true;
   }
-  audio.src = streamUrl(track.id);
+  // External queue items (Jamendo Quick list) carry their own streamUrl; library tracks use the Core
+  audio.src = track.streamUrl || streamUrl(track.id);
   state.playReported = false;
-  reportPlay(track.id, false);
+  if (!track.streamUrl) reportPlay(track.id, false); // the Core can't scrobble a track it doesn't have
   applyVolume();
   state.isPlaying = true;
   $('np-play').textContent = '⏸';
@@ -3317,7 +3319,7 @@ function playCurrent() {
   });
   // Update now playing display
   $('np-star').dataset.id = track.id;
-  $('np-star').disabled = false;
+  $('np-star').disabled = !!track.streamUrl; // external tracks can't be starred in the library
   syncStarButtons();
   document.body.classList.add('has-track');
   $('np-title').textContent = track.title;
@@ -3326,7 +3328,8 @@ function playCurrent() {
   const cover = $('np-cover');
   cover.hidden = true;
   cover.onload = () => { cover.hidden = false; };
-  if (track.coverArt) cover.src = coverUrl(track.coverArt);
+  if (track.coverArtUrl) cover.src = track.coverArtUrl;
+  else if (track.coverArt) cover.src = coverUrl(track.coverArt);
   else cover.removeAttribute('src');
   // Find artist name
   const album = state.albums.find(a => a.id === state.albumDetailId) || state.albums.find(a => a.id === track.album);
@@ -3357,7 +3360,7 @@ async function onPlayCounted(songId) {
 // Count a play once per track, when playback passes 60%
 function checkPlayed(audio) {
   const track = state.albumQueue[state.queueIndex];
-  if (!track || state.playReported) return;
+  if (!track || state.playReported || track.streamUrl) return; // external: not a library play
   // Transcoded streams may not report a duration, so prefer the library's value
   const duration = track.duration || audio.duration;
   if (duration > 0 && audio.currentTime >= duration * 0.6) {
@@ -3381,7 +3384,10 @@ function npWaveformSet(peaks) {
   npWaveformResize();
 }
 async function npWaveformLoad(track) {
-  const path = track && track.path;
+  // External tracks (no library path) may carry a waveformUrl serving the same {peaks: base64}
+  // shape; the cache key is that URL, so it can never collide with a library path
+  const external = track && !track.path && track.waveformUrl;
+  const path = external ? track.waveformUrl : track && track.path;
   npWaveform.path = path || null;
   if (!path || !state.auth) { npWaveformSet(null); return; }
   if (npWaveform.cache.has(path)) { npWaveformSet(npWaveform.cache.get(path)); return; }
@@ -3390,7 +3396,7 @@ async function npWaveformLoad(track) {
   npWaveformPaint();
   let peaks = null;
   try {
-    const res = await fetch('/fp-api/api/waveform?path=' + encodeURIComponent(path), { headers: SESSION_HDR });
+    const res = await fetch(external ? path : '/fp-api/api/waveform?path=' + encodeURIComponent(path), { headers: SESSION_HDR });
     if (res.ok) {
       const data = await res.json();
       const bin = atob(data.peaks || '');
@@ -3810,7 +3816,71 @@ function playPlaylistSong(songs, idx) {
   playCurrent();
 }
 
-/* ── Track context menu: Play next / Add to queue ──
+/* ── Quick list: royalty-free similar tracks from Jamendo (neontune-jamendo, /jamendo-api/) ──
+   Seeded from a library song's artist + genres. The sidecar holds the client_id, caches every
+   API response, track record, waveform and audio file on disk; the browser only ever talks to
+   /jamendo-api/. The result REPLACES the queue (it is not Play next / Add to queue). */
+// The song's genre names: OpenSubsonic genres [{name}] first, else the legacy genre string
+function songGenres(s) {
+  const out = [];
+  const add = n => { n = String(n || '').trim(); if (n && !out.includes(n)) out.push(n); };
+  if (Array.isArray(s.genres)) s.genres.forEach(g => add(typeof g === 'string' ? g : g && g.name));
+  if (!out.length && s.genre) String(s.genre).split(/[;,/]/).forEach(add);
+  return out;
+}
+// A Jamendo track (sidecar's normalized shape) as a queue item. No replayGain, so
+// trackGainDb() is null and the gain stays 1; streamUrl/coverArtUrl/waveformUrl make
+// playCurrent() and the waveform use the sidecar instead of the Core.
+function jamendoQueueItem(t) {
+  const jid = parseInt(t.id, 10);
+  const lic = t.licenseName || (t.license ? 'Creative Commons' : '');
+  return {
+    id: 'jamendo:' + jid, title: t.title || 'Unknown',
+    artist: (t.artist || 'Unknown artist') + (lic ? ' \u00b7 ' + lic : ''),
+    album: t.album || '', coverArt: null,
+    coverArtUrl: /^https?:\/\//.test(t.image || '') ? t.image : null,
+    duration: t.duration || 0, replayGain: null, path: null,
+    streamUrl: '/jamendo-api/stream?trackid=' + jid,
+    waveformUrl: '/jamendo-api/waveform?trackid=' + jid,
+    source: 'jamendo', jamendoId: jid, license: t.license || '', licenseName: lic,
+    shareUrl: t.shareUrl || ('https://www.jamendo.com/track/' + jid), dlAllowed: !!t.dlAllowed,
+  };
+}
+let _quickListBusy = false;
+async function quickList(song) {
+  if (_quickListBusy) return;
+  const artist = song.artist || song._albumArtist || '';
+  const genres = songGenres(song);
+  if (!artist && !genres.length) { toast('Quick list: this track has no artist or genre to match', 'error'); return; }
+  _quickListBusy = true;
+  toast('Finding similar royalty-free tracks\u2026');
+  try {
+    const qs = 'artist=' + encodeURIComponent(artist) + '&genres=' + encodeURIComponent(genres.join(',')) + '&limit=20';
+    let res, data = null;
+    try {
+      res = await fetch('/jamendo-api/api/similar?' + qs, { cache: 'no-store' });
+    } catch (e) { toast('Quick list: the Jamendo service is not reachable', 'error'); return; }
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok || !data) {
+      const msg = data && data.error ? data.error : '';
+      if (res.status === 503 && /not configured/.test(msg)) toast('Quick list: Jamendo is not configured on the server', 'error');
+      else if (!data) toast('Quick list: the Jamendo service is not reachable (HTTP ' + res.status + ')', 'error');
+      else toast('Quick list failed: ' + (msg || 'HTTP ' + res.status), 'error');
+      return;
+    }
+    const tracks = (data.tracks || []).filter(t => parseInt(t.id, 10) > 0).map(jamendoQueueItem);
+    const like = (data.seed && data.seed.artist) || artist || genres.join(', ');
+    if (!tracks.length) { toast('Quick list: no similar royalty-free tracks found for ' + like, 'error'); return; }
+    state.albumQueue = tracks;
+    state.queueIndex = 0;
+    playCurrent();
+    toast('Quick list: ' + tracks.length + ' tracks like ' + like, 'success');
+  } finally {
+    _quickListBusy = false;
+  }
+}
+
+/* ── Track context menu: Play next / Add to queue / Quick list ──
    Library track rows get it: each library renderer sets row.__song on the rows it
    builds. Remote rows (Soulseek results, Deezer previews) never do, so they keep the
    browser's own menu and never touch the queue. Cover-art cards (renderAlbumCards) get
@@ -3886,7 +3956,9 @@ function trackCtxMenu() {
   m.setAttribute('role', 'menu');
   m.hidden = true;
   m.innerHTML = '<button type="button" role="menuitem" data-act="next">Play next</button>'
-    + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>';
+    + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>'
+    + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
+    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with similar royalty-free tracks from Jamendo">Quick list</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -3894,6 +3966,10 @@ function trackCtxMenu() {
     const target = _trackCtxTarget;
     closeTrackCtxMenu();
     if (!target) return;
+    if (btn.dataset.act === 'quick') {
+      if (target.song) { primeAudio(); quickList(target.song); } // prime: still in the click
+      return;
+    }
     const next = btn.dataset.act === 'next';
     if (target.song) queueSong(target.song, next);
     else if (target.albumId) { primeAudio(); queueAlbum(target.albumId, next); } // prime: still in the click
@@ -3910,6 +3986,9 @@ function closeTrackCtxMenu() {
 function openTrackCtxMenu(target, x, y) {
   const m = trackCtxMenu();
   _trackCtxTarget = target;
+  // Quick list is seeded from one song: not offered on album cards
+  m.querySelector('[data-act="quick"]').hidden = !target.song;
+  m.querySelector('[data-sep="quick"]').hidden = !target.song;
   m.style.left = '0px'; m.style.top = '0px';
   m.hidden = false;
   const w = m.offsetWidth, h = m.offsetHeight;

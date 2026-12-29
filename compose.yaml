@@ -72,6 +72,26 @@ services:
       - /mnt/music/media:/music:rw
       - /opt/neontune-deezer:/data:rw
 
+  # Jamendo "Quick list": royalty-free similar tracks, proxied by neontune's nginx
+  # at /jamendo-api/. Stdlib only. The client_id is never baked in: it comes from
+  # /data/config.json on the host volume (copy config.example.jamendo.json there,
+  # key NEONTUNE_JAMENDO_CLIENT_ID); without it the API routes answer 503.
+  # Everything Jamendo returns stays on that volume: cache/queries/ (API responses,
+  # 7-day TTL), tracks/ (normalized records), waveform/, audio/<id>.mp32.
+  neontune-jamendo:
+    build:
+      context: .
+      dockerfile: jamendo_api.Dockerfile
+    image: neontune-jamendo:latest
+    container_name: neontune-jamendo
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+    environment:
+      NEONTUNE_JAMENDO_DATA: /data
+    volumes:
+      - /opt/neontune-jamendo:/data:rw
+
   # Neon-Core: the stdlib Subsonic/OpenSubsonic music server
   # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The container always
   # listens on 4533; only the host side varies. The host port defaults to

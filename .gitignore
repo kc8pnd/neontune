@@ -10,3 +10,6 @@ arl
 arl.state
 state.db
 state.db-*
+# neontune-jamendo live config (holds the Jamendo client_id) and its on-disk cache
+config.json
+config.jamendo.json
