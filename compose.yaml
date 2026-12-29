@@ -90,7 +90,7 @@ services:
     environment:
       NEONTUNE_JAMENDO_DATA: /data
     volumes:
-      - /opt/neontune-jamendo:/data:rw
+      - /mnt/music/jamendo-data:/data:rw
 
   # Neon-Core: the stdlib Subsonic/OpenSubsonic music server
   # (spec: core-spec/SPEC.md, runbook: CUTOVER.md). The container always
