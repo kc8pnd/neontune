@@ -794,9 +794,9 @@ body:not(.has-track) #nowplaying { display: none; }
 /* Waveform mode: the track's indexed peaks replace the plain fill (body.np-wave is set only
    once a waveform loaded; otherwise the plain bar above is untouched). The bar grows a strip. */
 #np-wave { display: none; position: absolute; inset: 0; width: 100%; height: 100%; }
-body.np-wave { --nowplaying-h: 104px; }
-body.np-wave #nowplaying { padding-top: 24px; }
-body.np-wave #np-progress-wrap { top: 0; height: 24px; }
+body.np-wave { --nowplaying-h: 120px; }
+body.np-wave #nowplaying { padding-top: 40px; }
+body.np-wave #np-progress-wrap { top: 0; height: 40px; }
 body.np-wave #np-progress-bar,
 body.np-wave #np-progress-wrap.dragging #np-progress-bar {
   height: 100%; border-radius: 0; background: rgba(0,0,0,0.35);
@@ -1525,7 +1525,7 @@ body.np-wave #np-progress-thumb { display: none; }
   #np-progress-thumb { width: 16px; height: 16px; top: -5px; }
   /* waveform works on mobile too (no AudioContext): a taller in-flow strip */
   body.np-wave #nowplaying { padding-top: 10px; }
-  body.np-wave #np-progress-wrap { height: 32px; }
+  body.np-wave #np-progress-wrap { height: 40px; }
   body.np-wave #np-progress-bar,
   body.np-wave #np-progress-wrap.dragging #np-progress-bar { height: 100%; border-radius: 4px; }
   .np-vol-wrap { display: none; }
@@ -2277,7 +2277,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '23';
+const NEONTUNE_BUILD = '24';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
