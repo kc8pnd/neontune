@@ -2277,7 +2277,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '22';
+const NEONTUNE_BUILD = '23';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3406,6 +3406,16 @@ function npWaveformPaint() {
       ctx.fillRect(x, (H - h) / 2, 1, h);
     }
   }
+  // vertical falloff: brightest on the centre line, darkening symmetrically
+  // toward top and bottom. One gradient, composited only onto drawn bars.
+  const fall = ctx.createLinearGradient(0, 0, 0, H);
+  fall.addColorStop(0, 'rgba(0,0,0,0.7)');
+  fall.addColorStop(0.5, 'rgba(0,0,0,0)');
+  fall.addColorStop(1, 'rgba(0,0,0,0.7)');
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = fall;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'source-over';
   // playhead: 1 CSS px in the bright accent
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = primary;
