@@ -67,6 +67,8 @@ services:
       FP_DB: /data/fingerprints.db
       FP_QUARANTINE: /staging/.quarantine
       FP_HTTP_PORT: 9092
+      # seconds between incremental re-crawls of /music, indexing files that skipped /staging (0 = off)
+      FP_CRAWL_INTERVAL: "${FP_CRAWL_INTERVAL:-3600}"
     volumes:
       - /mnt/music/staging:/staging:rw
       - /mnt/music/media:/music:rw
@@ -145,6 +147,8 @@ services:
       # neontune-essentia (above). Empty = the tempo/style/embedding analysis is off and
       # getSimilarSongs2 / getSonicSimilarTracks have nothing to rank.
       NEON_CORE_ESSENTIA_URL: "${NEON_CORE_ESSENTIA_URL:-http://172.16.16.246:9094}"
+      # neontune-fp-gate, asked (with the caller's session) which tracks have a waveform for /api/processing
+      NEON_CORE_FP_GATE_URL: "${NEON_CORE_FP_GATE_URL:-http://172.16.16.246:9092}"
     volumes:
       # read-only: Neon-Core only reads the library (scan + stream)
       - /mnt/music/media:/music:ro

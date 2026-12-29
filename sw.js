@@ -2,7 +2,7 @@
 // static assets, stale-while-revalidate for the Subsonic API.
 // Bump VERSION on every deploy (keep it equal to NEONTUNE_BUILD in index.html).
 // Even if a bump is forgotten, index.html is network-first, so deploys still land.
-const VERSION = '30';
+const VERSION = '31';
 const CACHE = 'neontune-' + VERSION;
 const SHELL = [
   '/',
@@ -36,7 +36,8 @@ self.addEventListener('activate', e => {
 });
 
 // Fetch: network-first for HTML/navigations, cache-first for static assets,
-// SWR for the Subsonic API, network-only for streams, /deezer-api/, /jamendo-api/, /essentia-api/, /neon-api/ and /core/
+// SWR for the Subsonic API, network-only for streams, /deezer-api/, /jamendo-api/, /essentia-api/,
+// /fp-api/, /neon-api/ (incl. the Processing view's /neon-api/processing) and /core/
 self.addEventListener('fetch', e => {
   // Never intercept non-GET requests (e.g. POST /admin-api/api/delete)
   if (e.request.method !== 'GET') return;
@@ -61,7 +62,15 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // The server's own JSON API (profile, avatar) — always live, never cached
+  // neontune-fp-gate (quarantine, waveforms, index status) — always live, never cached here
+  // (waveform replies still carry their own HTTP Cache-Control for the browser cache)
+  if (url.pathname.startsWith('/fp-api/')) {
+    e.respondWith(fetch(e.request));
+    return;
+  }
+
+  // The server's own JSON API (profile, avatar, and /neon-api/processing: the admin Processing
+  // view's live coverage + progress, which must never be served stale) — always live, never cached
   if (url.pathname.startsWith('/neon-api/')) {
     e.respondWith(fetch(e.request));
     return;
