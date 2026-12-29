@@ -25,6 +25,14 @@ user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
     GET  /api/quarantine          -> {"status":"ok","items":[...]}   (read from the sidecars)
     POST /api/quarantine/action   -> body {name,action}; action = discard|restore|replace
     GET  /api/waveform?path=      -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
+    GET  /api/status              -> {"indexed", "withoutPeaks", "paths": [...], "crawl": {...},
+                                      "library", "db"}  (any signed-in user; the Core's coverage view)
+
+Scheduled re-crawl: every FP_CRAWL_INTERVAL seconds (default 3600, 0 = off) a background thread
+runs fp_crawl.crawl() over FP_LIBRARY, so files that reach the library without passing through
+/staging (a deploy window, a manual copy, a restore) still get indexed. One crawl at a time
+(a non-blocking lock: a tick that finds one in flight is skipped). The crawl uses its own sqlite
+connection and commits per file, so /api/waveform and the gate loop never wait behind a decode.
 
 Callers authenticate with the neontune web client's neon_session cookie (forwarded to the music
 server; POSTs also need the header X-Neon-Session: 1), or legacy ?u=&t=&s= / body u,t,s (Navidrome).
@@ -52,6 +60,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import fp_crawl
 import fp_lib
 
 IGNORED_SUFFIXES = (".part", ".tmp", ".!ut")
@@ -78,6 +87,82 @@ class Config:
         self.delete_duplicates = env_bool("FP_DELETE_DUPLICATES", False)
         self.http_port = int(e("FP_HTTP_PORT", "9092"))
         self.navidrome = e("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
+        # seconds between scheduled incremental re-crawls of the library; 0 disables them
+        self.crawl_interval = float(e("FP_CRAWL_INTERVAL", "3600") or 0)
+
+
+class Crawler:
+    """Scheduled incremental re-crawl of the library (fp_crawl.crawl) in a daemon thread.
+
+    Concurrency: `self._busy` is acquired non-blocking, so at most one crawl runs in this process;
+    a tick (or a run_now()) that finds one in flight is skipped, never queued. The crawl opens
+    its own sqlite connection; nothing here touches Gate.conn or holds a lock across a decode."""
+
+    FIRST_DELAY = 60  # seconds after start before the first crawl (let the gate settle first)
+
+    def __init__(self, cfg, crawl=None, clock=time.time):
+        self.cfg = cfg
+        self._crawl = crawl or fp_crawl.crawl
+        self._clock = clock
+        self._busy = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._stop = threading.Event()
+        self.state = {"running": False, "lastStart": None, "lastEnd": None,
+                      "added": None, "removed": None, "failed": None, "files": None,
+                      "error": None, "interval": cfg.crawl_interval}
+
+    def snapshot(self):
+        with self._state_lock:
+            return dict(self.state)
+
+    def _set(self, **kw):
+        with self._state_lock:
+            self.state.update(kw)
+
+    def run_now(self):
+        """One crawl in the calling thread. Returns its stats, or None if one was already running."""
+        if not self._busy.acquire(blocking=False):
+            log("CRAWL   skipped: a crawl is already running")
+            return None
+        try:
+            t0 = self._clock()
+            self._set(running=True, lastStart=int(t0), error=None)
+            try:
+                st = self._crawl(self.cfg.library, self.cfg.db, out=lambda line: log("CRAWL   " + line))
+            except Exception as e:  # recorded and logged; the next tick tries again
+                self._set(lastEnd=int(self._clock()), error="%s: %s" % (type(e).__name__, e))
+                log("CRAWL   failed after %.0fs: %s: %s" % (self._clock() - t0, type(e).__name__, e))
+                traceback.print_exc()
+                return None
+            self._set(lastEnd=int(self._clock()), added=st["added"], removed=st["removed"],
+                      failed=st["failed"], files=st["files"])
+            log("CRAWL   done: %d files scanned, %d added, %d removed, %d failed, %d in index, %.1fs"
+                % (st["files"], st["added"], st["removed"], st["failed"], st["indexed"],
+                   st["seconds"]))
+            return st
+        finally:
+            self._set(running=False)
+            self._busy.release()
+
+    def loop(self):
+        if self._stop.wait(min(self.FIRST_DELAY, self.cfg.crawl_interval)):
+            return
+        while not self._stop.is_set():
+            self.run_now()
+            if self._stop.wait(self.cfg.crawl_interval):
+                return
+
+    def start(self):
+        if self.cfg.crawl_interval <= 0:
+            log("crawl: scheduled re-crawl disabled (FP_CRAWL_INTERVAL=%s)" % self.cfg.crawl_interval)
+            return None
+        t = threading.Thread(target=self.loop, name="fp-crawl", daemon=True)
+        t.start()
+        log("crawl: incremental re-crawl of %s every %.0fs" % (self.cfg.library, self.cfg.crawl_interval))
+        return t
+
+    def stop(self):
+        self._stop.set()
 
 
 def move_file(src, dst):
@@ -507,6 +592,22 @@ def get_waveform(cfg, rel):
     }
 
 
+def index_status(cfg, crawler=None):
+    """GET /api/status: the index's paths (those /api/waveform can serve, i.e. with peaks), the
+    row counts and the scheduled crawl's state. Read-only, own connection, per request."""
+    conn = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(cfg.db), uri=True, timeout=10)
+    try:
+        rows = conn.execute("SELECT path, peaks IS NOT NULL AND length(peaks) > 0 FROM track").fetchall()
+    finally:
+        conn.close()
+    paths = sorted(p for p, has in rows if has)
+    crawl = crawler.snapshot() if crawler is not None else {
+        "running": False, "lastStart": None, "lastEnd": None, "added": None, "removed": None,
+        "interval": cfg.crawl_interval}
+    return {"indexed": len(rows), "withoutPeaks": len(rows) - len(paths), "paths": paths,
+            "crawl": crawl, "library": cfg.library, "db": cfg.db}
+
+
 def inside(root, path):
     """True if realpath(path) is strictly inside realpath(root)."""
     r = os.path.realpath(root)
@@ -694,6 +795,7 @@ def do_action(cfg, name, action):
 class QuarantineHandler(BaseHTTPRequestHandler):
     server_version = "neontune-fp-gate/1.0"
     cfg = None  # set by start_http()
+    crawler = None  # set by start_http(); None = no scheduled crawl in this process
 
     def _send(self, code, obj, cache="no-store"):
         body = json.dumps(obj).encode("utf-8")
@@ -739,6 +841,16 @@ class QuarantineHandler(BaseHTTPRequestHandler):
                     self._error(e.code, e.msg)
                     return
                 self._send(200, wf, cache=WAVEFORM_CACHE)
+            elif path == "/api/status":
+                # same check as /api/waveform: any signed-in user (it reveals only what the
+                # library's own browse API already shows: which paths exist)
+                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                u, t, s = (qs.get(k, [""])[0] for k in ("u", "t", "s"))
+                if not valid_user(self.cfg.navidrome, u, t, s, session_cookie(self.headers)):
+                    log("DENY    status user=%r: valid session required" % u)
+                    self._error(403, "valid session required")
+                    return
+                self._send(200, index_status(self.cfg, self.crawler))
             else:
                 self._error(404, "not found")
         except Exception as e:
@@ -810,13 +922,13 @@ class QuarantineHandler(BaseHTTPRequestHandler):
         self._send(200, {"status": "ok", "action": action, "name": name})
 
 
-def start_http(cfg):
+def start_http(cfg, crawler=None):
     """Start the quarantine API in a daemon thread. Returns the server, or None if disabled or
     the port cannot be bound (the gate keeps running either way)."""
     if cfg.http_port <= 0:
         log("http: disabled (FP_HTTP_PORT=%s)" % cfg.http_port)
         return None
-    handler = type("Handler", (QuarantineHandler,), {"cfg": cfg})
+    handler = type("Handler", (QuarantineHandler,), {"cfg": cfg, "crawler": crawler})
     try:
         server = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), handler)
     except OSError as e:
@@ -856,7 +968,9 @@ def main(argv=None):
         n = gate.run_pass(once=True)
         log("once: %d file(s) decided" % n)
         return 0
-    start_http(cfg)
+    crawler = Crawler(cfg)
+    start_http(cfg, crawler)
+    crawler.start()
     while True:
         try:
             gate.run_pass()

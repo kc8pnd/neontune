@@ -35,6 +35,55 @@ def walk(root):
                 yield os.path.join(dirpath, f)
 
 
+def crawl(root, db_path, rebuild=False, out=None):
+    """One incremental crawl of `root` into the index at `db_path`. Returns a stats dict:
+    {"files", "added", "unchanged", "failed", "removed", "indexed", "seconds"}.
+
+    Opens its own connection and closes it at the end, so it can run from a background thread
+    of another process (fp_gate.py's scheduled re-crawl). No transaction is open while a file is
+    decoded: fp_lib.upsert() commits each file on its own, and the stale-row sweep is one short
+    transaction at the end, so readers (the gate's /api/waveform) never wait behind a decode.
+    `out(line)` receives one line per indexed/failed file (default: print)."""
+    out = out or (lambda line: print(line, flush=True))
+    root = os.path.abspath(root)
+    conn = fp_lib.open_db(db_path)
+    try:
+        if rebuild:
+            conn.execute("DELETE FROM track")
+            conn.commit()
+            out("rebuild: cleared index")
+        t0 = time.time()
+        files = list(walk(root))
+        total = len(files)
+        added = skipped = failed = 0
+        for i, path in enumerate(files, 1):
+            if fp_lib.unchanged(conn, path):
+                skipped += 1
+                continue
+            try:
+                info = fp_lib.analyze(path)
+                artist, title = fp_lib.read_tags(path)
+                fp_lib.upsert(conn, path, artist, title, info)
+                added += 1
+                out("[%d/%d] indexed %s — %s  (%s)" % (i, total, artist, title, path))
+            except Exception as e:  # keep crawling; one bad file must not stop the index
+                failed += 1
+                out("[%d/%d] FAILED %s: %s" % (i, total, path, e))
+
+        seen = set(files)
+        prefix = root.rstrip("/") + "/"
+        stale = [(tid, p) for tid, p in conn.execute("SELECT id, path FROM track")
+                 if p.startswith(prefix) and p not in seen and not os.path.exists(p)]
+        for tid, _ in stale:
+            conn.execute("DELETE FROM track WHERE id=?", (tid,))
+        conn.commit()
+        return {"files": total, "added": added, "unchanged": skipped, "failed": failed,
+                "removed": len(stale), "indexed": fp_lib.track_count(conn),
+                "seconds": time.time() - t0}
+    finally:
+        conn.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", nargs="?", default=os.environ.get("FP_LIBRARY", "/music"))
@@ -46,42 +95,11 @@ def main(argv=None):
     if os.path.realpath(root) in excluded_dirs():
         print("refusing to index the staging directory %s" % root, file=sys.stderr)
         return 2
-    conn = fp_lib.open_db(args.db)
-    if args.rebuild:
-        conn.execute("DELETE FROM track")
-        conn.commit()
-        print("rebuild: cleared index", flush=True)
-
-    t0 = time.time()
-    files = list(walk(root))
-    total = len(files)
-    added = skipped = failed = 0
-    for i, path in enumerate(files, 1):
-        if fp_lib.unchanged(conn, path):
-            skipped += 1
-            continue
-        try:
-            info = fp_lib.analyze(path)
-            artist, title = fp_lib.read_tags(path)
-            fp_lib.upsert(conn, path, artist, title, info)
-            added += 1
-            print("[%d/%d] indexed %s — %s  (%s)" % (i, total, artist, title, path), flush=True)
-        except Exception as e:  # keep crawling; one bad file must not stop the index
-            failed += 1
-            print("[%d/%d] FAILED %s: %s" % (i, total, path, e), flush=True)
-
-    seen = set(files)
-    prefix = root.rstrip("/") + "/"
-    stale = [(tid, p) for tid, p in conn.execute("SELECT id, path FROM track")
-             if p.startswith(prefix) and p not in seen and not os.path.exists(p)]
-    for tid, _ in stale:
-        conn.execute("DELETE FROM track WHERE id=?", (tid,))
-    conn.commit()
-
+    st = crawl(root, args.db, rebuild=args.rebuild)
     print("done in %.0fs: %d files, %d indexed, %d unchanged, %d failed, %d stale removed, "
-          "%d tracks in index" % (time.time() - t0, total, added, skipped, failed, len(stale),
-                                  fp_lib.track_count(conn)), flush=True)
-    return 1 if failed and not added and not skipped else 0
+          "%d tracks in index" % (st["seconds"], st["files"], st["added"], st["unchanged"],
+                                  st["failed"], st["removed"], st["indexed"]), flush=True)
+    return 1 if st["failed"] and not st["added"] and not st["unchanged"] else 0
 
 
 if __name__ == "__main__":
