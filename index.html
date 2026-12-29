@@ -2434,7 +2434,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '31';
+const NEONTUNE_BUILD = '32';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3261,6 +3261,9 @@ function handlePlayClick(albumId, trackIdx, source) {
 function syncStarButtons() {
   const favIds = new Set((state.favorites || []).map(a => a.id));
   document.querySelectorAll('.album-card-star, .track-star-btn').forEach(b => {
+    // No id = nothing to reflect: an unresolved Deezer ownership star (data-id="") or the
+    // now-playing star before anything plays. Leave those exactly as they were rendered.
+    if (!b.dataset.id) return;
     const starred = favIds.has(b.dataset.id);
     b.classList.toggle('starred', starred);
     b.innerHTML = starred ? '&#9733;' : '&#9734;';
@@ -3277,6 +3280,7 @@ async function toggleStar(id) {
     await loadFavorites();
     renderFavoritesGrid();
     renderHome();
+    syncStarButtons(); // loadFavorites() syncs too, but it swallows its own errors
     toast(isStarred ? 'Removed from favorites' : 'Added to favorites', 'success');
   } catch (e) { toast('Failed: ' + e.message, 'error'); }
   finally { _starPending.delete(id); }
@@ -4374,8 +4378,10 @@ function openLibraryQuickPanel(songs, title, artist) {
   $('qll-dialog-title').textContent = 'Quick list \u2014 similar to ' + (title || 'this track') + ' by ' + (artist || 'this artist');
   $('qll-dialog-count').textContent = songs.length + (songs.length === 1 ? ' track' : ' tracks') + ' in your library';
   let html = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span>'
-    + '<span class="col-plays">match</span><span class="col-dur">Duration</span><span class="col-play"></span></div>';
+    + '<span class="col-plays">match</span><span class="col-dur">Duration</span><span class="col-fav"></span><span class="col-play"></span></div>';
+  const favIds = new Set((state.favorites || []).map(f => f.id));
   songs.forEach((s, i) => {
+    const starred = !!s.id && favIds.has(s.id);
     const pct = s._similarity == null ? '\u2014' : Math.round(Math.max(0, Math.min(1, s._similarity)) * 100) + '%';
     html += '<div class="track-row" data-qll-index="' + i + '" title="Play this track">'
       + '<span class="col-num">' + (i + 1) + '</span>'
@@ -4383,6 +4389,9 @@ function openLibraryQuickPanel(songs, title, artist) {
       + esc(s._albumArtist || s.artist || '') + ' \u00b7 ' + esc(s._albumName || s.album || '') + '</span></span>'
       + '<span class="col-plays" title="Sonic similarity">' + pct + '</span>'
       + '<span class="col-dur">' + fmtDuration(s.duration) + '</span>'
+      + '<span class="col-fav"><button class="track-star-btn' + (starred ? ' starred' : '') + '" data-id="' + esc(s.id || '') + '"'
+      + (s.id ? '' : ' disabled') + ' title="' + (!s.id ? 'Cannot favorite this track' : starred ? 'Remove from favorites' : 'Add to favorites') + '">'
+      + (starred ? '&#9733;' : '&#9734;') + '</button></span>'
       + '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>'
       + '</div>';
   });
@@ -6277,6 +6286,13 @@ $('ql-dialog-list').addEventListener('click', e => {
 $('ql-dialog-close').addEventListener('click', closeQuickPanel);
 $('ql-dialog').addEventListener('click', function(e) { if (e.target === this) closeQuickPanel(); });
 $('qll-dialog-list').addEventListener('click', e => {
+  // The whole star cell is a no-play zone (also catches a click on a disabled, id-less star)
+  if (e.target.closest('.col-fav')) {
+    e.stopPropagation();
+    const star = e.target.closest('.track-star-btn');
+    if (star && star.dataset.id && !star.disabled) toggleStar(star.dataset.id); // ignored while in flight (_starPending)
+    return;
+  }
   const row = e.target.closest('.track-row[data-qll-index]');
   const song = row && _qllSongs[parseInt(row.dataset.qllIndex, 10)];
   if (song) playQuickListTrack(song);
