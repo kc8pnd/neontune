@@ -221,5 +221,107 @@ class TestSongExtension(SonicBase):
         self.assertNotIn("neonAnalysis", songs["B - 1.mp3"])           # not measured → no extension
 
 
+class TestSimilarity(SonicBase):
+    """getSimilarSongs2 / getSimilarSongs / getSonicSimilarTracks / findSonicPath over the embeddings."""
+
+    def setUp(self):
+        super().setUp()
+        self.add("A - 3.mp3", mp3("Three", album="Alb"))
+        self.add("C - 1.mp3", mp3("Sea", artist="Cee", album="Cee"))
+        self.add("N - 1.mp3", mp3("NoEmb", artist="Nob", album="Nob"))
+        self.sonic.table["N - 1.mp3"] = ValueError("cannot decode")      # never gets an embedding
+        self.sc.run()
+        self.app = neon_core.App(self.lib, self.tmp, 0)
+        with self.app.db_lock, self.app.db:
+            self.app.db.execute('INSERT OR IGNORE INTO "user"(username, is_admin, created) VALUES (\'t\', 1, 0)')
+        self.user = dict(self.app.db.execute('SELECT * FROM "user" LIMIT 1').fetchone())
+        self.ids = {r["path"]: r["id"] for r in self.app.db.execute("SELECT id, path FROM track")}
+
+    def tearDown(self):
+        self.app.db.close()
+        super().tearDown()
+
+    def call(self, ep, **kw):
+        return getattr(self.app, "ep_" + ep)(neon_core.Params(list(kw.items())), self.user)
+
+    def test_similar_songs2_ranks_by_cosine_and_skips_unembedded(self):
+        seed = self.ids["A - 1.mp3"]
+        d = self.call("getSimilarSongs2", id=seed, count=10)["similarSongs2"]
+        paths = [x["path"] for x in d["song"]]
+        self.assertTrue(d["seedAnalyzed"])
+        self.assertNotIn("A - 1.mp3", paths)                              # never the seed itself
+        self.assertNotIn("N - 1.mp3", paths)                              # no embedding → never returned
+        self.assertEqual(sorted(paths[:2]), ["A - 2.mp3", "A - 3.mp3"])   # same 'style' direction first
+        self.assertEqual(len(paths), 4)
+        # direct check of the order against a brute-force cosine
+        q = vec_for("A - 1.mp3")
+
+        def cos(v):
+            return sum(a * b for a, b in zip(q, v)) / math.sqrt(sum(a * a for a in q) * sum(b * b for b in v))
+        want = sorted((p for p in ("A - 2.mp3", "A - 3.mp3", "B - 1.mp3", "C - 1.mp3")),
+                      key=lambda p: -cos(vec_for(p)))
+        self.assertEqual(paths, want)
+
+    def test_seed_without_embedding_says_so(self):
+        d = self.call("getSimilarSongs2", id=self.ids["N - 1.mp3"])["similarSongs2"]
+        self.assertEqual(d, {"seedAnalyzed": False})
+        with self.assertRaises(neon_core.ApiError) as cm:
+            self.call("getSonicSimilarTracks", id=self.ids["N - 1.mp3"])
+        self.assertEqual(cm.exception.code, 70)
+        with self.assertRaises(neon_core.ApiError) as cm:
+            self.call("getSimilarSongs2", id="nope")
+        self.assertEqual(cm.exception.code, 70)
+        with self.assertRaises(neon_core.ApiError) as cm:
+            self.call("getSimilarSongs2")
+        self.assertEqual(cm.exception.code, 10)
+
+    def test_artist_and_album_seed_exclude_their_own_tracks(self):
+        alb = self.app.db.execute("SELECT album_id FROM track WHERE path = 'A - 1.mp3'").fetchone()[0]
+        paths = [x["path"] for x in self.call("getSimilarSongs", id=alb)["similarSongs"]["song"]]
+        self.assertEqual(sorted(paths), ["B - 1.mp3", "C - 1.mp3"])
+        art = self.app.db.execute("SELECT artist_id FROM track WHERE path = 'C - 1.mp3'").fetchone()[0]
+        paths = [x["path"] for x in self.call("getSimilarSongs2", id=art)["similarSongs2"]["song"]]
+        self.assertNotIn("C - 1.mp3", paths)
+        self.assertNotIn("N - 1.mp3", paths)
+
+    def test_sonic_similar_tracks_shape_json_and_xml(self):
+        d = self.call("getSonicSimilarTracks", id=self.ids["A - 1.mp3"], count=2)
+        self.assertEqual(len(d["sonicMatch"]), 2)
+        m = d["sonicMatch"][0]
+        self.assertEqual(set(m), {"entry", "similarity"})
+        self.assertTrue(0.0 <= m["similarity"] <= 1.0)
+        self.assertGreaterEqual(m["similarity"], d["sonicMatch"][1]["similarity"])
+        _, xml = neon_core.render(neon_core.envelope(d), "xml", None)
+        self.assertIn(b"<sonicMatch similarity=", xml)
+        self.assertIn(b"<entry ", xml)
+
+    def test_find_sonic_path(self):
+        a, c = self.ids["A - 1.mp3"], self.ids["C - 1.mp3"]
+        d = self.call("findSonicPath", startSongId=a, endSongId=c, count=4)["sonicMatch"]
+        ids = [m["entry"]["id"] for m in d]
+        self.assertEqual((ids[0], ids[-1], len(ids)), (a, c, 4))
+        self.assertEqual(len(set(ids)), 4)
+        self.assertNotIn(self.ids["N - 1.mp3"], ids)
+        self.assertEqual(d[0]["similarity"], 1.0)
+        with self.assertRaises(neon_core.ApiError):
+            self.call("findSonicPath", startSongId=a, endSongId=self.ids["N - 1.mp3"])
+
+    def test_extension_advertised_and_endpoints_live(self):
+        names = [n for n, _ in neon_core.EXTENSIONS]
+        self.assertIn("sonicSimilarity", names)
+        for ep in ("getSimilarSongs", "getSimilarSongs2", "getSonicSimilarTracks", "findSonicPath"):
+            self.assertNotIn(ep, neon_core.NOT_YET)
+
+    def test_index_cache_follows_changes(self):
+        first = self.app.embedding_index()
+        self.assertIs(self.app.embedding_index(), first)                  # cached
+        with self.db() as c:
+            c.execute("UPDATE track SET missing = 1 WHERE path = 'C - 1.mp3'")
+        ids = [t for t, _, _ in self.app.embedding_index()]
+        self.assertNotIn(self.ids["C - 1.mp3"], ids)
+        paths = [x["path"] for x in self.call("getSimilarSongs2", id=self.ids["A - 1.mp3"])["similarSongs2"]["song"]]
+        self.assertNotIn("C - 1.mp3", paths)
+
+
 if __name__ == "__main__":
     unittest.main()

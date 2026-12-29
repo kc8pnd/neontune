@@ -12,14 +12,18 @@ Deliberate v1 choices (recorded in SPEC §5.2a / §7.4):
     with ffmpeg when it is available and otherwise serves the original.
 """
 import json
+import math
+import operator
 import os
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import time
 import zlib
+from array import array
 from email.utils import formatdate
 
 import scanner
@@ -261,6 +265,59 @@ def neon_analysis(r):
     if r["ta_dance"] is not None:
         out["danceability"] = r["ta_dance"]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Similarity — cosine over the mean discogs-effnet embeddings (track_analysis.embedding, SPEC §9.2).
+# Brute force: ~1000 tracks x 1280 floats. Unit vectors are cached in memory and rebuilt only when
+# the set of embedded present tracks changes (count / sum(sonic_at) / sum(seq) fingerprint).
+# ---------------------------------------------------------------------------
+SIMILAR_MAX = 500
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(map(operator.mul, a, b)))   # 3.12+: C speed
+
+
+def unit_vector(blob):
+    """Packed little-endian float32 → unit-length array('f'), or None (wrong size, zero, non-finite)."""
+    if not blob or len(blob) % 4:
+        return None
+    v = array("f")
+    v.frombytes(bytes(blob))
+    if sys.byteorder == "big":
+        v.byteswap()
+    n = math.sqrt(_dot(v, v))
+    if not n or not math.isfinite(n):
+        return None
+    return array("f", [x / n for x in v])
+
+
+def centroid(vectors):
+    """Unit-length mean of unit vectors (an album's / artist's 'sound'), or None."""
+    vectors = [v for v in vectors if v is not None]
+    if not vectors:
+        return None
+    return _unit_sum(vectors, [1.0] * len(vectors))
+
+
+def _unit_sum(vectors, weights):
+    """Unit-length weighted sum of same-length vectors, or None when it is the zero vector."""
+    dims = len(vectors[0])
+    acc = [0.0] * dims
+    for v, w in zip(vectors, weights):
+        if len(v) == dims and w:
+            for i, x in enumerate(v):
+                acc[i] += w * x
+    n = math.sqrt(_dot(acc, acc))
+    return array("f", [x / n for x in acc]) if n and math.isfinite(n) else None
+
+
+def rank_similar(query, candidates, exclude, count):
+    """candidates: [(track_id, seq, unit_vector)]. Top `count` (id, similarity) by cosine DESC then seq,
+    never an excluded id; similarity clamped to 0..1 and rounded to 4 decimals."""
+    dims = len(query)
+    scored = [(-_dot(query, v), seq, tid) for tid, seq, v in candidates
+              if tid not in exclude and len(v) == dims]
+    scored.sort()
+    return [(tid, round(min(1.0, max(0.0, -neg)), 4)) for neg, seq, tid in scored[:count]]
 
 
 class LibraryMixin:
@@ -1104,6 +1161,124 @@ class LibraryMixin:
             d["entry"] = entries
         return {"playlist": d}
 
+    # ------------------------------------------------------------------ similarity — SPEC §9.2
+    def embedding_index(self):
+        """[(track_id, seq, unit_vector)] for every PRESENT track with an embedding; tracks without
+        one are simply not in it. Cached until that set changes."""
+        sig_sql = ("SELECT count(*), coalesce(sum(a.sonic_at), 0), coalesce(sum(t.seq), 0) FROM track_analysis a "
+                   "JOIN track t ON t.id = a.track_id WHERE t.missing = 0 AND a.embedding IS NOT NULL")
+        sig = tuple(self._q1(sig_sql))
+        cache = getattr(self, "_emb_cache", None)
+        if cache and cache[0] == sig:
+            return cache[1]
+        rows = self._q("SELECT t.id, t.seq, a.embedding FROM track_analysis a JOIN track t ON t.id = a.track_id "
+                       "WHERE t.missing = 0 AND a.embedding IS NOT NULL ORDER BY t.seq")
+        index = []
+        for tid, seq, blob in rows:
+            v = unit_vector(blob)
+            if v is not None:
+                index.append((tid, seq, v))
+        self._emb_cache = (sig, index)
+        return index
+
+    def _similar_seed(self, seed_id):
+        """id (song, album or artist) → (query unit vector or None, ids to exclude). Unknown → 70.
+        A song seeds with its own embedding; an album/artist with the centroid of its embedded tracks
+        (and their tracks are excluded, so the answer is OTHER music)."""
+        index = self.embedding_index()
+        by_id = {tid: v for tid, _, v in index}
+        kind = self._item_type(seed_id)
+        if kind == "track":
+            if not self._q1("SELECT 1 FROM track WHERE id = ? AND missing = 0", (seed_id,)):
+                raise ApiError(70, "Song not found")
+            return by_id.get(seed_id), {seed_id}
+        if kind == "album":
+            ids = [r[0] for r in self._q("SELECT id FROM track WHERE album_id = ? AND missing = 0", (seed_id,))]
+        elif kind == "artist":
+            ids = [r[0] for r in self._q("SELECT DISTINCT tx.track_id FROM track_artist tx JOIN track t ON "
+                                         "t.id = tx.track_id WHERE tx.artist_id = ? AND t.missing = 0 AND "
+                                         "tx.role IN ('artist', 'albumartist')", (seed_id,))]
+        else:
+            raise ApiError(70, "Item not found")
+        return centroid([by_id.get(t) for t in ids]), set(ids)
+
+    def similar_tracks(self, user, seed_id, count):
+        """(songs [Child], similarities [float], seed_analyzed bool), most similar first."""
+        query, exclude = self._similar_seed(seed_id)
+        if query is None:
+            return [], [], False
+        ranked = rank_similar(query, self.embedding_index(), exclude, count)
+        if not ranked:
+            return [], [], True
+        ids = [t for t, _ in ranked]
+        rows = {}
+        for ch in _chunks(ids):
+            for r in self.song_rows(user, f"t.id IN ({_qmarks_named(len(ch))})", _named(ch)):
+                rows[r["id"]] = r
+        keep = [(t, s) for t, s in ranked if t in rows]
+        return self.songs(user, [rows[t] for t, _ in keep]), [s for _, s in keep], True
+
+    def _similar_songs(self, p, user, key):
+        sid = self._need(p, "id")
+        count = _int(p, "count", 50, 0, SIMILAR_MAX)
+        songs, _, analyzed = self.similar_tracks(user, sid, count)
+        out = {"song": songs} if songs else {}
+        out["seedAnalyzed"] = analyzed        # Neon-Core extra: false = the seed has no embedding yet
+        return {key: out}
+
+    def ep_getSimilarSongs(self, p, user):
+        return self._similar_songs(p, user, "similarSongs")
+
+    def ep_getSimilarSongs2(self, p, user):
+        return self._similar_songs(p, user, "similarSongs2")
+
+    def ep_getSonicSimilarTracks(self, p, user):
+        """OpenSubsonic sonicSimilarity: top-level `sonicMatch` [{entry, similarity}]."""
+        sid = self._need(p, "id")
+        count = _int(p, "count", 10, 0, SIMILAR_MAX)
+        if self._item_type(sid) != "track":
+            raise ApiError(70, "Song not found")
+        songs, sims, analyzed = self.similar_tracks(user, sid, count)
+        if not analyzed:
+            raise ApiError(70, "Song not analysed yet (no sonic embedding)")
+        return {"sonicMatch": [{"entry": s, "similarity": v} for s, v in zip(songs, sims)]}
+
+    def ep_findSonicPath(self, p, user):
+        """OpenSubsonic sonicSimilarity (SPEC §9.4, over embeddings): a path that starts with the start
+        song and ends with the end song. Step i targets the normalised linear interpolation between the
+        two embeddings at i/(count-1) and takes the most similar unused embedded track. `similarity` of
+        each entry = cosine to the previous entry (the first is 1.0)."""
+        start, end = self._need(p, "startSongId"), self._need(p, "endSongId")
+        count = _int(p, "count", 25, 2, 100)
+        index = self.embedding_index()
+        by_id = {tid: v for tid, _, v in index}
+        for sid in (start, end):
+            if sid not in by_id:
+                raise ApiError(70, "Song not found or not analysed yet (no sonic embedding)")
+        a, b = by_id[start], by_id[end]
+        path, used = [start], {start, end}
+        for i in range(1, count - 1):
+            t = i / (count - 1)
+            target = _unit_sum([a, b], [1.0 - t, t])
+            if target is None:
+                continue
+            best = rank_similar(target, index, used, 1)
+            if not best:
+                break
+            path.append(best[0][0])
+            used.add(best[0][0])
+        if end != start:
+            path.append(end)
+        rows = {}
+        for ch in _chunks(path):
+            for r in self.song_rows(user, f"t.id IN ({_qmarks_named(len(ch))})", _named(ch)):
+                rows[r["id"]] = r
+        path = [t for t in path if t in rows]
+        songs = self.songs(user, [rows[t] for t in path])
+        sims = [1.0] + [round(min(1.0, max(0.0, _dot(by_id[path[k - 1]], by_id[path[k]]))), 4)
+                        for k in range(1, len(path))]
+        return {"sonicMatch": [{"entry": s, "similarity": v} for s, v in zip(songs, sims)]}
+
     # ------------------------------------------------------------------ stream — SPEC §5.3 (ORIGINAL only)
     def track_file(self, tid):
         r = self._q1("SELECT t.id, t.path, t.size, t.mtime_ns, t.duration, t.content_type, t.suffix, t.missing, "
@@ -1308,5 +1483,6 @@ IMPLEMENTED = {
     "getSong", "getMusicDirectory", "getGenres", "getAlbumList", "getAlbumList2", "search3", "search2",
     "stream", "getCoverArt", "star", "unstar", "getStarred", "getStarred2", "scrobble", "getNowPlaying",
     "getPlaylists", "getPlaylist", "getRandomSongs", "getSongsByGenre", "getTopSongs",
+    "getSimilarSongs", "getSimilarSongs2", "getSonicSimilarTracks", "findSonicPath",
 }
 BINARY = {"stream", "getCoverArt"}

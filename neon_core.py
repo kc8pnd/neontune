@@ -828,8 +828,9 @@ def validate_setting(key, value):
 
 
 # ---------------------------------------------------------------------------
-# Extensions — SPEC §4.7. sonicSimilarity is not advertised: it is not built yet,
-# and an advertised extension with a stub endpoint breaks clients.
+# Extensions — SPEC §4.7. An advertised extension with a stub endpoint breaks clients, so
+# sonicSimilarity is appended below only when BOTH of its endpoints are really implemented
+# (library.py: cosine over the Essentia embeddings, §9.2/§9.4).
 # ---------------------------------------------------------------------------
 EXTENSIONS = [
     ("transcodeOffset", [1]),
@@ -842,6 +843,9 @@ EXTENSIONS = [
     ("topSongsByArtistId", [1]),
     ("apiKeyAuthentication", [1]),
 ]
+SONIC_ENDPOINTS = ("getSonicSimilarTracks", "findSonicPath")
+if all(callable(getattr(LibraryMixin, "ep_" + _n, None)) and _n in library.IMPLEMENTED for _n in SONIC_ENDPOINTS):
+    EXTENSIONS.append(("sonicSimilarity", [1]))
 
 # Tier C (SPEC §4.6): fixed HTTP status, empty body, credentials not checked.
 TIER_C = {}
@@ -867,9 +871,8 @@ NOT_YET = {
     "stream", "download", "getCoverArt", "getLyrics", "getLyricsBySongId",
     "getTranscodeDecision", "getTranscodeStream", "star", "unstar", "setRating", "scrobble",
     "reportPlayback", "getPlayQueue", "savePlayQueue", "getPlayQueueByIndex",
-    "savePlayQueueByIndex", "getUser", "getSonicSimilarTracks", "findSonicPath",
-    "getAvatar", "getArtistInfo", "getAlbumInfo", "getSimilarSongs",
-    "getSimilarSongs2", "getBookmarks", "createBookmark", "deleteBookmark",
+    "savePlayQueueByIndex", "getUser",
+    "getAvatar", "getArtistInfo", "getAlbumInfo", "getBookmarks", "createBookmark", "deleteBookmark",
     "getInternetRadioStations", "createInternetRadioStation", "updateInternetRadioStation",
     "deleteInternetRadioStation", "getUsers",
 } - library.IMPLEMENTED - {"getAvatar"}   # library.py's layer and getAvatar are live; the rest stays 501
