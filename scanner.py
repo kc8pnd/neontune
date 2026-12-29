@@ -735,7 +735,9 @@ class Scanner:
         self._stop = False
         self.status = {"scanning": False, "count": 0, "folderCount": 0, "scanType": "quick",
                        "started_mono": None, "queued": False, "phase": "idle",
-                       "analysisPending": 0, "analysisDone": 0, "reason": ""}
+                       "analysisPending": 0, "analysisDone": 0, "reason": "",
+                       # the analysis pass's live position (Neon-Core's /api/processing view)
+                       "analysisCurrent": None, "analysisStarted": None, "analysisStartedMono": None}
         self.last_result = None
 
     # --- DB --------------------------------------------------------------
@@ -1253,7 +1255,8 @@ class Scanner:
             " ORDER BY t.seq",
             (int(want_peaks), f, int(want_loudness), f, int(want_sonic), f,
              len(SONIC_UNREACHABLE), SONIC_UNREACHABLE)).fetchall()
-        self._set(analysisPending=len(todo), analysisDone=0)
+        self._set(analysisPending=len(todo), analysisDone=0, analysisCurrent=None,
+                  analysisStarted=int(self.clock()), analysisStartedMono=time.monotonic())
         done = 0
         try:
             for r in todo:
@@ -1261,10 +1264,12 @@ class Scanner:
                     log.info("analysis pass interrupted with %d left; it resumes after the next scan",
                              len(todo) - done)
                     return
+                self._set(analysisCurrent=r["id"])
                 self._analyze_one(conn, r, roots, full, want_peaks, want_loudness, want_sonic)
                 done += 1
                 self._set(analysisPending=len(todo) - done, analysisDone=done)
         finally:
+            self._set(analysisCurrent=None)
             if want_loudness:
                 self._album_loudness(conn)
 

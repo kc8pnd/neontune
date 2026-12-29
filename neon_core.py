@@ -17,7 +17,7 @@ What is built so far:
   * first-party web sessions (SPEC §6.11): POST /api/login → HttpOnly SameSite=Strict cookie
     neon_session, valid on /api/ and /rest/; GET /api/session, POST /api/logout;
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
-    GET /api/users, PUT /api/users/<username>;
+    GET /api/users, PUT /api/users/<username>, GET /api/processing (per-pass coverage);
   * self-service JSON API for any signed-in user (SPEC §6.7): GET/PUT /api/profile (name, email,
     prefs), POST /api/profile/password, POST/DELETE /api/profile/avatar, GET /api/avatar/<user>;
     Subsonic getAvatar and changePassword;
@@ -47,6 +47,9 @@ of legacy encrypted passwords). Config by environment:
   NEON_CORE_ESSENTIA_URL  neontune-essentia sidecar (e.g. http://172.16.16.246:9094) for the tempo/
                           style/embedding analysis; unset = that part of the analysis pass is off
   NEON_CORE_ESSENTIA_TIMEOUT  seconds to wait for one track's analysis (default 900)
+  NEON_CORE_FP_GATE_URL   neontune-fp-gate (default http://172.16.16.246:9092): GET /api/processing
+                          asks its /api/status which tracks have a waveform, forwarding the caller's
+                          neon_session cookie (no shared secret). Empty = waveform coverage unknown
   NEONCORE_USERNAME       first-start admin name (default admin)
   NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
@@ -60,6 +63,8 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
@@ -1056,6 +1061,95 @@ def validate_new_password(pw):
 
 
 
+# ---------------------------------------------------------------------------
+# Processing coverage (GET /api/processing): the fp-gate's waveform index + Essentia's queue
+# ---------------------------------------------------------------------------
+FP_GATE_URL = os.environ.get("NEON_CORE_FP_GATE_URL", "http://172.16.16.246:9092").strip().rstrip("/")
+REMOTE_TIMEOUT_S = 3          # a dead sidecar must not stall the admin view
+GATE_TTL_S = 60               # the gate's path set (~60 KB): a table scroll must not refetch it
+GATE_TTL_CRAWLING_S = 10      # ...but follow a running crawl more closely
+REMOTE_FAIL_TTL_S = 10        # an unreachable service is retried at most this often
+ESSENTIA_TTL_S = 5
+PROCESSING_LIMIT_DEFAULT, PROCESSING_LIMIT_MAX = 200, 500
+
+
+def _get_json(url, headers=None, timeout=REMOTE_TIMEOUT_S):
+    """GET url → parsed JSON object, or None on any failure (unreachable, non-200, not JSON)."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}),
+                                    timeout=timeout) as r:
+            doc = json.loads(r.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log.info("processing: %s unavailable: %s", url.split("?")[0], e)
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+class RemoteStatus:
+    """Cached status of the two services the Core does not own.
+
+    gate(cookie): the fp-gate's /api/status, fetched AS THE CALLER (their neon_session cookie is
+    forwarded; the gate checks it against this server, like /api/waveform). The parsed result is
+    {"rel": set of library-relative paths with peaks, "indexed", "withoutPeaks", "crawl"}, cached
+    process-wide for GATE_TTL_S (the path set is the same for every admin). None = unknown
+    (unreachable, refused, not configured, or no cookie to forward and nothing cached).
+    essentia(): the sidecar's /status, cached ESSENTIA_TTL_S."""
+
+    def __init__(self, gate_url=None, essentia_url=None, fetch=None, clock=time.monotonic):
+        self.gate_url = FP_GATE_URL if gate_url is None else gate_url
+        self.essentia_url = scanner.ESSENTIA_URL if essentia_url is None else essentia_url
+        self.fetch = fetch or _get_json
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._gate = (0.0, None)          # (expires, doc-or-None)
+        self._ess = (0.0, None)
+
+    def gate(self, cookie):
+        if not self.gate_url:
+            return None
+        with self._lock:                  # held across the fetch: concurrent callers share one
+            expires, doc = self._gate
+            if self.clock() < expires:
+                return doc
+            if not cookie:                # nothing to authenticate with: unknown, not cached
+                return None
+            raw = self.fetch(self.gate_url + "/api/status",
+                             {"Cookie": f"{SESSION_COOKIE}={cookie}"})
+            doc = None
+            if raw is not None and isinstance(raw.get("paths"), list):
+                lib = str(raw.get("library") or "/music").rstrip("/") + "/"
+                rel = {p[len(lib):] for p in raw["paths"] if isinstance(p, str) and p.startswith(lib)}
+                crawl = raw.get("crawl") if isinstance(raw.get("crawl"), dict) else {}
+                doc = {"rel": rel, "indexed": raw.get("indexed"),
+                       "withoutPeaks": raw.get("withoutPeaks"), "crawl": crawl}
+                ttl = GATE_TTL_CRAWLING_S if crawl.get("running") else GATE_TTL_S
+            else:
+                ttl = REMOTE_FAIL_TTL_S
+            self._gate = (self.clock() + ttl, doc)
+            return doc
+
+    def essentia(self):
+        if not self.essentia_url:
+            return {"configured": False, "reachable": None, "queue": None, "busy": None}
+        with self._lock:
+            expires, doc = self._ess
+            if self.clock() >= expires:
+                doc = self.fetch(self.essentia_url + "/status")
+                self._ess = (self.clock() + (ESSENTIA_TTL_S if doc else REMOTE_FAIL_TTL_S), doc)
+        if not doc:
+            return {"configured": True, "reachable": False, "queue": None, "busy": None}
+        return {"configured": True, "reachable": True, "queue": doc.get("queue"),
+                "busy": doc.get("busy"), "analysed": doc.get("analysed"), "errors": doc.get("errors")}
+
+
+def _int_param(p, key, default, lo, hi):
+    try:
+        v = int(p.get(key, default))
+    except (TypeError, ValueError):
+        raise ApiError(0, f"{key} must be an integer")
+    return max(lo, min(hi, v))
+
+
 class App(LibraryMixin):
     def __init__(self, music_dir, data_dir, port):
         self.music_dir, self.data_dir, self.port = music_dir, data_dir, port
@@ -1067,6 +1161,7 @@ class App(LibraryMixin):
         self.verified = VerifiedCache()
         self._bootstrap_user()
         self.scanner = scanner.Scanner(self.db_path)
+        self.remote = RemoteStatus()
 
     def start_background(self, scan_on_start=True):
         """Startup quick scan (SPEC §3.2) and the scan.schedule timer."""
@@ -1483,6 +1578,86 @@ class App(LibraryMixin):
                 "__headers__": {"Cache-Control": "private, max-age=604800",
                                 "ETag": f'"{r["id"]}-{r["analyzed_mtime_ns"]}"'}}
 
+
+    # --- processing coverage (admin) -------------------------------------
+    def processing_running(self, live, titles):
+        """The live pass from the scanner's state. `current` only when the state names a track."""
+        idle = {"pass": None, "current": None, "done": 0, "total": 0, "startedAt": None,
+                "etaSeconds": None, "ratePerMinute": None}
+        now_m, now = time.monotonic(), time.time()
+        if live.get("scanning") or live.get("phase") == "tags":
+            sm = live.get("started_mono")
+            # the tag pass walks the tree: no total is known in advance, so no rate/ETA
+            return dict(idle, **{"pass": "scan", "done": live.get("count", 0), "total": None,
+                                 "startedAt": int(now - (now_m - sm)) if sm else None})
+        if live.get("phase") != "peaks":
+            return idle
+        done, pending = live.get("analysisDone", 0), live.get("analysisPending", 0)
+        cur_id = live.get("analysisCurrent")
+        cur = None
+        if cur_id is not None:
+            t = titles.get(cur_id)
+            cur = {"id": cur_id, "title": t[0] if t else None, "artist": t[1] if t else None}
+        sm = live.get("analysisStartedMono")
+        elapsed = (now_m - sm) if sm else 0
+        rate = eta = None
+        if done > 0 and elapsed >= 1:      # a real rate only after real work
+            rate = done / elapsed
+            eta = int(round(pending / rate)) if pending else 0
+        return {"pass": "analysis", "current": cur, "done": done, "total": done + pending,
+                "startedAt": live.get("analysisStarted"), "etaSeconds": eta,
+                "ratePerMinute": round(rate * 60, 1) if rate else None}
+
+    def processing(self, p, cookie):
+        """GET /api/processing: per-pass coverage of every present track (admin only).
+        One SQL query for the whole library; waveform coverage from the fp-gate (cached);
+        waveform is None (unknown) — never False — when the gate cannot be asked."""
+        offset = _int_param(p, "offset", 0, 0, 10**9)
+        limit = _int_param(p, "limit", PROCESSING_LIMIT_DEFAULT, 1, PROCESSING_LIMIT_MAX)
+        only_incomplete = str(p.get("incomplete", "")).lower() in ("1", "true", "yes")
+        q = str(p.get("q", "")).strip().lower()
+        gate = self.remote.gate(cookie)
+        wf = gate["rel"] if gate is not None else None
+        with self.db_lock:
+            rows = self.db.execute(
+                "SELECT t.id, t.path, t.title, t.artist_display, t.album_name, "
+                " a.loudness_at IS NOT NULL AS l, a.sonic_at IS NOT NULL AS s, "
+                " a.loudness_error, a.sonic_error FROM track t "
+                "LEFT JOIN track_analysis a ON a.track_id = t.id WHERE t.missing = 0 "
+                "ORDER BY t.artist_display COLLATE NOCASE, t.title COLLATE NOCASE, t.seq").fetchall()
+        live = self.scanner.snapshot()
+        summary = {"tracks": len(rows), "waveform": None if wf is None else 0, "loudness": 0,
+                   "sonic": 0, "loudnessErrors": 0, "sonicErrors": 0,
+                   "waveformIndexed": gate["indexed"] if gate else None,
+                   "waveformWithoutPeaks": gate["withoutPeaks"] if gate else None}
+        out, titles = [], {}
+        for r in rows:
+            w = None if wf is None else (r["path"] in wf)
+            l_err = None if r["l"] else r["loudness_error"]
+            s_err = None if r["s"] else r["sonic_error"]
+            summary["waveform"] = summary["waveform"] + 1 if w else summary["waveform"]
+            summary["loudness"] += bool(r["l"])
+            summary["sonic"] += bool(r["s"])
+            summary["loudnessErrors"] += l_err is not None
+            summary["sonicErrors"] += s_err is not None
+            titles[r["id"]] = (r["title"], r["artist_display"])
+            if only_incomplete and not (w is False or not r["l"] or not r["s"]):
+                continue
+            if q and q not in (r["title"] or "").lower() and q not in (r["artist_display"] or "").lower():
+                continue
+            out.append({"id": r["id"], "title": r["title"], "artist": r["artist_display"],
+                        "album": r["album_name"], "waveform": w, "loudness": bool(r["l"]),
+                        "sonic": bool(r["s"]), "loudnessError": l_err, "sonicError": s_err})
+        crawl = gate["crawl"] if gate else {}
+        return {"summary": summary,
+                "running": self.processing_running(live, titles),
+                "essentia": self.remote.essentia(),
+                "crawl": {"reachable": gate is not None, "running": crawl.get("running"),
+                          "lastStart": crawl.get("lastStart"), "lastEnd": crawl.get("lastEnd"),
+                          "added": crawl.get("added"), "removed": crawl.get("removed"),
+                          "interval": crawl.get("interval")},
+                "tracks": out[offset:offset + limit], "total": len(out),
+                "offset": offset, "limit": limit}
 
     # --- admin JSON API (SPEC §6.7) ------------------------------------
     def settings_doc(self):
@@ -1971,6 +2146,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"scanStatus": self.app.start_scan(full)["scanStatus"]})
             if path == "/api/users" and m == "GET":
                 return self._json(200, self.app.list_users())
+            if path == "/api/processing" and m == "GET":
+                return self._json(200, self.app.processing(p, tok), {"Cache-Control": "no-store"})
             if path.startswith("/api/users/") and m == "PUT":
                 from urllib.parse import unquote
                 return self._json(200, self.app.set_admin(unquote(path[len("/api/users/"):]),
