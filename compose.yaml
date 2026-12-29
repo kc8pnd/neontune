@@ -35,6 +35,7 @@ services:
       - "9091:9091"
     environment:
       DEEZER_API_CONFIG: /data/config.json
+      # library root, read for ownership checks only; downloads go where deemix's downloadLocation says (set it to the staging root)
       MUSIC_DIR: /music
       STATE_DB: /data/state.db
       ARL_FILE: /data/arl
@@ -51,6 +52,8 @@ services:
 
   # Fingerprint arrival gate: watches /staging, fingerprints each landed file and
   # either moves it into the library or quarantines it. Needs chromaprint+ffmpeg.
+  # Fed by tools/flatten_incoming.py (cron on CT111, not part of this stack) and by
+  # deemix; both must write to the staging ROOT: <staging>/x.mp3 -> /music/x.mp3.
   neontune-fp-gate:
     build:
       context: .
