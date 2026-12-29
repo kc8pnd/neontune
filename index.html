@@ -1113,6 +1113,9 @@ body.np-wave #np-progress-thumb { display: none; }
   font-size: 0.6rem; letter-spacing: 1px; }
 .ql-list .deemix-track-row.ql-owned .deemix-dl-btn { opacity: 0.35; border-color: var(--text-dim); color: var(--text-dim); }
 .ql-list .deemix-track-row.ql-missing .deemix-dl-btn { box-shadow: 0 0 8px rgba(255,170,0,0.35); }
+/* Library Quick list (openLibraryQuickPanel): .track-row rows; the plays column shows the similarity */
+.ql-list .tracklist-header .col-plays, .ql-list .track-row .col-plays { width: 52px; }
+.ql-list .track-row .col-plays { color: var(--primary); }
 .ql-list .deemix-track-row .deemix-dur { width: 64px; }
 
 /* ── Duplicate-download dialog (track already in the library) ── */
@@ -1776,10 +1779,21 @@ body.np-wave #np-progress-thumb { display: none; }
     <p class="ql-count" id="ql-dialog-count"></p>
     <p class="ql-count" id="ql-dialog-note" hidden></p>
     <p class="ql-preview-note" id="ql-dialog-preview-note">&#9888; These are <strong>30-second Deezer previews</strong>,
-      not full songs &mdash; the queue plays only the previews. <strong>DL</strong> downloads the full track;
+      not full songs. <strong>DL</strong> downloads the full track;
       a <span class="ql-key-star">&#9733;</span> / IN LIBRARY tag means you already have it.</p>
     <div class="ql-list" id="ql-dialog-list"></div>
     <div class="dup-dialog-actions"><button class="dup-btn-dim" id="ql-dialog-close">Close</button></div>
+  </div>
+</div>
+
+<!-- Quick list: similar tracks from YOUR library (openLibraryQuickPanel()). A list, not a queue:
+     opening it plays nothing; clicking a row plays that one track. -->
+<div class="dup-dialog-backdrop" id="qll-dialog">
+  <div class="dup-dialog ql-dialog" role="dialog" aria-modal="true" aria-labelledby="qll-dialog-title">
+    <h2 id="qll-dialog-title">Quick list</h2>
+    <p class="ql-count" id="qll-dialog-count"></p>
+    <div class="ql-list" id="qll-dialog-list"></div>
+    <div class="dup-dialog-actions"><button class="dup-btn-dim" id="qll-dialog-close">Close</button></div>
   </div>
 </div>
 
@@ -3950,22 +3964,20 @@ async function quickList(song, note) {
       openQuickPanel([], title, like, why, note); // say why, never an empty silent panel
       return;
     }
-    state.albumQueue = raw.map(deezerQueueItem);
-    state.queueIndex = 0;
-    playCurrent();
     openQuickPanel(raw, title, like, null, note);
     toast('Quick list: ' + raw.length + ' Deezer previews like ' + like, 'success');
   } finally {
     _quickListBusy = false;
   }
 }
-/* ── Quick list: similar tracks from YOUR library (Neon-Core getSimilarSongs2) ──
+/* ── Quick list: similar tracks from YOUR library (Neon-Core getSonicSimilarTracks) ──
    The server ranks every analysed track by cosine similarity of its Essentia style
-   embedding to the clicked one. Every result is a library track: it plays in full via
-   /rest/stream, with its waveform and ReplayGain. The result REPLACES the queue, like the
-   Deezer list. When the track has no embedding yet (the analysis pass takes ~10 s per
-   track, in the background), or the server cannot answer, it says so and falls back to
-   the Deezer Quick list rather than coming back empty. */
+   embedding to the clicked one and returns the score with each match. The result is shown
+   as a LIST (openLibraryQuickPanel): nothing plays and the queue is not touched until the
+   user clicks a row. When the track has no embedding yet (the analysis pass takes ~10 s per
+   track, in the background; the server answers error 70 "Song not analysed yet"), or the
+   server cannot answer, it says so and falls back to the Deezer Quick list rather than
+   coming back empty. */
 let _similarBusy = false;
 async function quickListSimilar(song) {
   if (_similarBusy || _quickListBusy) return;
@@ -3975,24 +3987,25 @@ async function quickListSimilar(song) {
   let fallback = '';
   try {
     toast('Finding similar tracks in your library\u2026');
-    let res;
+    const notAnalysed = '\u201c' + title + '\u201d has not been analysed yet, so there is no style fingerprint to match';
+    let matches;
     try {
-      const data = await navFetch('getSimilarSongs2?id=' + encodeURIComponent(song.id) + '&count=30');
-      res = data['subsonic-response'].similarSongs2 || {};
+      const data = await navFetch('getSonicSimilarTracks?id=' + encodeURIComponent(song.id) + '&count=30');
+      matches = data['subsonic-response'].sonicMatch || [];
     } catch (e) {
-      fallback = 'similar-track search failed (' + (e.message || 'server unreachable') + ')';
+      // Error 70 "Song not analysed yet (no sonic embedding)" = the seed has no embedding.
+      // ("Song not found" is also 70, so the message decides.)
+      if (e.code === 70 && /not analy[sz]ed/i.test(e.message || '')) fallback = notAnalysed;
+      else fallback = 'similar-track search failed (' + (e.code == null ? (e.message || 'server unreachable') : 'server error') + ')';
       return;
     }
-    const songs = (res.song || []).filter(s => s && s.id && s.id !== song.id);
+    const songs = matches.filter(m => m && m.entry && m.entry.id && m.entry.id !== song.id)
+      .map(m => Object.assign({}, m.entry, { _similarity: typeof m.similarity === 'number' ? m.similarity : null }));
     if (!songs.length) {
-      fallback = res.seedAnalyzed === false
-        ? '\u201c' + title + '\u201d has not been analysed yet, so there is no style fingerprint to match'
-        : 'no analysed tracks in your library are similar to \u201c' + title + '\u201d yet';
+      fallback = 'no analysed tracks in your library are similar to \u201c' + title + '\u201d yet';
       return;
     }
-    state.albumQueue = songs.map(toQueueSong);
-    state.queueIndex = 0;
-    playCurrent();
+    openLibraryQuickPanel(songs, title, song.artist || song._albumArtist || '');
     toast('Quick list: ' + songs.length + ' tracks from your library like \u201c' + title + '\u201d', 'success');
   } finally {
     _similarBusy = false;
@@ -4037,6 +4050,52 @@ function closeQuickPanel() {
   dzPreviewStop();
   $('ql-dialog').classList.remove('open');
   $('ql-dialog-list').innerHTML = '';
+}
+// The library Quick list panel: library tracks as normal .track-row rows (title, artist ·
+// album, similarity %, duration). A list, not a queue: opening it plays nothing; a row click
+// plays that one track (playQuickListTrack) and leaves the rest of the list out of the queue.
+let _qllSongs = [];
+function openLibraryQuickPanel(songs, title, artist) {
+  _qllSongs = songs;
+  $('qll-dialog-title').textContent = 'Quick list \u2014 similar to ' + (title || 'this track') + ' by ' + (artist || 'this artist');
+  $('qll-dialog-count').textContent = songs.length + (songs.length === 1 ? ' track' : ' tracks') + ' in your library';
+  let html = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span>'
+    + '<span class="col-plays">match</span><span class="col-dur">Duration</span><span class="col-play"></span></div>';
+  songs.forEach((s, i) => {
+    const pct = s._similarity == null ? '\u2014' : Math.round(Math.max(0, Math.min(1, s._similarity)) * 100) + '%';
+    html += '<div class="track-row" data-qll-index="' + i + '" title="Play this track">'
+      + '<span class="col-num">' + (i + 1) + '</span>'
+      + '<span class="col-title">' + esc(s.title || s.name || 'Unknown') + '<span style="color:var(--text-dim);font-size:0.7rem;margin-left:8px;">'
+      + esc(s._albumArtist || s.artist || '') + ' \u00b7 ' + esc(s._albumName || s.album || '') + '</span></span>'
+      + '<span class="col-plays" title="Sonic similarity">' + pct + '</span>'
+      + '<span class="col-dur">' + fmtDuration(s.duration) + '</span>'
+      + '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>'
+      + '</div>';
+  });
+  $('qll-dialog-list').innerHTML = html + '</div>';
+  $('qll-dialog').classList.add('open');
+  $('qll-dialog-close').focus();
+}
+function closeLibraryQuickPanel() {
+  if (!$('qll-dialog').classList.contains('open')) return;
+  $('qll-dialog').classList.remove('open');
+  $('qll-dialog-list').innerHTML = '';
+  _qllSongs = [];
+}
+// Play exactly one Quick list track now. It is inserted right after the current queue
+// position and played through playCurrent() (/rest/stream, waveform, ReplayGain); every
+// other queue entry stays where it was, and no other Quick list track is queued.
+function playQuickListTrack(song) {
+  primeAudio(); // iOS: still inside the click gesture
+  const track = toQueueSong(song);
+  if (state.queueIndex < 0 || state.queueIndex >= state.albumQueue.length) {
+    state.albumQueue.push(track);
+    state.queueIndex = state.albumQueue.length - 1;
+  } else {
+    state.albumQueue.splice(state.queueIndex + 1, 0, track);
+    state.queueIndex++;
+  }
+  playCurrent();
 }
 
 /* ── Track context menu: Play next / Add to queue / Quick list (library) / Quick list (Deezer) ──
@@ -4117,8 +4176,8 @@ function trackCtxMenu() {
   m.innerHTML = '<button type="button" role="menuitem" data-act="next">Play next</button>'
     + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>'
     + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
-    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with similar-sounding tracks from your library (full tracks)">Quick list</button>'
-    + '<button type="button" role="menuitem" data-act="quick-deezer" title="Replace the queue with 30-second Deezer previews of similar tracks, with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>';
+    + '<button type="button" role="menuitem" data-act="quick" title="List similar-sounding tracks from your library (nothing plays until you click one)">Quick list</button>'
+    + '<button type="button" role="menuitem" data-act="quick-deezer" title="List similar tracks on Deezer (30-second previews), with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -4127,11 +4186,11 @@ function trackCtxMenu() {
     closeTrackCtxMenu();
     if (!target) return;
     if (btn.dataset.act === 'quick') {
-      if (target.song) { primeAudio(); quickListSimilar(target.song); } // prime: still in the click
+      if (target.song) quickListSimilar(target.song); // opens a list; plays nothing
       return;
     }
     if (btn.dataset.act === 'quick-deezer') {
-      if (target.song) { primeAudio(); quickList(target.song); }
+      if (target.song) quickList(target.song); // opens a list; plays nothing
       return;
     }
     const next = btn.dataset.act === 'next';
@@ -5897,16 +5956,24 @@ $('deemix-genres').addEventListener('click', deemixRowClick);
 $('deemix-hot').addEventListener('click', deemixRowClick);
 // Quick list panel: same row handlers (preview, owned star, DL with the duplicate check)
 $('ql-dialog-list').addEventListener('click', e => {
-  // The queue is already playing these previews: pause it so a row preview never plays over it
+  // Pause whatever the queue is playing so a row preview never plays over it
   if (e.target.closest('.deemix-prev-btn') && state.isPlaying && $('np-audio')) $('np-play').click();
   deemixRowClick(e);
 });
 $('ql-dialog-close').addEventListener('click', closeQuickPanel);
 $('ql-dialog').addEventListener('click', function(e) { if (e.target === this) closeQuickPanel(); });
+$('qll-dialog-list').addEventListener('click', e => {
+  const row = e.target.closest('.track-row[data-qll-index]');
+  const song = row && _qllSongs[parseInt(row.dataset.qllIndex, 10)];
+  if (song) playQuickListTrack(song);
+});
+$('qll-dialog-close').addEventListener('click', closeLibraryQuickPanel);
+$('qll-dialog').addEventListener('click', function(e) { if (e.target === this) closeLibraryQuickPanel(); });
 // Capture phase: runs before the dup dialog's own Esc handler, so an Esc that closes the
 // duplicate dialog stacked on top leaves the panel open
 document.addEventListener('keydown', function(e) {
   if (e.key === 'Escape' && $('ql-dialog').classList.contains('open') && !$('dup-dialog').classList.contains('open')) closeQuickPanel();
+  if (e.key === 'Escape' && $('qll-dialog').classList.contains('open')) closeLibraryQuickPanel();
 }, true);
 
 async function pollDownloads() {
