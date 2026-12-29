@@ -2312,7 +2312,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '26';
+const NEONTUNE_BUILD = '27';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2657,7 +2657,8 @@ function renderAlbumCards(list, source) {
     const cover = a.coverArt ? coverUrl(a.coverArt) : '';
     const year = a.year || '';
     const albumId = a.id;
-    return '<div class="album-card" data-id="' + albumId + '" onclick="handleAlbumClick(\'' + albumId + '\',\'' + (source || '') + '\')">'
+    // data-type marks song cards (Most Played, starred songs) for the context menu
+    return '<div class="album-card" data-id="' + albumId + '"' + (a._type === 'song' ? ' data-type="song"' : '') + ' onclick="handleAlbumClick(\'' + albumId + '\',\'' + (source || '') + '\')">'
       + '<div class="album-card-cover-wrap">'
             + (cover ? '<img class="album-card-cover" src="' + cover + '" alt="cover" loading="lazy">' : '<div class="album-card-cover" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:2rem;">&#9635;</div>')
             + '<button class="album-card-star' + (favIds.has(albumId) ? ' starred' : '') + '" data-id="' + albumId + '" onclick="event.stopPropagation();toggleStar(\'' + albumId + '\')" title="' + (favIds.has(albumId) ? 'Remove from favorites' : 'Add to favorites') + '">' + (favIds.has(albumId) ? '&#9733;' : '&#9734;') + '</button>'
@@ -3810,9 +3811,10 @@ function playPlaylistSong(songs, idx) {
 }
 
 /* ── Track context menu: Play next / Add to queue ──
-   Only library track rows get it: each library renderer sets row.__song on the rows it
+   Library track rows get it: each library renderer sets row.__song on the rows it
    builds. Remote rows (Soulseek results, Deezer previews) never do, so they keep the
-   browser's own menu and never touch the queue. */
+   browser's own menu and never touch the queue. Cover-art cards (renderAlbumCards) get
+   it too: a song card acts on that song, an album card on the whole album. */
 function toQueueSong(s) {
   return {
     id: s.id, title: s.title || s.name || 'Unknown',
@@ -3837,8 +3839,46 @@ function queueSong(song, next) {
   else state.albumQueue.push(track);
   toast((next ? 'Playing next: ' : 'Queued: ') + track.title, 'success');
 }
+// Queue every track of an album as one block, in disc/track order. Fetched on demand
+// (when the item is chosen), so it must not rely on the menu still being open.
+async function queueAlbum(albumId, next) {
+  let album;
+  try {
+    const data = await navFetch('getAlbum?id=' + encodeURIComponent(albumId));
+    album = data['subsonic-response']?.album;
+    if (!album) throw new Error('album not found');
+  } catch (e) { toast('Could not load album: ' + e.message, 'error'); return; }
+  const name = album.name || album.title || 'album';
+  const songs = (album.song || []).map((s, i) => ({ s, i }))
+    .sort((a, b) => ((a.s.discNumber || 1) - (b.s.discNumber || 1))
+      || ((a.s.track || 0) - (b.s.track || 0)) || (a.i - b.i))
+    .map(x => x.s);
+  if (!songs.length) { toast('No tracks in ' + name, 'error'); return; }
+  const tracks = songs.map(toQueueSong);
+  const count = tracks.length + (tracks.length === 1 ? ' track' : ' tracks');
+  if (state.queueIndex < 0 || state.queueIndex >= state.albumQueue.length) {
+    // Nothing playing to queue next to: start the album (primeAudio ran in the click)
+    state.albumQueue = tracks;
+    state.queueIndex = 0;
+    playCurrent();
+    toast('Playing: ' + name + ' (' + count + ')', 'success');
+    return;
+  }
+  // Inserting strictly after queueIndex leaves the current track at queueIndex
+  if (next) state.albumQueue.splice(state.queueIndex + 1, 0, ...tracks);
+  else state.albumQueue.push(...tracks);
+  toast(next ? 'Playing next: ' + name + ' (' + count + ')' : 'Queued: ' + count + ' from ' + name, 'success');
+}
+// The song a cover-art song card stands for: the lists that render song cards
+function cardSong(id) {
+  for (const list of [state.mostPlayed, state.favorites]) {
+    const s = (list || []).find(x => x._type === 'song' && x.id === id);
+    if (s) return s;
+  }
+  return null;
+}
 let _trackCtxMenu = null;
-let _trackCtxSong = null;
+let _trackCtxTarget = null; // { song } for a track, or { albumId } for an album card
 function trackCtxMenu() {
   if (_trackCtxMenu) return _trackCtxMenu;
   const m = document.createElement('div');
@@ -3851,9 +3891,12 @@ function trackCtxMenu() {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
     e.stopPropagation();
-    const song = _trackCtxSong;
+    const target = _trackCtxTarget;
     closeTrackCtxMenu();
-    if (song) queueSong(song, btn.dataset.act === 'next');
+    if (!target) return;
+    const next = btn.dataset.act === 'next';
+    if (target.song) queueSong(target.song, next);
+    else if (target.albumId) { primeAudio(); queueAlbum(target.albumId, next); } // prime: still in the click
   });
   m.addEventListener('contextmenu', e => e.preventDefault());
   document.body.appendChild(m);
@@ -3862,11 +3905,11 @@ function trackCtxMenu() {
 }
 function closeTrackCtxMenu() {
   if (_trackCtxMenu) _trackCtxMenu.hidden = true;
-  _trackCtxSong = null;
+  _trackCtxTarget = null;
 }
-function openTrackCtxMenu(song, x, y) {
+function openTrackCtxMenu(target, x, y) {
   const m = trackCtxMenu();
-  _trackCtxSong = song;
+  _trackCtxTarget = target;
   m.style.left = '0px'; m.style.top = '0px';
   m.hidden = false;
   const w = m.offsetWidth, h = m.offsetHeight;
@@ -3879,11 +3922,22 @@ function openTrackCtxMenu(song, x, y) {
   m.style.left = left + 'px'; m.style.top = top + 'px';
 }
 document.addEventListener('contextmenu', e => {
-  const row = e.target.closest && e.target.closest('.track-row');
-  if (!row || !row.__song) { closeTrackCtxMenu(); return; } // native menu elsewhere
+  if (!e.target.closest) { closeTrackCtxMenu(); return; }
+  let target = null;
+  const row = e.target.closest('.track-row');
+  if (row && row.__song) target = { song: row.__song };
+  else {
+    const card = e.target.closest('.album-card');
+    const id = card && card.dataset.id;
+    if (id && id !== 'undefined') {
+      if (card.dataset.type !== 'song') target = { albumId: id };
+      else { const s = cardSong(id); if (s) target = { song: s }; }
+    }
+  }
+  if (!target) { closeTrackCtxMenu(); return; } // native menu elsewhere
   e.preventDefault();
   e.stopPropagation();
-  openTrackCtxMenu(row.__song, e.clientX, e.clientY);
+  openTrackCtxMenu(target, e.clientX, e.clientY);
 });
 document.addEventListener('mousedown', e => {
   if (_trackCtxMenu && !_trackCtxMenu.hidden && !_trackCtxMenu.contains(e.target)) closeTrackCtxMenu();
