@@ -218,7 +218,8 @@ _SONG_COLS = ("t.seq, t.id, t.folder_id, t.path, t.size, t.mtime_ns, t.birth, t.
               "t.rg_album_peak, t.art_sha1, al.art_sha1 AS al_art, "
               "an.starred_at AS an_starred, an.rating AS an_rating, an.play_count AS an_plays, "
               "an.play_date AS an_pdate, ta.rg_track_gain_c, ta.rg_track_peak_c, ta.rg_album_gain_c, "
-              "ta.rg_album_peak_c, b.position_ms AS bm_pos")
+              "ta.rg_album_peak_c, b.position_ms AS bm_pos, ta.bpm AS ta_bpm, ta.musical_key AS ta_key, "
+              "ta.style AS ta_style, ta.danceability AS ta_dance, ta.sonic_at AS ta_sonic_at")
 SONG_FROM = ("FROM track t LEFT JOIN album al ON al.id = t.album_id "
              "LEFT JOIN annotation an ON an.user_id = :uid AND an.item_type = 'track' AND an.item_id = t.id "
              "LEFT JOIN track_analysis ta ON ta.track_id = t.id "
@@ -237,6 +238,29 @@ ALBUMS_OF_ARTIST_ORDER = "a.max_year = 0, a.max_year, a.order_key, a.id"
 
 ALBUM_LIST_TYPES = ("random", "newest", "highest", "frequent", "recent", "alphabeticalByName",
                     "alphabeticalByArtist", "starred", "byYear", "byGenre")
+
+
+def neon_analysis(r):
+    """Neon-Core extension on a song (Child): the measured tempo/key/style, only once the track has
+    been through the essentia sidecar. Its own namespaced object, so no documented field changes
+    meaning; clients that do not know it ignore it."""
+    if not r["ta_sonic_at"]:
+        return None
+    try:
+        styles = json.loads(r["ta_style"] or "[]")
+    except ValueError:
+        styles = []
+    out = {"styles": [{"name": x.get("name"), "p": x.get("p")} for x in styles if isinstance(x, dict)]}
+    if r["ta_bpm"]:
+        out["bpm"] = r["ta_bpm"]
+    if r["ta_key"]:
+        key, _, scale = r["ta_key"].partition(" ")
+        out["key"] = key
+        if scale:
+            out["scale"] = scale
+    if r["ta_dance"] is not None:
+        out["danceability"] = r["ta_dance"]
+    return out
 
 
 class LibraryMixin:
@@ -370,7 +394,9 @@ class LibraryMixin:
             if r["an_pdate"]:
                 c["played"] = iso(r["an_pdate"])
             c.update({
-                "bpm": r["bpm"], "comment": r["comment"], "sortName": r["title_sort_tag"] or "",
+                # documented OpenSubsonic `bpm` (integer): the tag's value; when the file has no BPM
+                # tag, the measured tempo rounded (neonAnalysis.bpm keeps the exact figure)
+                "bpm": r["bpm"] or (int(round(r["ta_bpm"])) if r["ta_bpm"] else 0), "comment": r["comment"], "sortName": r["title_sort_tag"] or "",
                 "mediaType": "song", "musicBrainzId": r["mbz_recording_id"], "isrc": isrc,
                 "genres": [{"name": g} for g in gl], "replayGain": rg,
                 "channelCount": r["channels"], "samplingRate": r["sample_rate"], "bitDepth": r["bit_depth"],
@@ -384,6 +410,9 @@ class LibraryMixin:
                 "displayComposer": r["composer_display"], "moods": [], "groupings": [],
                 "explicitStatus": r["explicit_status"], "works": [], "movements": [],
             })
+            na = neon_analysis(r)
+            if na:
+                c["neonAnalysis"] = na
             out.append(c)
         return out
 

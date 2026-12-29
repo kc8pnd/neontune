@@ -15,6 +15,11 @@ Two passes, in a background thread so the HTTP server keeps serving:
    LRA), committed per track. Then the computed album gains are refreshed.
    Interrupting it loses nothing: the next pass picks up where this one stopped, and
    a track already measured is never measured again unless its file changes.
+   With `analysis.sonic_enabled` and NEON_CORE_ESSENTIA_URL set, the same per-track step also
+   asks the neontune-essentia sidecar (over HTTP: this module stays stdlib-only) for BPM, key,
+   style and the 1280-d style embedding (`essentia_analyze`). The sidecar being down never stops
+   the scan: the error is stored, the rest of this pass skips the sidecar, and the next pass
+   (quick or full) retries.
 
 ffprobe returns tag keys in the FILE's own case (`genre` in an MP3, `GENRE` in a
 FLAC). Every lookup here goes through a lower-cased map. A case-sensitive lookup
@@ -34,7 +39,11 @@ import sqlite3
 import subprocess
 import threading
 import time
+import math
+import struct
 import unicodedata
+import urllib.error
+import urllib.request
 from collections import Counter, defaultdict
 
 log = logging.getLogger("neon-core.scanner")
@@ -58,6 +67,12 @@ ARTICLES = ("the", "el", "la", "los", "las", "le", "les", "os", "as", "o", "a")
 UNKNOWN_ALBUM, UNKNOWN_ARTIST, VARIOUS = "[Unknown Album]", "[Unknown Artist]", "Various Artists"
 ARTIST_JOINER = " • "
 SAFETY_MIN_RATIO = 0.5   # SPEC §3.2 safety valve, per root
+# neontune-essentia sidecar (essentia_api.py). Unset = the tempo/style pass is off.
+ESSENTIA_URL = os.environ.get("NEON_CORE_ESSENTIA_URL", "").strip().rstrip("/")
+ESSENTIA_TIMEOUT = float(os.environ.get("NEON_CORE_ESSENTIA_TIMEOUT", "900"))
+EMBED_DIMS = 1280
+SONIC_FIELDS = ("bpm", "musical_key", "style", "danceability", "embedding")   # parse_sonic() keys
+SONIC_UNREACHABLE = "unreachable: "   # sonic_error prefix: retried by every pass, not only full
 
 
 # ---------------------------------------------------------------------------
@@ -538,11 +553,78 @@ def fp_lib_analyze(path, want_peaks, want_loudness, timeout=900):
 
 
 # ---------------------------------------------------------------------------
+# Tempo / style / embedding: the neontune-essentia sidecar, over HTTP
+# ---------------------------------------------------------------------------
+class SonicUnavailable(Exception):
+    """The sidecar could not be reached (or is not ready): not this track's fault."""
+
+
+def parse_sonic(doc):
+    """The sidecar's /analyze reply → the track_analysis values, validated. ValueError if bad."""
+    if not isinstance(doc, dict):
+        raise ValueError("reply is not an object")
+    try:
+        emb = base64.b64decode(doc.get("embedding") or "", validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("embedding is not base64")
+    if len(emb) != EMBED_DIMS * 4:
+        raise ValueError(f"embedding has {len(emb)} bytes, expected {EMBED_DIMS * 4}")
+    vec = struct.unpack(f"<{EMBED_DIMS}f", emb)
+    if not all(math.isfinite(x) for x in vec) or not any(vec):
+        raise ValueError("embedding is not finite or all zero")
+    bpm = doc.get("bpm")
+    bpm = float(bpm) if isinstance(bpm, (int, float)) and math.isfinite(bpm) and bpm > 0 else None
+    key, scale = doc.get("key"), doc.get("scale")
+    mkey = " ".join(str(x).strip() for x in (key, scale) if isinstance(x, str) and x.strip()) or None
+    styles = []
+    for st in doc.get("styles") or []:
+        if isinstance(st, dict) and isinstance(st.get("name"), str) and isinstance(st.get("p"), (int, float)):
+            styles.append({"name": st["name"][:100], "p": round(float(st["p"]), 4)})
+    dance = doc.get("danceability")
+    dance = float(dance) if isinstance(dance, (int, float)) and math.isfinite(dance) else None
+    return {"bpm": round(bpm, 2) if bpm else None, "musical_key": mkey,
+            "style": json.dumps(styles[:5], separators=(",", ":")), "danceability": dance,
+            "embedding": emb}
+
+
+def essentia_analyze(path, url=None, timeout=None):
+    """POST {path} to the sidecar's /analyze. Returns parse_sonic(reply).
+    SonicUnavailable: cannot connect, or 502/503/504 (models not loaded, proxy down).
+    ValueError: this track failed (bad file, 4xx/422, timeout reading the reply, bad reply)."""
+    base = (url if url is not None else ESSENTIA_URL).rstrip("/")
+    if not base:
+        raise SonicUnavailable("NEON_CORE_ESSENTIA_URL is not set")
+    req = urllib.request.Request(base + "/analyze", data=json.dumps({"path": path}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or ESSENTIA_TIMEOUT) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode("utf-8", "replace")).get("error") or e.reason
+        except (ValueError, AttributeError, OSError):
+            msg = e.reason
+        if e.code in (502, 503, 504):
+            raise SonicUnavailable(f"HTTP {e.code}: {msg}")
+        raise ValueError(f"HTTP {e.code}: {msg}")
+    except TimeoutError:
+        raise ValueError(f"no reply within {timeout or ESSENTIA_TIMEOUT:.0f}s")
+    except (urllib.error.URLError, ConnectionError, OSError) as e:
+        raise SonicUnavailable(str(getattr(e, "reason", e)))
+    try:
+        doc = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("reply is not JSON")
+    return parse_sonic(doc)
+
+
+# ---------------------------------------------------------------------------
 # Settings and folders
 # ---------------------------------------------------------------------------
 DEFAULTS = {"library.paths": ["/music"], "library.follow_symlinks": False,
             "library.ignore_dot_folders": True, "scanner.workers": 4, "album.pid": "legacy",
-            "analysis.peaks_enabled": True, "analysis.loudness_enabled": True, "scan.watch": False, "scan.watch_interval": 60,
+            "analysis.peaks_enabled": True, "analysis.loudness_enabled": True, "analysis.sonic_enabled": True,
+            "scan.watch": False, "scan.watch_interval": 60,
             "library.browse_root": "/"}
 
 
@@ -630,7 +712,7 @@ class ScanAborted(Exception):
 
 class Scanner:
     def __init__(self, db_path, probe=None, extract_art=None, decode_peaks=None, clock=time.time,
-                 measure_loudness=None, analyze=None):
+                 measure_loudness=None, analyze=None, analyze_sonic=None):
         self.db_path = db_path
         self.probe = probe or ffprobe
         self.extract_art = extract_art or ffmpeg_extract_art
@@ -642,6 +724,9 @@ class Scanner:
             self.analyze = fp_lib_analyze           # one decode for both (production)
         else:                                       # tests: compose the injected tools
             self.analyze = self._composed_analyze
+        # tempo/style/embedding: injectable; production uses the sidecar only when its URL is set
+        self.analyze_sonic = analyze_sonic or (essentia_analyze if ESSENTIA_URL else None)
+        self._sonic_down = False      # set for the rest of one pass once the sidecar is unreachable
         self.clock = clock
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -745,8 +830,9 @@ class Scanner:
             settings = read_settings(conn)
             want_p = bool(settings.get("analysis.peaks_enabled", True))
             want_l = bool(settings.get("analysis.loudness_enabled", True))
-            if want_p or want_l:
-                self._analysis_pass(conn, full, want_p, want_l)
+            want_s = bool(settings.get("analysis.sonic_enabled", True)) and self.analyze_sonic is not None
+            if want_p or want_l or want_s:
+                self._analysis_pass(conn, full, want_p, want_l, want_s)
             return result
         finally:
             self._set(scanning=False, phase="idle")
@@ -1143,24 +1229,30 @@ class Scanner:
                 out["errors"]["loudness"] = str(e)[:500]
         return out
 
-    def _analysis_pass(self, conn, full, want_peaks, want_loudness):
+    def _analysis_pass(self, conn, full, want_peaks, want_loudness, want_sonic=False):
         """Per present track, work out what is missing and do only that:
         - stale (size/mtime differ from the analysed ones): everything is redone;
         - peaks wanted and NULL (and no stored error, or a full scan): peaks;
-        - loudness wanted and never measured (and no stored error, or a full scan): loudness.
+        - loudness wanted and never measured (and no stored error, or a full scan): loudness;
+        - sonic (tempo/style/embedding) wanted and never measured (and no stored error, or a full
+          scan, or the stored error is only "sidecar unreachable"): the sidecar.
         A measured track is never measured again until its file changes. Each track commits on
-        its own, so an interrupted pass resumes where it stopped."""
+        its own (autocommit connection), so an interrupted pass resumes where it stopped."""
         roots = {r[0]: r[1] for r in conn.execute("SELECT id, path FROM music_folder")}
         f = 1 if full else 0
+        self._sonic_down = False
         todo = conn.execute(
             "SELECT t.id, t.folder_id, t.path, t.size, t.mtime_ns, a.track_id AS have, "
             " a.analyzed_size, a.analyzed_mtime_ns, a.peaks IS NOT NULL AS has_peaks, a.error, "
-            " a.loudness_at, a.loudness_error FROM track t "
+            " a.loudness_at, a.loudness_error, a.sonic_at, a.sonic_error FROM track t "
             "LEFT JOIN track_analysis a ON a.track_id = t.id WHERE t.missing = 0 AND ("
             " a.track_id IS NULL OR a.analyzed_size IS NOT t.size OR a.analyzed_mtime_ns IS NOT t.mtime_ns"
             " OR (? AND a.peaks IS NULL AND (a.error IS NULL OR ?))"
-            " OR (? AND a.loudness_at IS NULL AND (a.loudness_error IS NULL OR ?))) ORDER BY t.seq",
-            (int(want_peaks), f, int(want_loudness), f)).fetchall()
+            " OR (? AND a.loudness_at IS NULL AND (a.loudness_error IS NULL OR ?))"
+            " OR (? AND a.sonic_at IS NULL AND (a.sonic_error IS NULL OR ? OR substr(a.sonic_error, 1, ?) = ?)))"
+            " ORDER BY t.seq",
+            (int(want_peaks), f, int(want_loudness), f, int(want_sonic), f,
+             len(SONIC_UNREACHABLE), SONIC_UNREACHABLE)).fetchall()
         self._set(analysisPending=len(todo), analysisDone=0)
         done = 0
         try:
@@ -1169,19 +1261,24 @@ class Scanner:
                     log.info("analysis pass interrupted with %d left; it resumes after the next scan",
                              len(todo) - done)
                     return
-                self._analyze_one(conn, r, roots, full, want_peaks, want_loudness)
+                self._analyze_one(conn, r, roots, full, want_peaks, want_loudness, want_sonic)
                 done += 1
                 self._set(analysisPending=len(todo) - done, analysisDone=done)
         finally:
             if want_loudness:
                 self._album_loudness(conn)
 
-    def _analyze_one(self, conn, r, roots, full, want_peaks, want_loudness):
+    def _analyze_one(self, conn, r, roots, full, want_peaks, want_loudness, want_sonic=False):
         stale = (r["have"] is None or r["analyzed_size"] != r["size"]
                  or r["analyzed_mtime_ns"] != r["mtime_ns"])
         do_p = want_peaks and (stale or (not r["has_peaks"] and (r["error"] is None or full)))
         do_l = want_loudness and (stale or (r["loudness_at"] is None
                                             and (r["loudness_error"] is None or full)))
+        s_err, s_at = r["sonic_error"], r["sonic_at"]
+        do_s = want_sonic and not self._sonic_down and (
+            stale or (s_at is None and (s_err is None or full or s_err.startswith(SONIC_UNREACHABLE))))
+        if not (stale or do_p or do_l or do_s):
+            return          # only the sidecar was wanted and it is down: stays NULL, next pass retries
         path = os.path.join(roots.get(r["folder_id"], ""), r["path"])
         res, errs = {"peaks": None, "loudness": None}, {}
         if do_p or do_l:
@@ -1191,6 +1288,16 @@ class Scanner:
             except Exception as e:  # noqa: BLE001 — stored, retried on the next full scan
                 msg = str(e)[:500]
                 errs = {k: msg for k, on in (("peaks", do_p), ("loudness", do_l)) if on}
+        sonic, sonic_err = None, None
+        if do_s:
+            try:
+                sonic = self.analyze_sonic(path)
+            except SonicUnavailable as e:
+                sonic_err = (SONIC_UNREACHABLE + str(e))[:500]
+                self._sonic_down = True
+                log.warning("essentia sidecar unavailable (%s); tempo/style resumes on the next pass", e)
+            except Exception as e:  # noqa: BLE001 — stored, retried on the next full scan
+                sonic_err = (str(e) or type(e).__name__)[:500]
         now = int(self.clock())
         cur = conn.execute("SELECT * FROM track_analysis WHERE track_id = ?", (r["id"],)).fetchone()
         row = dict(cur) if cur is not None and not stale else {}
@@ -1199,7 +1306,9 @@ class Scanner:
             row.update(peaks=None, buckets=1000, fingerprint=None, fp_duration=None, sonic_code=None,
                        error=None, loudness_lufs=None, true_peak_dbfs=None, loudness_range=None,
                        loudness_at=None, loudness_error=None, rg_track_gain_c=None,
-                       rg_track_peak_c=None, rg_album_gain_c=None, rg_album_peak_c=None)
+                       rg_track_peak_c=None, rg_album_gain_c=None, rg_album_peak_c=None,
+                       bpm=None, musical_key=None, style=None, danceability=None, embedding=None,
+                       sonic_at=None, sonic_error=None)
         if do_p:
             pk = res.get("peaks")
             row["peaks"], row["buckets"] = (pk if pk else (None, row.get("buckets") or 1000))
@@ -1214,6 +1323,11 @@ class Scanner:
                            rg_track_peak_c=linear_peak(tp))
             else:
                 row.update(loudness_error=errs.get("loudness") or "no measurement", loudness_at=None)
+        if do_s:
+            if sonic is not None:
+                row.update({k: sonic.get(k) for k in SONIC_FIELDS}, sonic_at=now, sonic_error=None)
+            else:
+                row.update(sonic_error=sonic_err or "no measurement", sonic_at=None, embedding=None)
         cols = list(row)
         conn.execute(
             f"INSERT INTO track_analysis({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "

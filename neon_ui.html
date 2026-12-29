@@ -471,7 +471,8 @@ const GROUPS = [
     ['scan.watch_interval', 'Folder check interval (seconds)', 'How often folder changes are checked.'],
     ['scanner.workers', 'Scanner workers', 'ffprobe processes run in parallel.'],
     ['analysis.peaks_enabled', 'Waveforms', 'Decode each track once to draw its waveform (a second, slower pass).'],
-    ['analysis.loudness_enabled', 'Measure loudness', 'Measure each track\u2019s loudness in the same pass (no extra decode) to compute ReplayGain. Measured once per file.']]],
+    ['analysis.loudness_enabled', 'Measure loudness', 'Measure each track\u2019s loudness in the same pass (no extra decode) to compute ReplayGain. Measured once per file.'],
+    ['analysis.sonic_enabled', 'Tempo and style', 'Ask the Essentia analysis service for each track\u2019s BPM, key, style and similarity fingerprint (about 10 s per track, in the background). Measured once per file. Needs the neontune-essentia container.']]],
   ['Connections', [
     ['api.subsonic_enabled', 'Allow Subsonic API connections', 'Apps such as Symfonium, DSub and the neontune player connect through the Subsonic API. Turning this off disconnects them all; this web page keeps working so you can turn it back on.'],
     ['ui.client_url', 'Music client link', 'Address of the neontune web player, shown as a link on this page and the status page. Leave empty to hide the link.']]],

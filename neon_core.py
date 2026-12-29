@@ -44,6 +44,9 @@ of legacy encrypted passwords). Config by environment:
   AUTH_FAIL_LIMIT / AUTH_FAIL_WINDOW_S                per-(IP, user) throttle (default 5 / 20 s)
   AUTH_ACCOUNT_FAIL_LIMIT / AUTH_ACCOUNT_FAIL_WINDOW_S / AUTH_LOCKOUT_S
                           per-account lockout, any IP (default 10 / 300 s → 60 s)
+  NEON_CORE_ESSENTIA_URL  neontune-essentia sidecar (e.g. http://172.16.16.246:9094) for the tempo/
+                          style/embedding analysis; unset = that part of the analysis pass is off
+  NEON_CORE_ESSENTIA_TIMEOUT  seconds to wait for one track's analysis (default 900)
   NEONCORE_USERNAME       first-start admin name (default admin)
   NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
@@ -178,7 +181,13 @@ CREATE TABLE IF NOT EXISTS track_analysis (
   -- track.rg_* columns are never overwritten; the computed gains sit here beside them.
   loudness_lufs REAL, true_peak_dbfs REAL, loudness_range REAL, loudness_at INTEGER,
   loudness_error TEXT, rg_track_gain_c REAL, rg_track_peak_c REAL, rg_album_gain_c REAL,
-  rg_album_peak_c REAL);
+  rg_album_peak_c REAL,
+  -- tempo + style (neontune-essentia sidecar, scanner.essentia_analyze): bpm (float), musical_key
+  -- ("A minor"), style (JSON [{"name","p"}] top 5 Discogs styles), danceability (0..1), embedding
+  -- (packed little-endian float32 x 1280, mean-pooled discogs-effnet: similarity, §9.2).
+  -- sonic_at = when measured (NULL = never), sonic_error = why the last attempt failed.
+  bpm REAL, musical_key TEXT, style TEXT, danceability REAL, embedding BLOB, sonic_at INTEGER,
+  sonic_error TEXT);
 
 CREATE TABLE IF NOT EXISTS "user" (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
@@ -312,6 +321,7 @@ def init_db(db_path, music_dir="/music"):
         _upgrade_v5_password_hash(conn)
         conn.executescript(SCHEMA)
         _upgrade_v3_loudness(conn)
+        _upgrade_sonic(conn)
         _upgrade_v4_profile(conn)
         defaults = {
             "schema_version": str(SCHEMA_VERSION),
@@ -345,6 +355,19 @@ def _upgrade_v3_loudness(conn):
     """schema v4: the loudness measurement columns on track_analysis (additive)."""
     have = {r[1] for r in conn.execute("PRAGMA table_info(track_analysis)")}
     for col, typ in LOUDNESS_COLUMNS:
+        if col not in have:
+            conn.execute(f"ALTER TABLE track_analysis ADD COLUMN {col} {typ}")
+
+
+SONIC_COLUMNS = (("bpm", "REAL"), ("musical_key", "TEXT"), ("style", "TEXT"), ("danceability", "REAL"),
+                 ("embedding", "BLOB"), ("sonic_at", "INTEGER"), ("sonic_error", "TEXT"))
+
+
+def _upgrade_sonic(conn):
+    """tempo/style/embedding columns on track_analysis (additive, idempotent; schema_version is
+    unchanged because nothing existing changes meaning)."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(track_analysis)")}
+    for col, typ in SONIC_COLUMNS:
         if col not in have:
             conn.execute(f"ALTER TABLE track_analysis ADD COLUMN {col} {typ}")
 
@@ -729,6 +752,8 @@ SETTINGS_SCHEMA = {
     "album.pid": {"type": "enum", "default": "legacy", "allowed": ["legacy", "0.65"]},
     "analysis.peaks_enabled": {"type": "bool", "default": True},
     "analysis.loudness_enabled": {"type": "bool", "default": True},
+    # tempo/style/embedding via the neontune-essentia sidecar (NEON_CORE_ESSENTIA_URL; unset = off)
+    "analysis.sonic_enabled": {"type": "bool", "default": True},
     "replaygain.source": {"type": "enum", "default": "computed", "allowed": ["computed", "tags"]},
     "api.subsonic_enabled": {"type": "bool", "default": True},
     "ui.client_url": {"type": "url", "default": DEFAULT_CLIENT_URL},
@@ -738,7 +763,8 @@ SETTINGS_SCHEMA = {
 # Changing these re-keys or re-roots the library: the change schedules a scan.
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
                     "library.ignore_dot_folders": False, "album.pid": True,
-                    "analysis.loudness_enabled": False}   # True = full scan
+                    "analysis.loudness_enabled": False,
+                    "analysis.sonic_enabled": False}      # True = full scan
 
 
 def validate_setting(key, value):
