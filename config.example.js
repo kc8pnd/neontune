@@ -7,6 +7,10 @@ window.NEONTUNE_CONFIG = {
   // No server address: the app always talks to its own server, same-origin,
   // through the nginx /rest/ proxy. A serverUrl here is ignored.
 
+  // Neon-Core admin UI base URL for the admin-only "Settings" sidebar link
+  // (optional). Leave unset to use this page's host on port 4533.
+  // coreUrl: 'http://your-server:4533',
+
   // Soulseek / slskd (optional — can also be set from the UI)
   slskdServer: 'http://your-slskd-server:5030',
   slskdUser: 'your-username',

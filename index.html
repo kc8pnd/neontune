@@ -1839,6 +1839,11 @@ body.np-wave #np-progress-thumb { display: none; }
         <div class="nav-avatar" id="nav-avatar" aria-hidden="true"></div>
         <div class="nav-user-text">Signed in as<strong id="nav-username"></strong><span class="nav-displayname" id="nav-displayname"></span></div>
       </div>
+      <a class="nav-logout" id="nav-settings" href="#" target="_blank" rel="noopener noreferrer" style="display:none;"
+         title="Server settings, users and library (admin)">
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+        Settings
+      </a>
       <div class="nav-build" id="nav-build" title="Build — if this is old, the client is stale"></div>
       <div class="nav-logout" id="nav-install" style="display:none;" title="Install app">
         <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
@@ -2272,7 +2277,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '20';
+const NEONTUNE_BUILD = '21';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2432,6 +2437,29 @@ async function signIn(username, password) {
   $('password').value = '';
   await startSession(doc);
 }
+// Base URL of Neon-Core (the server's own admin UI). config.js coreUrl wins;
+// otherwise the same host on port 4533 (LAN: client on :8082, Core on :4533).
+// Read at sign-in, not page load, because window.location can differ.
+// KNOWN LIMITATION: over the Cloudflare tunnel the hostname is not the LAN host,
+// so the derived URL will not resolve. Fixing that means serving the Core UI
+// and its /api/ same-origin through this client's nginx — a separate change.
+function coreBaseUrl() {
+  const cfg = window.NEONTUNE_CONFIG || {};
+  const base = cfg.coreUrl || (window.location.protocol + '//' + window.location.hostname + ':4533');
+  return String(base).replace(/\/+$/, '');
+}
+// Admin-only sidebar link to the Core's /settings. Hidden (not just styled away)
+// for non-admins so it cannot be tabbed to.
+function updateSettingsLink() {
+  const a = $('nav-settings');
+  if (state.isAdmin) {
+    a.href = coreBaseUrl() + '/settings';
+    a.style.display = '';
+  } else {
+    a.style.display = 'none';
+    a.href = '#';
+  }
+}
 // Everything after a valid session is known (fresh sign-in, or a cookie from an earlier visit).
 async function startSession(doc) {
   state.serverUrl = window.location.origin;
@@ -2449,6 +2477,7 @@ async function startSession(doc) {
   loginScreen.style.display = 'none';
   app.style.display = 'flex';
   $('deezer-admin-bar').style.display = state.isAdmin ? '' : 'none';
+  updateSettingsLink();
   promptArlIfNeeded(); // admins only; not awaited so the library keeps loading
   const savedVol = localStorage.getItem('volume');
   if (savedVol) state.volume = parseFloat(savedVol);
@@ -2469,6 +2498,7 @@ async function startSession(doc) {
 // `local` = the server already ended the session (401): only clear this page.
 async function signOut(notice, local) {
   state.isAdmin = false;
+  updateSettingsLink();
   state.signedIn = false;
   if (!local) {
     try { await coreApi('POST', 'logout'); } catch (e) { /* the cookie is cleared either way */ }
