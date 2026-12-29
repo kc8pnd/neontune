@@ -27,7 +27,8 @@ class TestDefaults(unittest.TestCase):
             self.assertEqual(fi.CONFIG_FILE, "/etc/neontune/flatten-incoming.env")
 
     def test_no_credentials_in_module(self):
-        src = open(fi.__file__, encoding="utf-8").read()
+        with open(fi.__file__, encoding="utf-8") as f:
+            src = f.read()
         self.assertNotIn("NAVIDROME_PASS", src)
         self.assertNotIn("NAVIDROME_USER", src)
 
@@ -80,6 +81,54 @@ class TestSourceDirs(unittest.TestCase):
 class TestSafeName(unittest.TestCase):
     def test_naming_unchanged(self):
         self.assertEqual(fi.safe_name("AC/DC", "Back:In  Black", ".mp3"), "AC-DC - Back-In Black.mp3")
+
+
+class TestSessionHelpers(unittest.TestCase):
+    def test_session_token(self):
+        self.assertEqual(fi.session_token(["other=1; Path=/",
+                                           "neon_session=abc-_XYZ; HttpOnly; SameSite=Strict"]),
+                         "abc-_XYZ")
+        self.assertIsNone(fi.session_token(["neon_session=; Max-Age=0"]))
+        self.assertIsNone(fi.session_token([]))
+        self.assertIsNone(fi.session_token(None))
+
+    def test_envelope_error(self):
+        self.assertIsNone(fi.envelope_error({"subsonic-response": {"status": "ok"}}))
+        self.assertEqual(fi.envelope_error({"subsonic-response": {
+            "status": "failed", "error": {"code": 50, "message": "User not authorized"}}}),
+            "error 50: User not authorized")
+        self.assertEqual(fi.envelope_error({}), "not a subsonic-response")
+        self.assertEqual(fi.envelope_error([]), "not a subsonic-response")
+
+    def test_no_credentials_no_call(self):
+        self.assertFalse(fi.trigger_scan({}))
+        self.assertFalse(fi.trigger_scan({"NEON_CORE_USER": "admin"}))
+
+
+# The trigger against the real Neon-Core HTTP handler (tests/test_auth.py's in-process server):
+# this is the Core's own auth code, not a stand-in.
+sys.path.insert(0, HERE)
+from test_auth import SessionBase  # noqa: E402
+
+
+class TestTriggerAgainstCore(SessionBase):
+    def conf(self, user, pw):
+        return {"NEON_CORE_URL": self.base, "NEON_CORE_USER": user, "NEON_CORE_PASSWORD": pw}
+
+    def sessions(self):
+        return self.app.db.execute("SELECT count(*) FROM session").fetchone()[0]
+
+    def test_admin_starts_scan_and_signs_out(self):
+        self.assertTrue(fi.trigger_scan(self.conf("dad", "dad-password")))
+        self.assertEqual(self.sessions(), 0)      # /api/logout ended the session
+
+    def test_non_admin_refused(self):
+        self.assertFalse(fi.trigger_scan(self.conf("kid", "kid-password-1")))
+        self.assertEqual(self.sessions(), 0)
+
+    def test_wrong_password(self):
+        self.assertFalse(fi.trigger_scan(self.conf("dad", "nope")))
+        self.assertEqual(self.sessions(), 0)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,8 @@ Configuration, by environment (defaults in brackets):
   FLATTEN_CONFIG        credential file, see below              [/etc/neontune/flatten-incoming.env]
   FLATTEN_LOG_FILE      log file                                [/var/log/flatten_incoming.log]
   FLATTEN_LOCK_FILE     single-run lock                         [/run/flatten_incoming.lock]
+  FLATTEN_GATE_WAIT     max seconds to wait for the gate to take the staged files
+                        before triggering the scan                [120]
 
 Credential file (FLATTEN_CONFIG): KEY=value lines, '#' comments, owned by root, mode 0600 (it
 is refused when group/other can read it). Never commit it; the example in this repo is
@@ -44,6 +46,11 @@ tools/flatten-incoming.env.example. Keys:
   NEON_CORE_URL       [http://172.16.16.246:4533]
   NEON_CORE_USER      an admin account on Neon-Core
   NEON_CORE_PASSWORD  its password
+
+Scan trigger: after staging, the script waits (FLATTEN_GATE_WAIT) for the gate to take the files,
+then signs in to Neon-Core (POST /api/login -> neon_session cookie), calls /rest/startScan with that
+cookie plus X-Neon-Session: 1, and signs out. Without credentials it logs a warning and relies on
+Neon-Core's scan.watch. A configured trigger that fails is logged as ERROR and exits 1.
 
 Requires: python3 (stdlib). Optional: mutagen or ffprobe for non-ID3 tags.
 """
@@ -315,11 +322,11 @@ def stage_file(src, dest):
 
 
 def flatten_one(fpath):
-    """Returns True when the file was staged."""
+    """Returns the staged path, or None."""
     artist, title = read_tags(fpath)
     if not artist or not title:
         log.warning("Skipping %s: no artist/title tags", os.path.basename(fpath))
-        return False
+        return None
 
     ext = os.path.splitext(fpath)[1].lower()
     new_name = safe_name(artist.strip(), title.strip(), ext)
@@ -331,11 +338,11 @@ def flatten_one(fpath):
     if action == "drop":
         log.info("Skipping %s (duplicate, same or larger in the library)", new_name)
         os.remove(fpath)
-        return False
+        return None
     if action == "drop-staged":
         log.info("Skipping %s (duplicate, same or larger already staged)", new_name)
         os.remove(fpath)
-        return False
+        return None
     if action == "replace-staged":
         log.info("Replacing staged %s with larger version", new_name)
     elif library_size is not None:
@@ -344,28 +351,106 @@ def flatten_one(fpath):
 
     stage_file(fpath, dest)
     log.info("Staged: %s -> %s", os.path.basename(fpath), dest)
-    return True
+    return dest
 
 
 # --- scan trigger ---
+#
+# Neon-Core dropped Subsonic token auth (t/s) and has no /auth/login; scripts sign in like the web
+# client: POST /api/login {"username","password"} -> Set-Cookie neon_session=<token>. A /rest/ call
+# carrying that cookie is authenticated as the user; startScan is a state change, so with cookie
+# auth it also needs the header X-Neon-Session: 1, and it is admin-only. The session is ended with
+# POST /api/logout afterwards, so a cron run every 5 minutes does not pile up 30-day sessions.
+#
+# The scan is only useful once the gate has moved the files into the library, so the trigger first
+# waits (bounded) for the staged files to leave staging. Neon-Core's scan.watch would pick them up
+# within its interval anyway; this only makes it immediate.
+
+SESSION_COOKIE = "neon_session"
+CSRF_HEADER = "X-Neon-Session"
+CLIENT_NAME = "flatten-incoming"
+GATE_WAIT_SECONDS = float(os.environ.get("FLATTEN_GATE_WAIT", "120"))
+GATE_POLL_SECONDS = 5
+
+
+def session_token(set_cookie_headers):
+    """The neon_session value from a list of Set-Cookie header values, or None."""
+    for header in set_cookie_headers or ():
+        first = header.split(";", 1)[0].strip()
+        name, sep, value = first.partition("=")
+        if sep and name.strip() == SESSION_COOKIE and value.strip():
+            return value.strip()
+    return None
+
+
+def envelope_error(doc):
+    """None when a Subsonic JSON response says status "ok", else a message. The Core answers
+    Subsonic errors with HTTP 200, so the status code alone proves nothing."""
+    r = doc.get("subsonic-response") if isinstance(doc, dict) else None
+    if not isinstance(r, dict):
+        return "not a subsonic-response"
+    if r.get("status") == "ok":
+        return None
+    err = r.get("error") or {}
+    return "error %s: %s" % (err.get("code"), err.get("message"))
+
+
+def wait_for_gate(paths, timeout=GATE_WAIT_SECONDS, poll=GATE_POLL_SECONDS):
+    """Wait until none of `paths` is still in staging (the gate allowed or quarantined them), at
+    most `timeout` seconds. Returns how many are still there."""
+    deadline = time.time() + timeout
+    left = [p for p in paths if os.path.lexists(p)]
+    while left and time.time() < deadline:
+        time.sleep(poll)
+        left = [p for p in left if os.path.lexists(p)]
+    return len(left)
+
+
+def _http(req):
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.headers.get_all("Set-Cookie") or [], resp.read()
+
 
 def trigger_scan(conf):
-    """Trigger a full Navidrome scan via Subsonic API."""
+    """Sign in to Neon-Core, start a quick scan with the session cookie, sign out.
+    Returns True on success; logs an ERROR and returns False on any failure."""
     base = (conf.get("NEON_CORE_URL") or DEFAULT_CORE_URL).rstrip("/")
     user, password = conf.get("NEON_CORE_USER"), conf.get("NEON_CORE_PASSWORD")
+    if not user or not password:
+        log.warning("No NEON_CORE_USER/NEON_CORE_PASSWORD in %s: not triggering a scan "
+                    "(Neon-Core's scan.watch picks the files up)", CONFIG_FILE)
+        return False
     try:
-        data = json.dumps({"username": user, "password": password}).encode()
-        req = urllib.request.Request(f"{base}/auth/login", data=data,
-                                     headers={"Content-Type": "application/json"})
-        resp = json.loads(urllib.request.urlopen(req, timeout=10).read())
-        salt, token = resp["subsonicSalt"], resp["subsonicToken"]
-        url = (f"{base}/rest/startScan.view"
-               f"?u={user}&t={token}&s={salt}"
-               f"&v=1.16.1&c=hermes&f=json&fullScan=true")
-        urllib.request.urlopen(url, timeout=10)
-        log.info("Navidrome scan triggered")
+        cookies, _ = _http(urllib.request.Request(
+            f"{base}/api/login", method="POST",
+            data=json.dumps({"username": user, "password": password}).encode(),
+            headers={"Content-Type": "application/json"}))
+        token = session_token(cookies)
+        if not token:
+            raise RuntimeError("/api/login returned no %s cookie" % SESSION_COOKIE)
     except Exception as e:
-        log.error("Failed to trigger scan: %s", e)
+        log.error("Scan trigger: sign-in to %s failed: %s", base, e)
+        return False
+    auth = {"Cookie": f"{SESSION_COOKIE}={token}", CSRF_HEADER: "1"}
+    ok = False
+    try:
+        # quick scan: new files have a new (size, mtime), which is all a quick scan needs
+        _, body = _http(urllib.request.Request(
+            f"{base}/rest/startScan?v=1.16.1&c={CLIENT_NAME}&f=json&fullScan=false", headers=auth))
+        err = envelope_error(json.loads(body))
+        if err:
+            log.error("Scan trigger: startScan refused: %s", err)
+        else:
+            log.info("Neon-Core scan triggered")
+            ok = True
+    except Exception as e:
+        log.error("Scan trigger: startScan failed: %s", e)
+    finally:
+        try:
+            _http(urllib.request.Request(f"{base}/api/logout", method="POST", data=b"", headers=auth))
+        except Exception as e:
+            log.warning("Scan trigger: sign-out failed (session expires on its own): %s", e)
+    return ok
 
 
 def main():
@@ -385,20 +470,29 @@ def main():
 
     log.info("=== Scan incoming ===")
     sources = valid_source_dirs(SOURCE_DIRS, STAGING_DIR, LIBRARY_DIR)
-    moved = 0
+    staged = []
     for incoming in sources:
         for fpath in scan_incoming(incoming):
             try:
-                if flatten_one(fpath):
-                    moved += 1
+                dest = flatten_one(fpath)
+                if dest:
+                    staged.append(dest)
             except OSError as e:
                 log.error("Failed on %s: %s", fpath, e)
         clean_empty_dirs(incoming)
 
-    if moved:
-        trigger_scan(load_config(CONFIG_FILE))
-    log.info("Done: %d files staged", moved)
-    return 0
+    rc = 0
+    if staged:
+        conf = load_config(CONFIG_FILE)
+        if conf.get("NEON_CORE_USER") and conf.get("NEON_CORE_PASSWORD"):
+            left = wait_for_gate(staged)
+            if left:
+                log.info("%d staged file(s) still waiting for the fp-gate; scanning anyway "
+                         "(scan.watch catches the rest)", left)
+        if not trigger_scan(conf) and conf.get("NEON_CORE_USER"):
+            rc = 1   # configured but failed: make it visible in the exit status, not only the log
+    log.info("Done: %d files staged", len(staged))
+    return rc
 
 
 if __name__ == "__main__":
