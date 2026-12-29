@@ -2277,7 +2277,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '24';
+const NEONTUNE_BUILD = '25';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -5613,7 +5613,7 @@ document.querySelectorAll('.deemix-tab').forEach(function(tab) {
 let vizCtx = null;
 let vizAnalyser = null;
 let vizAnimId = null;
-let vizSmooth = new Float32Array(64);
+let vizSmooth = new Float32Array(0); // resized to the bar count in drawViz()
 
 async function initViz() {
   const audio = document.getElementById('np-audio');
@@ -5660,10 +5660,12 @@ function drawViz() {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    const barW = 8;
+    const barW = 4;
     const gap = 2;
     const count = Math.min(Math.floor(w / (barW + gap)), bufferLength);
     const step = Math.floor(bufferLength / count);
+    // Smoothing state is sized to the bar count; a count change starts it fresh (zeros)
+    if (vizSmooth.length !== count) vizSmooth = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       const idx = Math.min(i * step, bufferLength - 1);
