@@ -1096,6 +1096,25 @@ body.np-wave #np-progress-thumb { display: none; }
 .pf-msg.ok { color: var(--accent); } .pf-msg.bad { color: var(--secondary); }
 .pf-note { color: var(--text-dim); font-size: 0.72rem; margin-top: 10px; }
 
+/* ── Quick list panel (Deezer suggestions; reuses the dup-dialog box + .deemix-track-row) ── */
+.ql-dialog { width: 680px; padding: 24px 24px 20px; }
+.ql-dialog h2 { font-size: 1rem; letter-spacing: 1px; text-transform: none; margin-bottom: 4px; }
+.ql-count { color: var(--text-dim); font-size: 0.75rem; margin-bottom: 8px !important; }
+.ql-preview-note { border: 1px solid var(--accent); border-radius: 8px; padding: 8px 12px;
+  color: var(--accent); background: rgba(255,170,0,0.06); font-size: 0.75rem; }
+.ql-key-star { color: var(--accent); }
+.ql-list { max-height: 55vh; overflow-y: auto; border: 1px solid var(--card-border); border-radius: 10px;
+  background: rgba(0,0,0,0.3); margin-bottom: 12px; }
+.ql-empty { color: var(--text-dim); padding: 16px; margin: 0 !important; }
+/* Owned: the library star + an IN LIBRARY tag, DL dimmed (it still offers "replace").
+   Not on file: DL stays the bright call to action. */
+.ql-list .deemix-track-row.ql-owned { background: rgba(0,240,255,0.04); }
+.ql-list .deemix-track-row.ql-owned .deemix-dur::after { content: 'IN LIBRARY'; display: block; color: var(--primary);
+  font-size: 0.6rem; letter-spacing: 1px; }
+.ql-list .deemix-track-row.ql-owned .deemix-dl-btn { opacity: 0.35; border-color: var(--text-dim); color: var(--text-dim); }
+.ql-list .deemix-track-row.ql-missing .deemix-dl-btn { box-shadow: 0 0 8px rgba(255,170,0,0.35); }
+.ql-list .deemix-track-row .deemix-dur { width: 64px; }
+
 /* ── Duplicate-download dialog (track already in the library) ── */
 .dup-dialog-backdrop {
   position: fixed; inset: 0; z-index: 200;
@@ -1749,6 +1768,20 @@ body.np-wave #np-progress-thumb { display: none; }
   </div>
 </div>
 
+<!-- Quick list: Deezer suggestions similar to a library track (openQuickPanel()).
+     Before #dup-dialog on purpose: DL on an owned row opens that dialog, which must paint on top. -->
+<div class="dup-dialog-backdrop" id="ql-dialog">
+  <div class="dup-dialog ql-dialog" role="dialog" aria-modal="true" aria-labelledby="ql-dialog-title">
+    <h2 id="ql-dialog-title">Quick list</h2>
+    <p class="ql-count" id="ql-dialog-count"></p>
+    <p class="ql-preview-note" id="ql-dialog-preview-note">&#9888; These are <strong>30-second Deezer previews</strong>,
+      not full songs &mdash; the queue plays only the previews. <strong>DL</strong> downloads the full track;
+      a <span class="ql-key-star">&#9733;</span> / IN LIBRARY tag means you already have it.</p>
+    <div class="ql-list" id="ql-dialog-list"></div>
+    <div class="dup-dialog-actions"><button class="dup-btn-dim" id="ql-dialog-close">Close</button></div>
+  </div>
+</div>
+
 <!-- Duplicate download: the track is already in the library.
      Content and buttons are filled in by showDupDialog(). -->
 <div class="dup-dialog-backdrop" id="dup-dialog">
@@ -2313,7 +2346,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '28';
+const NEONTUNE_BUILD = '29';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3303,7 +3336,7 @@ function playCurrent() {
     _installTimeupdateCheck(audio);
     audio._tuInstalled = true;
   }
-  // External queue items (Jamendo Quick list) carry their own streamUrl; library tracks use the Core
+  // External queue items (Deezer Quick list previews, Jamendo) carry their own streamUrl; library tracks use the Core
   audio.src = track.streamUrl || streamUrl(track.id);
   state.playReported = false;
   if (!track.streamUrl) reportPlay(track.id, false); // the Core can't scrobble a track it doesn't have
@@ -3816,10 +3849,9 @@ function playPlaylistSong(songs, idx) {
   playCurrent();
 }
 
-/* ── Quick list: royalty-free similar tracks from Jamendo (neontune-jamendo, /jamendo-api/) ──
-   Seeded from a library song's artist + genres. The sidecar holds the client_id, caches every
-   API response, track record, waveform and audio file on disk; the browser only ever talks to
-   /jamendo-api/. The result REPLACES the queue (it is not Play next / Add to queue). */
+/* ── Jamendo (neontune-jamendo, /jamendo-api/) ──
+   No longer wired to Quick list (that is Deezer now, below). Kept so a Jamendo queue item still
+   plays through playCurrent(): the sidecar and its nginx route stay in place. */
 // The song's genre names: OpenSubsonic genres [{name}] first, else the legacy genre string
 function songGenres(s) {
   const out = [];
@@ -3846,38 +3878,118 @@ function jamendoQueueItem(t) {
     shareUrl: t.shareUrl || ('https://www.jamendo.com/track/' + jid), dlAllowed: !!t.dlAllowed,
   };
 }
+/* ── Quick list: similar tracks from Deezer (neontune-deezer, /deezer-api/api/deezer/similar) ──
+   Seeded from a library song's artist (first of "A/B, C"). The sidecar walks Deezer's
+   search/artist -> related -> top chain and caches the result for 10 minutes. The result
+   REPLACES the queue (it is not Play next / Add to queue) and opens a panel listing it.
+   Deezer's public API only has 30-second previews: every item is a preview, and the panel
+   says so. Owned tracks stay in the list, marked via dzResolveOwned(); the rest offer DL. */
+function quickSeedArtist(s) {
+  for (const tok of String(s || '').split(/\s*(?:\/|,|&|;|\bfeat\.|\bft\.|\bwith\b)\s*/i)) {
+    if (tok.trim()) return tok.trim();
+  }
+  return '';
+}
+// A sidecar track ({id,title,artist,album,duration,cover,preview,link}) as a queue item.
+// streamUrl = the preview (Deezer's CDN allows any origin, so the crossOrigin audio and the
+// analyser work); replayGain null keeps the gain at 1.
+function deezerQueueItem(t) {
+  const did = parseInt(t.id, 10);
+  return {
+    id: 'deezer:' + did, title: (t.title || 'Unknown') + ' (30s preview)',
+    artist: (t.artist || 'Unknown artist') + ' \u00b7 Deezer preview',
+    album: t.album || '', coverArt: null,
+    coverArtUrl: /^https?:\/\//.test(t.cover || '') ? t.cover : null,
+    duration: Math.min(30, t.duration || 30), replayGain: null, path: null,
+    streamUrl: t.preview,
+    source: 'deezer', deezerId: did, isPreview: true,
+    link: t.link || ('https://www.deezer.com/track/' + did),
+  };
+}
+// The same track in the raw Deezer shape dzTrackRow() reads (artist.name, album.cover_small, ...)
+function deezerRowTrack(t) {
+  return {
+    id: t.id, title: t.title || '', duration: t.duration || 0, preview: t.preview || '',
+    link: t.link || ('https://www.deezer.com/track/' + t.id),
+    artist: { name: t.artist || '' }, album: { title: t.album || '', cover_small: t.cover || '' },
+  };
+}
 let _quickListBusy = false;
 async function quickList(song) {
   if (_quickListBusy) return;
-  const artist = song.artist || song._albumArtist || '';
-  const genres = songGenres(song);
-  if (!artist && !genres.length) { toast('Quick list: this track has no artist or genre to match', 'error'); return; }
+  const rawArtist = song.artist || song._albumArtist || '';
+  const artist = quickSeedArtist(rawArtist);
+  const title = song.title || song.name || '';
+  if (!artist) { toast('Quick list: this track has no artist to match', 'error'); return; }
   _quickListBusy = true;
-  toast('Finding similar royalty-free tracks\u2026');
+  toast('Finding similar tracks on Deezer\u2026');
   try {
-    const qs = 'artist=' + encodeURIComponent(artist) + '&genres=' + encodeURIComponent(genres.join(',')) + '&limit=20';
-    let res, data = null;
+    let data;
     try {
-      res = await fetch('/jamendo-api/api/similar?' + qs, { cache: 'no-store' });
-    } catch (e) { toast('Quick list: the Jamendo service is not reachable', 'error'); return; }
-    try { data = await res.json(); } catch (e) { data = null; }
-    if (!res.ok || !data) {
-      const msg = data && data.error ? data.error : '';
-      if (res.status === 503 && /not configured/.test(msg)) toast('Quick list: Jamendo is not configured on the server', 'error');
-      else if (!data) toast('Quick list: the Jamendo service is not reachable (HTTP ' + res.status + ')', 'error');
-      else toast('Quick list failed: ' + (msg || 'HTTP ' + res.status), 'error');
+      data = await dzFetch('deezer/similar?artist=' + encodeURIComponent(artist) + '&limit=20', { cache: 'no-store' });
+    } catch (e) {
+      // network failure, or a non-JSON reply from nginx (sidecar down)
+      toast('Quick list: the Deezer service is not reachable' + (/^HTTP /.test(e.message || '') ? ' (' + e.message + ')' : ''), 'error');
       return;
     }
-    const tracks = (data.tracks || []).filter(t => parseInt(t.id, 10) > 0).map(jamendoQueueItem);
-    const like = (data.seed && data.seed.artist) || artist || genres.join(', ');
-    if (!tracks.length) { toast('Quick list: no similar royalty-free tracks found for ' + like, 'error'); return; }
-    state.albumQueue = tracks;
+    if (!data || data.status === 'error') {
+      const msg = (data && data.error) || '';
+      // 404 = a Deezer service built before /api/deezer/similar existed
+      if (/not configured|^not found$/.test(msg)) toast('Quick list: Deezer Quick list is not configured on the server', 'error');
+      else if (!data) toast('Quick list: the Deezer service is not reachable', 'error');
+      else toast('Quick list failed: ' + msg, 'error');
+      return;
+    }
+    const raw = (data.tracks || []).filter(t => parseInt(t.id, 10) > 0 && typeof t.preview === 'string' && t.preview);
+    const like = (data.seed && data.seed.artist) || artist;
+    if (!raw.length) {
+      const why = data.reason || 'Deezer has no related artists for ' + like;
+      toast('Quick list: nothing similar to ' + like + ' \u2014 ' + why, 'error');
+      openQuickPanel([], title, like, why); // say why, never an empty silent panel
+      return;
+    }
+    state.albumQueue = raw.map(deezerQueueItem);
     state.queueIndex = 0;
     playCurrent();
-    toast('Quick list: ' + tracks.length + ' tracks like ' + like, 'success');
+    openQuickPanel(raw, title, like, null);
+    toast('Quick list: ' + raw.length + ' Deezer previews like ' + like, 'success');
   } finally {
     _quickListBusy = false;
   }
+}
+// The Quick list panel: the suggestions as Deezer rows (preview / owned star / DL)
+function openQuickPanel(tracks, title, artist, reason) {
+  dzPreviewStop();
+  $('ql-dialog-title').textContent = 'Quick list \u2014 similar to ' + (title || 'this track') + ' by ' + (artist || 'this artist');
+  $('ql-dialog-count').textContent = tracks.length ? tracks.length + (tracks.length === 1 ? ' track' : ' tracks') + ' \u00b7 checking your library\u2026' : '';
+  const list = $('ql-dialog-list');
+  list.innerHTML = tracks.length
+    ? tracks.map(t => dzTrackRow(deezerRowTrack(t))).join('')
+    : '<p class="ql-empty">No suggestions: ' + esc(reason || 'Deezer returned nothing for this artist') + '.</p>';
+  $('ql-dialog-preview-note').hidden = !tracks.length;
+  $('ql-dialog').classList.add('open');
+  $('ql-dialog-close').focus();
+  if (!tracks.length) return;
+  dzResolveOwned().then(() => {
+    if (!list.isConnected || !$('ql-dialog').classList.contains('open')) return;
+    let owned = 0;
+    list.querySelectorAll('.deemix-track-row').forEach(row => {
+      const star = row.querySelector('.dz-own-star');
+      const isOwned = !!(star && star.dataset.id);
+      row.classList.toggle('ql-owned', isOwned);
+      row.classList.toggle('ql-missing', !isOwned);
+      if (isOwned) owned++;
+    });
+    const n = tracks.length;
+    $('ql-dialog-count').textContent = n + (n === 1 ? ' track' : ' tracks') + ' \u00b7 '
+      + owned + ' in your library \u00b7 ' + (n - owned) + ' not on file';
+  });
+}
+function closeQuickPanel() {
+  if (!$('ql-dialog').classList.contains('open')) return;
+  dzPreviewStop();
+  $('ql-dialog').classList.remove('open');
+  $('ql-dialog-list').innerHTML = '';
 }
 
 /* ── Track context menu: Play next / Add to queue / Quick list ──
@@ -3958,7 +4070,7 @@ function trackCtxMenu() {
   m.innerHTML = '<button type="button" role="menuitem" data-act="next">Play next</button>'
     + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>'
     + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
-    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with similar royalty-free tracks from Jamendo">Quick list</button>';
+    + '<button type="button" role="menuitem" data-act="quick" title="Replace the queue with 30-second Deezer previews of similar tracks">Quick list</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -5730,6 +5842,19 @@ async function deemixRowClick(e) {
 $('deemix-results').addEventListener('click', deemixRowClick);
 $('deemix-genres').addEventListener('click', deemixRowClick);
 $('deemix-hot').addEventListener('click', deemixRowClick);
+// Quick list panel: same row handlers (preview, owned star, DL with the duplicate check)
+$('ql-dialog-list').addEventListener('click', e => {
+  // The queue is already playing these previews: pause it so a row preview never plays over it
+  if (e.target.closest('.deemix-prev-btn') && state.isPlaying && $('np-audio')) $('np-play').click();
+  deemixRowClick(e);
+});
+$('ql-dialog-close').addEventListener('click', closeQuickPanel);
+$('ql-dialog').addEventListener('click', function(e) { if (e.target === this) closeQuickPanel(); });
+// Capture phase: runs before the dup dialog's own Esc handler, so an Esc that closes the
+// duplicate dialog stacked on top leaves the panel open
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && $('ql-dialog').classList.contains('open') && !$('dup-dialog').classList.contains('open')) closeQuickPanel();
+}, true);
 
 async function pollDownloads() {
   try {

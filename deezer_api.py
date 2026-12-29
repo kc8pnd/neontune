@@ -16,6 +16,11 @@ Endpoints
   GET  /api/deezer/search?q=  -> Deezer search: tracks, artists, albums
   GET  /api/deezer/artist/ID  -> artist + albums + top tracks
   GET  /api/deezer/album/ID   -> album with its tracks
+  GET  /api/deezer/similar?artist=&limit=20
+                              -> Quick list: top tracks of related artists, round-robin,
+                                 deduped, preview-only (max 50; cached 10 min per artist)
+                                 {"tracks":[{id,title,artist,album,duration,cover,preview,link}],
+                                  "seed":{"artist","artistId"|null},"reason":str|null}
   GET  /api/deezer/genres     -> Deezer genre list (id 0 "All" excluded)
   GET  /api/deezer/genre/ID/albums|tracks -> genre chart (via /chart/ID/...)
   GET  /api/deezer/hot?limit=100&index=0&genre=ID
@@ -808,6 +813,138 @@ def deezer_genre_chart(genre_id, kind, limit=100, decades=None):
     return result
 
 
+# ── Quick list: similar tracks (search/artist -> artist/ID/related -> artist/ID/top) ──
+# NOTE: the 'artist:"Name"' search syntax returns nothing on Deezer; /search/artist is the one
+# that works. Previews are the only audio the public API offers (30 s), and the preview CDN
+# sends 'access-control-allow-origin: *', so the browser plays them directly (no proxy here).
+
+_ARTIST_SPLIT = re.compile(r"\s*(?:/|,|&|;|\bfeat\.|\bft\.|\bwith\b)\s*", re.IGNORECASE)
+SIMILAR_DEFAULT = 20
+SIMILAR_MAX = 50
+SIMILAR_RELATED = 10
+# ~12 Deezer calls per list: the assembled result is cached in-process, keyed on the cleaned artist
+_similar_cache = TTLCache(600, max_items=256)   # 10 minutes
+
+
+def seed_artist(s):
+    """'Tame Impala/JENNIE' -> 'Tame Impala' (same rule as jamendo_api.seed_artist)."""
+    for tok in _ARTIST_SPLIT.split((s or "").strip()):
+        tok = tok.strip()
+        if tok:
+            return tok[:100]
+    return ""
+
+
+def _similar_track(t):
+    """A Deezer track as the Quick list's flat shape, or None when it is unplayable."""
+    try:
+        tid = int(t.get("id"))
+    except (TypeError, ValueError):
+        return None
+    preview = t.get("preview")
+    if not isinstance(preview, str) or not preview.startswith("https://"):
+        return None
+    album = t.get("album") or {}
+    try:
+        duration = int(t.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    return {
+        "id": tid,
+        "title": str(t.get("title") or ""),
+        "artist": str((t.get("artist") or {}).get("name") or ""),
+        "album": str(album.get("title") or ""),
+        "duration": duration,
+        "cover": str(album.get("cover_medium") or album.get("cover") or ""),
+        "preview": preview,
+        "link": str(t.get("link") or "https://www.deezer.com/track/%d" % tid),
+    }
+
+
+def _interleave(lists):
+    """Round-robin across the lists: [a1,b1,c1,a2,b2,...]."""
+    out, i = [], 0
+    while any(i < len(x) for x in lists):
+        out.extend(x[i] for x in lists if i < len(x))
+        i += 1
+    return out
+
+
+def _similar_build(name):
+    """(tracks, seed, reason, cacheable) for a cleaned artist name. Never raises DeezerError."""
+    seed = {"artist": name, "artistId": None}
+    try:
+        found = deezer_get("/search/artist", q=name, limit=1).get("data") or []
+    except DeezerError as e:
+        return [], seed, "deezer unreachable: %s" % e, False
+    try:
+        artist_id = int(found[0].get("id")) if found else None
+    except (TypeError, ValueError, AttributeError):
+        artist_id = None
+    if not artist_id:
+        return [], seed, "artist not found on Deezer", True
+    seed = {"artist": str(found[0].get("name") or name), "artistId": artist_id}
+    try:
+        related = deezer_get("/artist/%d/related" % artist_id, limit=SIMILAR_RELATED).get("data") or []
+    except DeezerError as e:
+        return [], seed, "deezer unreachable: %s" % e, False
+    rel_ids = []
+    for a in related[:SIMILAR_RELATED]:
+        try:
+            rid = int((a or {}).get("id"))
+        except (TypeError, ValueError):
+            continue
+        if rid and rid != artist_id and rid not in rel_ids:
+            rel_ids.append(rid)
+    if not rel_ids:
+        return [], seed, "Deezer has no related artists for %s" % seed["artist"], True
+    # Enough per artist to fill SIMILAR_MAX after dedupe / preview-less skips
+    k = min(25, -(-SIMILAR_MAX // len(rel_ids)) + 1)
+    failed = [0]
+
+    def top(rid):
+        try:
+            return deezer_get("/artist/%d/top" % rid, limit=k).get("data") or []
+        except DeezerError:
+            failed[0] += 1
+            return []
+
+    with ThreadPoolExecutor(max_workers=min(DEEZER_FANOUT, len(rel_ids))) as pool:
+        per_artist = list(pool.map(top, rel_ids))
+    seen, lists = set(), []
+    for tracks in per_artist:
+        row = []
+        for t in tracks:
+            item = _similar_track(t) if isinstance(t, dict) else None
+            if item and item["id"] not in seen:
+                seen.add(item["id"])
+                row.append(item)
+        lists.append(row)
+    out = _interleave(lists)
+    if not out:
+        if failed[0]:
+            return [], seed, "deezer unreachable: no top tracks for the related artists", False
+        return [], seed, "no playable previews from artists related to %s" % seed["artist"], True
+    # A partial failure still answers, but is not cached, so the next ask can fill it in
+    return out, seed, None, failed[0] == 0
+
+
+def deezer_similar(artist, limit=SIMILAR_DEFAULT):
+    """{"tracks", "seed", "reason"} for GET /api/deezer/similar. Degrades to an empty list with a
+    reason (not found / no related artists / no previews / unreachable); never raises."""
+    name = seed_artist(artist)
+    limit = max(1, min(SIMILAR_MAX, int(limit)))
+    key = name.casefold()
+    hit = _similar_cache.get(key)
+    if hit is None:
+        tracks, seed, reason, cacheable = _similar_build(name)
+        hit = (tracks, seed, reason)
+        if cacheable:
+            _similar_cache.put(key, hit)
+    tracks, seed, reason = hit
+    return {"tracks": tracks[:limit], "seed": dict(seed), "reason": reason}
+
+
 def decade_label(start):
     """1990 -> '90s', 2000 -> '00s'."""
     return "%02ds" % (start % 100)
@@ -1523,6 +1660,23 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, "q must be at least 2 characters")
                 return
             self._deezer(deezer_search_all, q)
+        elif path == "/api/deezer/similar":
+            _qs = urllib.parse.parse_qs(parsed.query)
+            _artist = seed_artist(_qs.get("artist", [""])[0])
+            if not _artist:
+                self._error(400, "artist is required")
+                return
+            try:
+                _limit = int(_qs.get("limit", [str(SIMILAR_DEFAULT)])[0].strip() or SIMILAR_DEFAULT)
+            except ValueError:
+                self._error(400, "limit must be an integer")
+                return
+            try:
+                self._send(200, deezer_similar(_artist, _limit))
+            except Exception as e:   # a 3rd-party failure must never 500
+                log("WARN   similar %r: %s" % (_artist, type(e).__name__))
+                self._send(200, {"tracks": [], "seed": {"artist": _artist, "artistId": None},
+                                 "reason": "deezer error: %s" % type(e).__name__})
         elif path == "/api/deezer/genres":
             self._deezer(lambda _a: deezer_genres(), None)
         elif path == "/api/deezer/hot":
