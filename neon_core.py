@@ -78,6 +78,7 @@ from xml.sax.saxutils import escape, quoteattr
 import ingest
 import library
 import scanner
+import soulseek
 from library import ApiError, LibraryMixin, Params
 
 SERVER_VERSION = "0.1.0-skeleton"
@@ -1216,6 +1217,11 @@ class App(LibraryMixin):
         self.ingest = ingest.Ingester(
             os.path.join(data_dir, "ingest-state.json"), self.scanner, self._ingest_settings,
             ingest.GateClient(FP_GATE_URL, os.environ.get("NEON_INTERNAL_TOKEN", "")))
+        # Soulseek: the Core signs in to slskd and keeps the token here; the browser never gets it
+        self.soulseek = soulseek.Broker(self.soulseek_config)
+
+    def soulseek_config(self):
+        return {k[len("soulseek."):]: self.setting(k) for k in SOULSEEK_KEYS}
 
     def start_background(self, scan_on_start=True):
         """Startup quick scan (SPEC §3.2) and the scan.schedule timer."""
@@ -1766,6 +1772,8 @@ class App(LibraryMixin):
         # root are marked missing by that scan, an added root is walked, and a re-added root's
         # tracks (missing=1) are re-read regardless of (size, mtime). Visible in getScanStatus
         # as scanning/scanQueued with scanReason "settings: <keys>".
+        if any(k in SOULSEEK_KEYS for k in changed):
+            self.soulseek.reset()                # new address or credential: sign in afresh
         rescan = [k for k in changed if k in RESCAN_ON_CHANGE]
         if rescan:
             self.scanner.request(full=any(RESCAN_ON_CHANGE[k] for k in rescan),
@@ -2213,6 +2221,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scan" and m == "POST":
                 full = bool((body or {}).get("fullScan", False)) if isinstance(body, dict) else False
                 return self._json(200, {"scanStatus": self.app.start_scan(full)["scanStatus"]})
+            if path == "/api/soulseek" or path.startswith("/api/soulseek/"):
+                return self._soulseek(m, path[len("/api/soulseek"):], body)
             if path == "/api/users" and m == "GET":
                 return self._json(200, self.app.list_users())
             if path == "/api/processing" and m == "GET":
@@ -2224,12 +2234,43 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": {"code": 70, "message": "no such API endpoint"}})
         except scanner.BrowseError as e:
             return self._json(e.http, {"error": {"code": e.code, "message": str(e)}})
+        except soulseek.SoulseekError as e:      # non-fatal, shown by the client; no secret in it
+            return self._json(e.http, {"error": {"code": 0, "message": e.message}})
         except ApiError as e:
             return self._json(API_HTTP_STATUS.get(e.code, 400),
                               {"error": {"code": e.code, "message": e.message}})
         except Exception as e:
             log.exception("error in %s %s", self.command, path)
             return self._json(500, {"error": {"code": 0, "message": f"internal error: {e}"}})
+
+    # --- Soulseek broker (soulseek.py) --------------------------------------
+    def _soulseek(self, m, rest, body):
+        """/api/soulseek            GET: status (never the address's credential or token)
+        /api/soulseek/connect       POST: the Core signs in to slskd
+        /api/soulseek/disconnect    POST: the Core drops its slskd token
+        /api/soulseek/v0/<path>     slskd's /api/v0/<path>, whitelisted (soulseek.clean_path)"""
+        b = self.app.soulseek
+        nostore = {"Cache-Control": "no-store"}
+        if rest == "" and m == "GET":
+            return self._json(200, b.status(), nostore)
+        if rest == "/connect" and m == "POST":
+            return self._json(200, b.connect(), nostore)
+        if rest == "/disconnect" and m == "POST":
+            return self._json(200, b.disconnect(), nostore)
+        if rest.startswith("/v0/"):
+            # the raw request path, not a decoded one: "%2e%2e" or "%2f" is refused, not unwrapped
+            raw = urlsplit(self.path).path
+            sub = raw[raw.index("/api/soulseek/v0/") + len("/api/soulseek/v0/"):].rstrip("/")
+            st, data = b.forward(m, sub, body)
+            self.send_response(st)
+            self._cors()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return None
+        return self._json(404, {"error": {"code": 70, "message": "no such Soulseek endpoint"}})
 
     # --- web sessions (SPEC §6.11) ---------------------------------------
     def _cookie_token(self):
