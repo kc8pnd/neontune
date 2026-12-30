@@ -30,12 +30,14 @@ services:
   # No credential is baked into the image: the ARL comes from /data/config.json
   # on the host volume (copy config.example.deezer.json there), or from the environment.
   # POST /api/arl persists a new ARL to /data/arl; download state is /data/state.db.
+  # No host port (H-4): reachable only on this stack's network, by neontune's nginx
+  # (http://neontune-deezer:9091). Every route but /health needs a Neon-Core session.
   neontune-deezer:
     image: ghcr.io/kc8pnd/neontune-deezer:latest
     container_name: neontune-deezer
     restart: unless-stopped
-    ports:
-      - "9091:9091"
+    expose:
+      - "9091"
     environment:
       DEEZER_API_CONFIG: /data/config.json
       # library root, read for ownership checks only; downloads go where deemix's downloadLocation says (set it to the staging root)
