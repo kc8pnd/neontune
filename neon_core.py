@@ -24,6 +24,8 @@ What is built so far:
   * the browse-and-play layer (library.py): browsing, search3/search2 (empty-query fast sync),
     stream (ORIGINAL only, full Range support — SPEC §5.2a), getCoverArt, stars, scrobble,
     now playing, playlists (read), album/song lists — SPEC §4.3.4 lists what is live;
+  * ingest (ingest.py) in a background thread: /incoming arrivals are tagged, named, given a
+    verdict + waveform by the fp-gate, then placed in the library or the quarantine;
   * the library scanner (scanner.py, SPEC §3) in a background thread: startScan /
     getScanStatus report real progress; getWaveform serves the peaks pass's output;
   * its own web UI at / (neon_ui.html): first-run onboarding (SPEC §6.8), status,
@@ -50,6 +52,9 @@ of legacy encrypted passwords). Config by environment:
   NEON_CORE_FP_GATE_URL   neontune-fp-gate (default http://172.16.16.246:9092): GET /api/processing
                           asks its /api/status which tracks have a waveform, forwarding the caller's
                           neon_session cookie (no shared secret). Empty = waveform coverage unknown
+  NEON_INTERNAL_TOKEN     shared secret sent as X-Neon-Internal to the fp-gate's /api/analyze and
+                          /api/index (the ingest pass, ingest.py, has no user session). From an env
+                          file, never the compose body; unset = ingest leaves every arrival in place
   NEONCORE_USERNAME       first-start admin name (default admin)
   NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
@@ -69,6 +74,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
+import ingest
 import library
 import scanner
 from library import ApiError, LibraryMixin, Params
@@ -345,7 +351,8 @@ def init_db(db_path, music_dir="/music"):
                      (str(SCHEMA_VERSION), SCHEMA_VERSION))
         now = int(time.time())
         for k, spec in SETTINGS_SCHEMA.items():
-            default = [os.path.normpath(music_dir)] if k == "library.paths" else spec["default"]
+            default = [os.path.normpath(music_dir)] if k == "library.paths" else \
+                os.path.normpath(music_dir) if k == "ingest.destination" else spec["default"]
             conn.execute("INSERT OR IGNORE INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, '')",
                          (k, json.dumps(default), now))
     return conn
@@ -764,7 +771,16 @@ SETTINGS_SCHEMA = {
     "ui.client_url": {"type": "url", "default": DEFAULT_CLIENT_URL},
     "scan.watch_interval": {"type": "int", "default": 60, "min": 10, "max": 3600},
     "library.browse_root": {"type": "abspath", "default": "/"},
+    # in-process ingest (ingest.py): /incoming -> fp-gate verdict -> library or quarantine
+    "ingest.enabled": {"type": "bool", "default": True},
+    "ingest.path": {"type": "abspath", "default": "/incoming"},
+    "ingest.settle_seconds": {"type": "int", "default": 120, "min": 5, "max": 86400},
+    "ingest.quarantine_path": {"type": "abspath", "default": "/incoming/.quarantine"},
+    "ingest.poll_seconds": {"type": "int", "default": 30, "min": 5, "max": 3600},
+    # the library root by default (init_db substitutes the real NEON_CORE_MUSIC)
+    "ingest.destination": {"type": "abspath", "default": "/music"},
 }
+INGEST_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("ingest."))
 # Changing these re-keys or re-roots the library: the change schedules a scan.
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
                     "library.ignore_dot_folders": False, "album.pid": True,
@@ -1162,6 +1178,11 @@ class App(LibraryMixin):
         self._bootstrap_user()
         self.scanner = scanner.Scanner(self.db_path)
         self.remote = RemoteStatus()
+        # in-process ingest: the gate is called with the internal token, the scan is requested
+        # through self.scanner — no Subsonic call and no user credential anywhere
+        self.ingest = ingest.Ingester(
+            os.path.join(data_dir, "ingest-state.json"), self.scanner, self._ingest_settings,
+            ingest.GateClient(FP_GATE_URL, os.environ.get("NEON_INTERNAL_TOKEN", "")))
 
     def start_background(self, scan_on_start=True):
         """Startup quick scan (SPEC §3.2) and the scan.schedule timer."""
@@ -1170,6 +1191,16 @@ class App(LibraryMixin):
         threading.Thread(target=self._schedule_loop, name="neon-core-schedule", daemon=True).start()
         self.watcher = scanner.DirWatcher(self.db_path, self.scanner)
         threading.Thread(target=self.watcher.loop, name="neon-core-watch", daemon=True).start()
+        threading.Thread(target=self.ingest.loop, name="neon-core-ingest", daemon=True).start()
+
+    def _ingest_settings(self):
+        keys = INGEST_KEYS + ("library.paths",)
+        with self.db_lock:
+            rows = self.db.execute("SELECT k, v FROM settings WHERE k IN (%s)"
+                                   % ",".join("?" * len(keys)), keys).fetchall()
+        out = {k: SETTINGS_SCHEMA[k]["default"] for k in keys}
+        out.update({r["k"]: json.loads(r["v"]) for r in rows})
+        return out
 
     @staticmethod
     def _seconds(dur):
@@ -1651,6 +1682,7 @@ class App(LibraryMixin):
         crawl = gate["crawl"] if gate else {}
         return {"summary": summary,
                 "running": self.processing_running(live, titles),
+                "ingest": self.ingest.snapshot(),
                 "essentia": self.remote.essentia(),
                 "crawl": {"reachable": gate is not None, "running": crawl.get("running"),
                           "lastStart": crawl.get("lastStart"), "lastEnd": crawl.get("lastEnd"),

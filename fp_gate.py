@@ -60,11 +60,9 @@ session (Subsonic ping) and returns the indexed peaks for one library-relative p
 """
 import argparse
 import base64
-import errno
 import hmac
 import json
 import os
-import shutil
 import sqlite3
 import struct
 import sys
@@ -187,48 +185,9 @@ class Crawler:
         self._stop.set()
 
 
-def move_file(src, dst):
-    """Move src to dst, surviving a cross-mount rename.
-
-    os.replace() is atomic only within one mount. /staging and /music are separate bind
-    mounts, so rename returns EXDEV there. Fall back to copy-into-place:
-      1. copy to a dot-prefixed temp in the DESTINATION directory (same mount as dst)
-      2. flush + fsync, then os.replace() temp -> dst   (atomic, same mount)
-      3. unlink the source
-    A crash mid-copy leaves only a dot-prefixed temp, never a half-written file at dst.
-    Only EXDEV triggers the fallback; any other OSError propagates. Like os.replace(), an
-    existing dst is overwritten, so callers must check for it first.
-    """
-    try:
-        os.replace(src, dst)
-        return
-    except OSError as e:
-        if e.errno != errno.EXDEV:
-            raise
-    ddir = os.path.dirname(os.path.abspath(dst))
-    tmp = os.path.join(ddir, "." + os.path.basename(dst) + ".fptmp")
-    try:
-        with open(src, "rb") as fi, open(tmp, "wb") as fo:
-            shutil.copyfileobj(fi, fo, 1024 * 1024)
-            fo.flush()
-            shutil.copystat(src, tmp)  # mtime/atime/mode; before fsync so it is durable too
-            os.fsync(fo.fileno())
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    try:
-        dfd = os.open(ddir, os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass  # best effort: some filesystems refuse fsync on a directory
-    os.unlink(src)
+# Crash-safe move (rename, or copy + fsync + rename across mounts). Lives in fp_lib so Neon-Core's
+# ingest (ingest.py) uses the same code without importing the gate.
+move_file = fp_lib.move_file
 
 
 def log(msg):

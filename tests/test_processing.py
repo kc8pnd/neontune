@@ -113,7 +113,7 @@ class TestProcessing(ProcessingBase):
         self.assertEqual(st, 200, doc)
         self.assertEqual(h["Cache-Control"], "no-store")
         self.assertEqual(set(doc), {"summary", "running", "essentia", "crawl", "tracks", "total",
-                                    "offset", "limit"})
+                                    "offset", "limit", "ingest"})
         n = len(PRESENT)
         s = doc["summary"]
         self.assertEqual((s["tracks"], s["waveform"], s["loudness"], s["sonic"]), (n, n - 1, 1, 1))

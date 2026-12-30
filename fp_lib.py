@@ -7,12 +7,16 @@ One decode produces both artifacts:
 Library and query both go through the SAME decode (11025 Hz mono, Chromaprint's internal
 rate) so their fingerprints are directly comparable.
 
-Used by fp_crawl.py (build/refresh the index) and fp_gate.py (staging arrival gate).
+Used by fp_crawl.py (build/refresh the index) and fp_gate.py (staging arrival gate). Neon-Core
+imports it too (scanner.py: the peaks decode; ingest.py: move_file) — keep it stdlib-only
+(numpy is optional).
 """
 import array
+import errno
 import itertools
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -148,6 +152,76 @@ def read_tags(path):
         else:
             title = title or stem
     return artist, title
+
+
+def _place(src, dst, overwrite):
+    """Rename src -> dst on ONE mount. overwrite=False never replaces an existing dst: a hard
+    link fails with EEXIST if dst exists (atomic), then src is unlinked. On a filesystem without
+    hard links it falls back to an exists-check + os.replace (a tiny race, documented)."""
+    if overwrite:
+        os.replace(src, dst)
+        return
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno == errno.EXDEV:
+            raise
+        # EPERM / ENOTSUP / EMLINK ...: no hard links here
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "destination exists", dst)
+        os.replace(src, dst)
+        return
+    os.unlink(src)
+
+
+def move_file(src, dst, overwrite=True):
+    """Move src to dst, surviving a cross-mount rename.
+
+    os.replace() is atomic only within one mount. /staging and /music are separate bind
+    mounts, so rename returns EXDEV there. Fall back to copy-into-place:
+      1. copy to a dot-prefixed temp in the DESTINATION directory (same mount as dst)
+      2. flush + fsync, then os.replace() temp -> dst   (atomic, same mount)
+      3. unlink the source
+    A crash mid-copy leaves only a dot-prefixed temp, never a half-written file at dst.
+    Only EXDEV triggers the fallback; any other OSError propagates. Like os.replace(), an
+    existing dst is overwritten, so callers must check for it first — unless
+    overwrite=False (Neon-Core's ingest): then an existing dst raises FileExistsError and
+    neither file is touched.
+    """
+    try:
+        _place(src, dst, overwrite)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    if not overwrite and os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, "destination exists", dst)
+    ddir = os.path.dirname(os.path.abspath(dst))
+    tmp = os.path.join(ddir, "." + os.path.basename(dst) + ".fptmp")
+    try:
+        with open(src, "rb") as fi, open(tmp, "wb") as fo:
+            shutil.copyfileobj(fi, fo, 1024 * 1024)
+            fo.flush()
+            shutil.copystat(src, tmp)  # mtime/atime/mode; before fsync so it is durable too
+            os.fsync(fo.fileno())
+        _place(tmp, dst, overwrite)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(ddir, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass  # best effort: some filesystems refuse fsync on a directory
+    os.unlink(src)
 
 
 def is_audio(name):

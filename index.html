@@ -3635,7 +3635,23 @@ function renderProcSummary() {
   if (!ess.configured) meta.push('Essentia: not configured');
   else if (!ess.reachable) meta.push('<span class="proc-errn">Essentia: unreachable</span>');
   else meta.push('Essentia: ' + (ess.busy ? 'busy' : 'idle') + (ess.queue ? ' · queue ' + ess.queue : ''));
-  html += '<div class="proc-meta">' + meta.join(' · ') + '</div></div>';
+  html += '<div class="proc-meta">' + meta.join(' · ') + '</div>';
+  // Neon-Core's own ingest pass (/incoming → fp-gate verdict → library or quarantine)
+  const ing = doc.ingest;
+  if (ing) {
+    const ib = [];
+    if (ing.enabled === false) ib.push('off');
+    else {
+      ib.push(ing.ingested + ' ingested', ing.quarantined + ' quarantined');
+      if (ing.errored) ib.push('<span class="proc-errn">' + ing.errored + ' errored</span>');
+      if (ing.waiting) ib.push('<span class="proc-gap">' + ing.waiting + ' waiting</span>');
+      if (ing.problem) ib.push('<span class="proc-errn">' + esc(ing.problem) + '</span>');
+      else if (ing.gate && ing.gate !== 'ok') ib.push('<span class="proc-errn">fp-gate: ' + esc(ing.gate) + '</span>');
+      if (ing.current) ib.push('now: ' + esc(ing.current.name) + ' (' + esc(ing.current.stage) + ')');
+    }
+    html += '<div class="proc-meta">Ingest: ' + ib.join(' · ') + '</div>';
+  }
+  html += '</div>';
   $('proc-summary').innerHTML = html;
   $('proc-updated').textContent = 'updated ' + new Date().toLocaleTimeString();
 }
