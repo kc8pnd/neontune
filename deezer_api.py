@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """neontune-deezer: the Deezer extraction pipeline, owned by neontune.
 
-Stdlib + pymysql. All configuration comes from the environment, falling back to
-a JSON config file (DEEZER_API_CONFIG, default /data/config.json) and then to
-built-in defaults. No credential is ever written into this file.
+Deezer catalogue search/browse for the neontune client, plus queueing downloads to the
+extractor (deemix) and tracking their state. It never writes audio itself: the extractor
+writes each finished file to its own download location, and the rest of the pipeline takes
+it from there. Python standard library only. All configuration comes from the environment,
+falling back to a JSON config file (DEEZER_API_CONFIG, default /data/config.json) and then
+to built-in defaults. No credential is ever written into this file.
 
 Endpoints
-  GET  /                      -> AzuraCast listener request page
-  GET  /api/np                -> now playing
-  GET  /api/history           -> recently played (+ has_file for the delete button)
-  GET  /api/upnext            -> next track
-  GET  /api/queue             -> pending AzuraCast requests
-  GET  /api/library?q=        -> AzuraCast library search
-  GET  /api/deezer?q=         -> flat Deezer track search (request page)
+  GET  /health               -> {"status": "ok"}
+  GET  /api/deezer?q=         -> flat Deezer track search (artist, title, album, duration, deezer_url)
   GET  /api/deezer/search?q=  -> Deezer search: tracks, artists, albums
   GET  /api/deezer/artist/ID  -> artist + albums + top tracks
   GET  /api/deezer/album/ID   -> album with its tracks
@@ -32,9 +30,7 @@ Endpoints
   POST /api/arl               -> body {"arl"} + neon_session cookie + X-Neon-Session: 1
                                  (legacy: {"arl","u","t","s"}) -> {"status": "ok"|"invalid"}
                                  (admin only; 403 otherwise)
-  POST /api/local-request     -> body {"unique_id"} or {"artist","title"}
   POST /api/deezer-request    -> body {"artist","title","deezer_url"}
-  POST /api/delete-history    -> body {"artist","title"}
 
 The ARL is never returned in any response and never logged.
 
@@ -102,23 +98,12 @@ PORT = int(cfg("PORT", "9091"))
 EXTRACTOR = cfg("EXTRACTOR", "deemix")
 ARL_FILE = cfg("ARL_FILE", "/data/arl")
 STATE_DB = cfg("STATE_DB", "/data/state.db")
-# The LIBRARY root, read for ownership only: scan_for_new_downloads() / _root_mp3s() (what is
-# already owned) and delete_track()'s *.deleted rename. This service never writes audio: deemix
+# The LIBRARY root. No code path reads it any more (only the startup log names it); it is kept so
+# the deployed env/mount keep meaning what they did. This service never writes audio: deemix
 # (DEEMIX_URL, its own container) writes each download to ITS downloadLocation, which is set in
 # deemix, not here. Point that at deemix's mount of the fp-gate staging ROOT (/mnt/music/staging);
-# the gate moves the file to the library root, where scan_for_new_downloads() sees it as before.
-# Never repoint MUSIC_DIR at staging: ownership checks would then miss the whole library.
+# the gate moves the file to the library root. Never repoint MUSIC_DIR at staging.
 MUSIC_DIR = cfg("MUSIC_DIR", "/music")
-AZURA_URL = cfg("AZURA_URL", "http://azuracast").rstrip("/")
-AZURA_API_KEY = cfg("AZURA_API_KEY", "")
-AZURA_DB_HOST = cfg("AZURA_DB_HOST", "azuracast")
-AZURA_DB_PORT = int(cfg("AZURA_DB_PORT", "3306"))
-AZURA_DB_USER = cfg("AZURA_DB_USER", "azuracast")
-AZURA_DB_PASSWORD = cfg("AZURA_DB_PASSWORD", "")
-AZURA_DB_NAME = cfg("AZURA_DB_NAME", "azuracast")
-AZURA_STORAGE_LOCATION_ID = int(cfg("AZURA_STORAGE_LOCATION_ID", "3"))
-STATION_ID = int(cfg("STATION_ID", "1"))
-STREAM_URL = cfg("STREAM_URL", "/radio.mp3")
 DEEZER_API_BASE = cfg("DEEZER_API_BASE", "https://api.deezer.com").rstrip("/")
 DEEZER_CACHE_TTL = int(cfg("DEEZER_CACHE_TTL", "300"))
 SYNC_INTERVAL = int(cfg("SYNC_INTERVAL", "5"))
@@ -132,7 +117,6 @@ MAX_BODY = 64 * 1024
 NAVIDROME_TIMEOUT = 30
 SUBSONIC_CLIENT = "neontune-deezer"
 SUBSONIC_API_VERSION = "1.16.1"
-REQUEST_SPACING = 150  # seconds between auto-requests of new downloads (AzuraCast rate limit)
 
 
 # ── Extractor interface ──────────────────────────────────────────────────────
@@ -1046,7 +1030,7 @@ def parse_decades(raw):
 
 
 def search_deezer(q):
-    """Flat track search used by the request page."""
+    """Flat track search: GET /api/deezer?q=."""
     if len(q) < 2:
         return []
     try:
@@ -1057,539 +1041,6 @@ def search_deezer(q):
              "album": t.get("album", {}).get("title", ""),
              "duration": "%d:%02d" % (t["duration"] // 60, t["duration"] % 60),
              "deezer_url": t["link"]} for t in data.get("data", [])]
-
-
-# ── AzuraCast ────────────────────────────────────────────────────────────────
-
-def mysql_conn():
-    import pymysql
-    return pymysql.connect(host=AZURA_DB_HOST, port=AZURA_DB_PORT, user=AZURA_DB_USER,
-                           password=AZURA_DB_PASSWORD, database=AZURA_DB_NAME, charset="utf8mb4")
-
-
-def azura_get(path):
-    req = urllib.request.Request(AZURA_URL + path)
-    if AZURA_API_KEY:
-        req.add_header("X-API-Key", AZURA_API_KEY)
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def get_now_playing():
-    try:
-        song = azura_get("/api/nowplaying/%d" % STATION_ID).get("now_playing", {}).get("song", {})
-        return {"artist": song.get("artist", "") or "Unknown", "title": song.get("title", "") or "Silence",
-                "art": song.get("art", "")}
-    except Exception:
-        return {"artist": "Offline", "title": "", "art": ""}
-
-
-def get_history():
-    try:
-        resp = azura_get("/api/station/%d/history" % STATION_ID)
-    except Exception:
-        return []
-    rows = resp if isinstance(resp, list) else resp.get("rows", [])
-    items = []
-    conn = None
-    try:
-        conn = mysql_conn()
-    except Exception as e:
-        log("ERROR  get_history mysql: %s" % e)
-    try:
-        for r in rows[:15]:
-            song = r.get("song", {})
-            artist = song.get("artist", "?")
-            title = song.get("title", "?")
-            has_file = False
-            if conn:
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT id FROM station_media WHERE artist LIKE %s AND title LIKE %s LIMIT 1",
-                                ("%%%s%%" % artist[:30], "%%%s%%" % title[:30]))
-                    has_file = cur.fetchone() is not None
-                except Exception:
-                    pass
-            items.append({"artist": artist, "title": title, "has_file": has_file})
-    finally:
-        if conn:
-            conn.close()
-    return items
-
-
-def get_upnext():
-    try:
-        song = azura_get("/api/nowplaying/%d" % STATION_ID).get("playing_next", {}).get("song", {})
-        return {"artist": song.get("artist", "Unknown"), "title": song.get("title", "Up Next")}
-    except Exception:
-        return {"artist": "Unknown", "title": ""}
-
-
-def get_queue():
-    """Pending AzuraCast requests (MySQL), falling back to the API's list."""
-    try:
-        resp = azura_get("/api/station/%d/requests" % STATION_ID)
-        all_reqs = resp if isinstance(resp, list) else resp.get("rows", [])
-        conn = mysql_conn()
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT s.artist, s.title FROM station_requests r JOIN station_media s ON r.track_id=s.id"
-                        " WHERE r.station_id=%s AND r.played_at IS NULL ORDER BY r.timestamp LIMIT 10",
-                        (STATION_ID,))
-            pending = [{"artist": r[0], "title": r[1]} for r in cur.fetchall()]
-        finally:
-            conn.close()
-        if pending:
-            return pending
-        return [{"artist": r.get("song", {}).get("artist", "?"), "title": r.get("song", {}).get("title", "?")}
-                for r in all_reqs[:10]]
-    except Exception:
-        return []
-
-
-def search_azura_mysql(q):
-    if len(q) < 2:
-        return []
-    try:
-        conn = mysql_conn()
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT artist, title, album, unique_id FROM station_media"
-                        " WHERE artist LIKE %s OR title LIKE %s LIMIT 15", ("%%%s%%" % q, "%%%s%%" % q))
-            return [{"artist": r[0], "title": r[1], "album": r[2] or "", "unique_id": r[3]}
-                    for r in cur.fetchall()]
-        finally:
-            conn.close()
-    except Exception:
-        return []
-
-
-def request_local_via_api(unique_id):
-    """Returns 'ok', 'already_queued', 'rate_limited' or 'error'."""
-    url = "%s/api/station/%d/request/%s" % (AZURA_URL, STATION_ID, urllib.parse.quote(unique_id, safe=""))
-    req = urllib.request.Request(url, data=b"{}", method="POST",
-                                 headers={"Content-Type": "application/json"})
-    if AZURA_API_KEY:
-        req.add_header("X-API-Key", AZURA_API_KEY)
-    try:
-        try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            msg = e.read().decode("utf-8", "replace").lower()
-            if "already" in msg or "duplicate" in msg:
-                return "already_queued"
-            if e.code == 429 or "rate" in msg:
-                return "rate_limited"
-            return "error"
-        if body.get("success"):
-            return "ok"
-        if "already" in str(body.get("message", body.get("error", ""))).lower():
-            return "already_queued"
-        return "error"
-    except Exception as e:
-        log("ERROR  request_local_via_api: %s" % e)
-        return "error"
-
-
-def find_unique_id(artist, title):
-    conn = mysql_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT unique_id FROM station_media WHERE artist LIKE %s AND title LIKE %s LIMIT 1",
-                    ("%%%s%%" % artist[:30], "%%%s%%" % title[:30]))
-        row = cur.fetchone()
-        return row[0] if row else None
-    finally:
-        conn.close()
-
-
-def find_and_request(artist, title):
-    try:
-        uid = find_unique_id(artist, title)
-    except Exception:
-        return "error"
-    return request_local_via_api(uid) if uid else "error"
-
-
-def delete_track(artist, title):
-    """Remove a track from the AzuraCast library and rename its file *.deleted
-    so it is never re-imported."""
-    if not artist or not title:
-        return {"status": "error", "error": "Missing artist or title"}
-    conn = None
-    try:
-        conn = mysql_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT id, path FROM station_media WHERE artist LIKE %s AND title LIKE %s LIMIT 1",
-                    ("%%%s%%" % artist[:30], "%%%s%%" % title[:30]))
-        row = cur.fetchone()
-        if not row:
-            return {"status": "error", "error": "Track not found in library"}
-        media_id, rel_path = row
-        cur.execute("DELETE FROM station_playlist_media WHERE media_id=%s", (media_id,))
-        cur.execute("DELETE FROM station_media_custom_field WHERE media_id=%s", (media_id,))
-        cur.execute("DELETE FROM station_media WHERE id=%s", (media_id,))
-        conn.commit()
-        log("DELETE media_id=%s path=%r" % (media_id, rel_path))
-        if rel_path:
-            for candidate in (os.path.join(MUSIC_DIR, rel_path),
-                              os.path.join(MUSIC_DIR, os.path.basename(rel_path))):
-                real_root = os.path.realpath(MUSIC_DIR)
-                real = os.path.realpath(candidate)
-                if os.path.commonpath([real_root, real]) != real_root:
-                    continue
-                if os.path.isfile(real) and not real.endswith(".deleted"):
-                    os.rename(real, real + ".deleted")
-                    log("RENAME %s -> .deleted" % os.path.relpath(real, real_root))
-                    break
-        return {"status": "ok", "artist": artist, "title": title}
-    except Exception as e:
-        log("ERROR  delete_track: %s" % e)
-        return {"status": "error", "error": str(e)}
-    finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-def add_track_to_azuracast(artist, title, filepath):
-    """Insert a downloaded track into station_media and the station's first playlist."""
-    try:
-        conn = mysql_conn()
-    except Exception as e:
-        log("ERROR  add_track_to_azuracast: %s" % e)
-        return None
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM station_media WHERE artist=%s AND title=%s LIMIT 1", (artist, title))
-        existing = cur.fetchone()
-        if existing:
-            return existing[0]
-        unique_id = hashlib.md5(("%s|%s" % (artist, title)).encode("utf-8")).hexdigest()[:25]
-        cur.execute(
-            "INSERT INTO station_media (storage_location_id, path, unique_id, artist, title, song_id, length,"
-            " mtime, uploaded_at, art_updated_at) VALUES (%s, %s, %s, %s, %s, %s, 0, 0, UNIX_TIMESTAMP(), 0)",
-            (AZURA_STORAGE_LOCATION_ID, filepath, unique_id, artist, title, unique_id))
-        media_id = cur.lastrowid
-        cur.execute("SELECT id FROM station_playlists WHERE station_id=%s LIMIT 1", (STATION_ID,))
-        pl = cur.fetchone()
-        if pl:
-            cur.execute("INSERT IGNORE INTO station_playlist_media (playlist_id, media_id, weight)"
-                        " VALUES (%s, %s, 1)", (pl[0], media_id))
-        conn.commit()
-        return media_id
-    except Exception as e:
-        log("ERROR  add_track_to_azuracast: %s" % e)
-        return None
-    finally:
-        conn.close()
-
-
-def _root_mp3s():
-    try:
-        return {f for f in os.listdir(MUSIC_DIR) if f.endswith(".mp3")}
-    except OSError:
-        return set()
-
-
-def scan_for_new_downloads():
-    """Background: new root-level 'Artist - Title.mp3' files are added to
-    AzuraCast and requested, one request every REQUEST_SPACING seconds."""
-    known_files = _root_mp3s()  # seed, so a restart doesn't re-request the whole library
-    request_queue = []
-    last_request_time = 0
-    while True:
-        time.sleep(15)
-        try:
-            current = _root_mp3s()
-            new_files = current - known_files
-            known_files = current
-            for fname in sorted(new_files):
-                stem = fname.rsplit(".", 1)[0]
-                if " - " not in stem:
-                    continue
-                artist, title = (s.strip() for s in stem.split(" - ", 1))
-                log("NEW    %s - %s" % (artist, title))
-                mid = add_track_to_azuracast(artist, title, fname)
-                if mid:
-                    log("ADDED  media_id=%s" % mid)
-                try:
-                    uid = find_unique_id(artist, title)
-                except Exception:
-                    uid = None
-                if uid:
-                    request_queue.append((artist, title, uid))
-            now = time.time()
-            if request_queue and now - last_request_time > REQUEST_SPACING:
-                artist, title, uid = request_queue.pop(0)
-                log("REQ    %s - %s -> %s" % (artist, title, request_local_via_api(uid)))
-                last_request_time = now
-        except Exception as e:
-            log("ERROR  scan_for_new_downloads: %s" % e)
-
-
-# ── Request page ─────────────────────────────────────────────────────────────
-
-HTML = r'''<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KC Rock Radio</title>
-<style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:system-ui,sans-serif;background:#111;color:#ddd;padding:15px;max-width:900px;margin:auto}
-h1{color:#e63946;font-size:1.5em;margin-bottom:5px}
-h2{color:#888;font-size:.9em;font-weight:400;margin-bottom:20px}
-.player-bar{background:#1a1a1a;border-radius:8px;padding:12px 16px;margin-bottom:20px;display:flex;align-items:center;gap:14px}
-.btn-play{width:52px;height:52px;border-radius:50%;border:3px solid #e63946;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s;flex-shrink:0}
-.btn-play:hover{background:#e6394622;transform:scale(1.05)}
-.btn-play:active{transform:scale(.95)}
-.btn-play .icon{color:#e63946;font-size:22px;line-height:1}
-.btn-play.playing .icon-pause{display:block}
-.btn-play.playing .icon-play{display:none}
-.btn-play .icon-pause{display:none}
-.btn-play .icon-play{display:block}
-.player-info{flex:1;min-width:0}
-.player-label{font-size:.65em;text-transform:uppercase;letter-spacing:1.5px;color:#666;margin-bottom:2px}
-.player-status{font-size:.85em;font-weight:600}
-.player-status.off{color:#555}
-.player-status.buffering{color:#f4a261}
-.player-status.live{color:#2a9d8f}
-.player-status.error{color:#e63946}
-.vol-wrap{display:flex;align-items:center;gap:6px;flex-shrink:0}
-.vol-icon{color:#666;font-size:1.1em;cursor:pointer}
-.vol-slider{-webkit-appearance:none;appearance:none;width:80px;height:4px;background:#333;border-radius:2px;outline:none;cursor:pointer}
-.vol-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:14px;height:14px;border-radius:50%;background:#e63946;cursor:pointer}
-.vol-slider::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#e63946;cursor:pointer;border:none}
-.np-section{background:#1a1a1a;border-radius:8px;padding:15px;margin-bottom:20px;display:flex;align-items:center;gap:12px}
-.np-art{width:64px;height:64px;background:#333;border-radius:4px;flex-shrink:0;overflow:hidden}
-.np-art img{width:100%;height:100%;object-fit:cover}
-.np-info{flex:1}
-.np-title{font-size:1.2em;font-weight:700}
-.np-artist{color:#e63946;font-weight:600}
-.np-label{color:#666;font-size:.7em;text-transform:uppercase;letter-spacing:1px}
-.history{background:#1a1a1a;border-radius:8px;padding:12px 15px;margin-bottom:20px;max-height:300px;overflow-y:auto}
-.history h3{color:#666;font-size:.75em;text-transform:uppercase;margin-bottom:8px}
-.hist-row{padding:4px 0;font-size:.85em;border-bottom:1px solid #222;display:flex;align-items:center}
-.hist-row:last-child{border:none}
-.hist-artist{color:#e63946;font-weight:600}
-.hist-text{flex:1}
-.hist-time{color:#555;font-size:.75em;float:right}
-.btn-del{background:none;border:none;color:#555;cursor:pointer;font-size:1em;padding:2px 6px;margin-left:8px;border-radius:3px;transition:all .2s;line-height:1}
-.btn-del:hover{color:#e63946;background:#e6394622}
-.btn-del:disabled{opacity:.3;cursor:not-allowed}
-input{width:100%;padding:12px;font-size:1.1em;border:1px solid #333;background:#222;color:#fff;border-radius:6px;margin-bottom:15px}
-input:focus{outline:none;border-color:#e63946}
-.section-title{font-size:.85em;text-transform:uppercase;letter-spacing:1px;margin:15px 0 8px;padding-bottom:4px;border-bottom:1px solid #222}
-.local-title{color:#2a9d8f}.deezer-title{color:#e63946}
-.row{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #222}
-.row:hover{background:#1a1a1a}
-.track-info{flex:1;min-width:0;padding-right:10px}
-.artist{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.album{color:#666;font-size:.8em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.btn{padding:6px 14px;border:none;border-radius:4px;cursor:pointer;font-size:.8em;font-weight:600;white-space:nowrap;min-width:70px;transition:all .2s}
-.btn:disabled{opacity:.5;cursor:not-allowed}
-.btn-local{background:#2a9d8f;color:#fff}.btn-local:hover:not(:disabled){background:#218277}
-.btn-deezer{background:#e63946;color:#fff}.btn-deezer:hover:not(:disabled){background:#c1121f}
-.btn-ok{background:#444;color:#888}
-.deezer-badge{font-size:.65em;background:#e6394633;color:#e63946;padding:1px 6px;border-radius:3px;margin-left:6px;font-weight:600}
-.feedback{background:#2a9d8f33;color:#2a9d8f;padding:6px 10px;border-radius:4px;font-size:.8em;text-align:center;margin-top:10px;display:none}
-.feedback.show{display:block}
-.loading{text-align:center;padding:30px;color:#555}
-</style></head><body>
-<h1>KC Rock Radio</h1>
-<h2>Listener-Powered Rock Radio</h2>
-
-<div class="player-bar">
-  <button class="btn-play" id="btn-play" onclick="togglePlay()" title="Play/Pause">
-    <span class="icon icon-play">&#9654;</span>
-    <span class="icon icon-pause">&#9646;&#9646;</span>
-  </button>
-  <div class="player-info">
-    <div class="player-label">Live Stream</div>
-    <div class="player-status off" id="player-status">Click play to listen</div>
-  </div>
-  <div class="vol-wrap">
-    <span class="vol-icon" onclick="toggleMute()" id="vol-icon">&#128266;</span>
-    <input type="range" class="vol-slider" id="vol-slider" min="0" max="100" value="75" oninput="setVolume(this.value)">
-  </div>
-</div>
-
-<input type="text" id="q" placeholder="Search library + Deezer..." autofocus oninput="search()">
-<div id="results"><div class="loading">Type to search...</div></div>
-<div id="feedback" class="feedback"></div>
-
-<div class="np-section" id="np">
-  <div class="np-art" id="np-art"></div>
-  <div class="np-info">
-    <div class="np-label">Now Playing</div>
-    <div class="np-title" id="np-title">Loading...</div>
-    <div class="np-artist" id="np-artist"></div>
-  </div>
-</div>
-
-<div class="history">
-  <h3>Recently Played</h3>
-  <div id="history">Loading...</div>
-</div>
-
-<div class="np-section" id="upnext-section" style="border-left:3px solid #e63946">
-  <div class="np-info">
-    <div class="np-label">Up Next</div>
-    <div class="np-title" id="upnext-title">Loading...</div>
-    <div class="np-artist" id="upnext-artist"></div>
-  </div>
-</div>
-
-<div class="history"><h3>Request Queue</h3><div id="queue">Loading...</div></div>
-
-<script>
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function jesc(s){return (s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'")}
-function feedback(msg,c){var el=document.getElementById('feedback');el.textContent=msg;el.className='feedback show';el.style.background=(c||'#2a9d8f')+'33';el.style.color=c||'#2a9d8f';setTimeout(function(){el.className='feedback'},4000)}
-
-// --- Audio Player ---
-var audio=new Audio('__STREAM_URL__');
-audio.preload='none';
-var playerReady=false;
-
-function setStatus(cls,msg){
-  var s=document.getElementById('player-status');
-  s.className='player-status '+cls;
-  s.textContent=msg;
-}
-function togglePlay(){
-  var btn=document.getElementById('btn-play');
-  if(audio.paused){
-    if(!playerReady){
-      setStatus('buffering','Connecting...');
-      audio.load();
-      playerReady=true;
-    }
-    audio.play().then(function(){
-      btn.classList.add('playing');
-      setStatus('live','&#9679; LIVE — Streaming KC Rock');
-    }).catch(function(e){
-      setStatus('error','Stream unavailable — check connection');
-      btn.classList.remove('playing');
-    });
-  }else{
-    audio.pause();
-    btn.classList.remove('playing');
-    setStatus('off','Paused — click play to resume');
-  }
-}
-audio.addEventListener('waiting',function(){setStatus('buffering','Buffering...')});
-audio.addEventListener('playing',function(){
-  document.getElementById('btn-play').classList.add('playing');
-  setStatus('live','&#9679; LIVE — Streaming KC Rock');
-});
-audio.addEventListener('pause',function(){
-  document.getElementById('btn-play').classList.remove('playing');
-  setStatus('off','Paused — click play to resume');
-});
-audio.addEventListener('error',function(){
-  setStatus('error','Stream unavailable');
-  document.getElementById('btn-play').classList.remove('playing');
-  playerReady=false;
-});
-function setVolume(v){
-  audio.volume=v/100;
-  updateVolIcon(v);
-}
-function toggleMute(){
-  if(audio.muted){
-    audio.muted=false;
-    updateVolIcon(audio.volume*100);
-    document.getElementById('vol-slider').value=audio.volume*100;
-  }else{
-    audio.muted=true;
-    document.getElementById('vol-icon').innerHTML='&#128263;';
-    document.getElementById('vol-slider').value=0;
-  }
-}
-function updateVolIcon(v){
-  var icon=document.getElementById('vol-icon');
-  if(v==0) icon.innerHTML='&#128263;';
-  else if(v<50) icon.innerHTML='&#128264;';
-  else icon.innerHTML='&#128266;';
-}
-
-function updateNP(){fetch('/api/np').then(function(r){return r.json()}).then(function(d){document.getElementById('np-title').textContent=d.title||'Silence';document.getElementById('np-artist').textContent=d.artist||''}).catch(function(){})}
-function updateHist(){fetch('/api/history').then(function(r){return r.json()}).then(function(d){var h='';d.forEach(function(t){h+='<div class=hist-row><span class=hist-text><span class=hist-artist>'+esc(t.artist)+'</span> &mdash; '+esc(t.title)+'</span>';if(t.has_file){h+='<button class=btn-del onclick="deleteHist(\''+jesc(t.artist)+'\',\''+jesc(t.title)+'\',this)" title="Remove from library">&#x2715;</button>'}h+='</div>'});document.getElementById('history').innerHTML=h||'No history yet'}).catch(function(){})}
-updateNP();updateHist();setInterval(updateNP,15000);setInterval(updateHist,30000);
-
-function updateQ(){fetch('/api/queue').then(function(r){return r.json()}).then(function(d){var h='';if(!d||d.length===0)h='<span style=color:#555>Queue empty</span>';else{for(var i=0;i<d.length;i++){var t=d[i];h+='<div class=hist-row>'+(i+1)+'. <span class=hist-artist>'+esc(t.artist)+'</span> '+esc(t.title)+'</div>'}}document.getElementById('queue').innerHTML=h}).catch(function(e){document.getElementById('queue').innerHTML='Queue unavailable'})}
-function updateUN(){fetch('/api/upnext').then(function(r){return r.json()}).then(function(d){document.getElementById('upnext-title').textContent=d.title||'';document.getElementById('upnext-artist').textContent=d.artist||''}).catch(function(){})}
-updateUN();setInterval(updateUN,10000);updateQ();setInterval(updateQ,10000);
-
-var timer;
-function search(){
-  clearTimeout(timer);
-  timer=setTimeout(function(){
-    var q=document.getElementById('q').value.trim();
-    if(q.length<2){document.getElementById('results').innerHTML='<div class=loading>Type at least 2 characters...</div>';return}
-    document.getElementById('results').innerHTML='<div class=loading>Searching library + Deezer...</div>';
-    Promise.all([
-      fetch('/api/library?q='+encodeURIComponent(q)).then(function(r){return r.json()}),
-      fetch('/api/deezer?q='+encodeURIComponent(q)).then(function(r){return r.json()})
-    ]).then(function(d){
-      var local=d[0].results||[],deezer=d[1].results||[],h='';
-      if(local.length) h+='<div class="section-title local-title">Library ('+local.length+')</div>';
-      local.forEach(function(t){
-        var uid=t.unique_id||'';
-        h+='<div class=row><div class=track-info><div class=artist>'+esc(t.artist)+' &mdash; '+esc(t.title)+'</div><div class=album>'+esc(t.album||'')+'</div></div><button class="btn btn-local" onclick="reqLocal(\''+jesc(uid)+'\',\''+jesc(t.artist)+'\',\''+jesc(t.title)+'\',this)">Request</button></div>';
-      });
-      if(deezer.length) h+='<div class="section-title deezer-title">Deezer ('+deezer.length+')</div>';
-      deezer.forEach(function(t){
-        h+='<div class=row><div class=track-info><div class=artist>'+esc(t.artist)+' &mdash; '+esc(t.title)+' <span class=deezer-badge>DOWNLOAD</span></div><div class=album>'+esc(t.album||'')+' &bull; '+esc(t.duration||'')+'</div></div><button class="btn btn-deezer" onclick="reqDeezer(\''+jesc(t.artist)+'\',\''+jesc(t.title)+'\',\''+jesc(t.deezer_url)+'\',this)">Download</button></div>';
-      });
-      if(!h) h='<div class=loading>No results found</div>';
-      document.getElementById('results').innerHTML=h;
-    });
-  },300);
-}
-
-function reqLocal(uid,artist,title,el){
-  el.disabled=true;el.textContent='Sending...';
-  fetch('/api/local-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({unique_id:uid,artist:artist,title:title})}).then(function(r){return r.json()}).then(function(d){
-    if(d.status==='ok'){el.textContent='Queued!';el.className='btn btn-ok';feedback(artist+' - '+title+' queued!','#2a9d8f');updateQ()}
-    else if(d.status==='already_queued'){el.textContent='Queued!';el.className='btn btn-ok';feedback(artist+' - '+title+' already in queue','#2a9d8f')}
-    else{el.disabled=false;el.textContent='Retry';feedback('Failed: '+d.error,'#e63946')}
-  }).catch(function(e){
-    el.disabled=false;el.textContent='Retry';feedback('Network error - try again','#e63946');
-  });
-}
-function reqDeezer(artist,title,url,el){
-  el.disabled=true;el.textContent='Sending...';
-  fetch('/api/deezer-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({artist:artist,title:title,deezer_url:url})}).then(function(r){return r.json()}).then(function(d){
-    if(d.status==='downloading'){el.textContent='Downloading...';el.className='btn btn-ok';feedback(artist+' - '+title+' sent to download queue!','#2a9d8f')}
-    else if(d.status==='failed'){el.disabled=false;el.textContent='Retry';feedback('Download failed - track may not be available','#e63946')}
-    else{el.disabled=false;el.textContent='Retry';feedback('Error: '+((d||{}).error||'unknown'),'#e63946')}
-  }).catch(function(e){
-    el.disabled=false;el.textContent='Retry';feedback('Network error - try again','#e63946');
-  });
-}
-
-function deleteHist(artist,title,el){
-  if(!confirm('Remove "'+artist+' - '+title+'" from the library?\n\nThis will delete the track from rotation and rename the file so it will never play again.')) return;
-  el.disabled=true;el.textContent='...';
-  fetch('/api/delete-history',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({artist:artist,title:title})}).then(function(r){return r.json()}).then(function(d){
-    if(d.status==='ok'){
-      feedback(artist+' - '+title+' removed from library','#e63946');
-      updateHist();
-    } else {
-      el.disabled=false;el.textContent='\u2715';
-      feedback('Failed: '+(d.error||'unknown'),'#e63946');
-    }
-  }).catch(function(e){
-    el.disabled=false;el.textContent='\u2715';
-    feedback('Network error - try again','#e63946');
-  });
-}
-</script></body></html>'''.replace('__STREAM_URL__', STREAM_URL)
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -1616,14 +1067,6 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, code, msg):
         self._send(code, {"status": "error", "error": msg})
 
-    def _html(self, s):
-        body = s.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def _read_json(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1646,20 +1089,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         q = urllib.parse.parse_qs(parsed.query).get("q", [""])[0].strip()
-        if path in ("/", "/index.html"):
-            self._html(HTML)
-        elif path == "/health":
+        if path == "/health":
             self._send(200, {"status": "ok"})
-        elif path == "/api/np":
-            self._send(200, get_now_playing())
-        elif path == "/api/history":
-            self._send(200, get_history())
-        elif path == "/api/upnext":
-            self._send(200, get_upnext())
-        elif path == "/api/queue":
-            self._send(200, get_queue())
-        elif path == "/api/library":
-            self._send(200, {"results": search_azura_mysql(q)})
         elif path == "/api/deezer":
             self._send(200, {"results": search_deezer(q)})
         elif path == "/api/deezer/search":
@@ -1738,12 +1169,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/arl":
             self._post_arl(data)
-        elif path == "/api/local-request":
-            self._post_local_request(data)
         elif path == "/api/deezer-request":
             self._post_deezer_request(data)
-        elif path == "/api/delete-history":
-            self._send(200, delete_track(str(data.get("artist", "")), str(data.get("title", ""))))
         else:
             self._error(404, "not found")
 
@@ -1789,24 +1216,6 @@ class Handler(BaseHTTPRequestHandler):
         log("ARL    updated by user=%r" % u)
         self._send(200, {"status": "ok"})
 
-    def _post_local_request(self, data):
-        uid, artist, title = data.get("unique_id", ""), data.get("artist", ""), data.get("title", "")
-        if uid:
-            result = request_local_via_api(str(uid))
-            if result == "ok":
-                self._send(200, {"status": "ok"})
-            elif result == "already_queued":
-                self._send(200, {"status": "already_queued", "error": "Already in queue"})
-            elif result == "rate_limited":
-                self._send(200, {"status": "error", "error": "Rate limited - wait a moment"})
-            else:
-                self._send(200, {"status": "error", "error": "Request rejected"})
-        elif artist and title:
-            ok = find_and_request(str(artist), str(title)) == "ok"
-            self._send(200, {"status": "ok" if ok else "error", "error": "" if ok else "Not found"})
-        else:
-            self._send(200, {"status": "error", "error": "Missing unique_id or artist+title"})
-
     def _post_deezer_request(self, data):
         url = data.get("deezer_url", "")
         if not isinstance(url, str) or not url:
@@ -1835,7 +1244,6 @@ def main():
     Handler.store, Handler.extractor, Handler.arl = store, extractor, arl
 
     threading.Thread(target=sync_loop, args=(store, extractor), daemon=True).start()
-    threading.Thread(target=scan_for_new_downloads, daemon=True).start()
 
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
