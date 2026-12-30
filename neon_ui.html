@@ -483,6 +483,12 @@ const GROUPS = [
   ['Connections', [
     ['api.subsonic_enabled', 'Allow Subsonic API connections', 'Apps such as Symfonium, DSub and the neontune player connect through the Subsonic API. Turning this off disconnects them all; this web page keeps working so you can turn it back on.'],
     ['ui.client_url', 'Music client link', 'Address of the neontune web player, shown as a link on this page and the status page. Leave empty to hide the link.']]],
+  ['Soulseek', [
+    ['soulseek.enabled', 'Soulseek', 'Let the neontune player search and download through slskd. Neon-Core signs in to slskd itself; the player never receives the login, the API key or slskd\u2019s session token. Needs the address and a credential below.'],
+    ['soulseek.server', 'slskd address', 'Base URL of the slskd web interface, such as http://host:5030.'],
+    ['soulseek.api_key', 'slskd API key', 'Preferred over the login when set. Write-only: it is never shown again once saved.'],
+    ['soulseek.username', 'slskd user name', 'The slskd web login, used when no API key is set.'],
+    ['soulseek.password', 'slskd password', 'Write-only: it is never shown again once saved.']]],
   ['Playback', [
     ['transcoding.enabled', 'Transcoding', 'Convert on the fly when a client asks for a lower bitrate or another format.'],
     ['transcoding.default_downsampling_format', 'Default downsampling format', 'Format used when a client asks for a lower bitrate without naming one.'],
@@ -511,6 +517,16 @@ function control(key, spec, val) {
     for (const v of spec.allowed) sel.append(el('option', { value: v, text: v }));
     sel.value = val; return sel;
   }
+  if (spec.type === 'secret') {
+    // write-only: the server says only whether it is set; empty = keep, "clear" = remove
+    const wrap = el('span');
+    const inp = el('input', { type: 'password', 'data-k': key, autocomplete: 'new-password',
+      placeholder: val && val.set ? 'set \u2014 type to replace' : 'not set' });
+    const clr = el('input', { type: 'checkbox', 'data-clear': key });
+    wrap.append(inp);
+    if (val && val.set) wrap.append(el('label', {}, clr, document.createTextNode(' clear')));
+    return wrap;
+  }
   if (spec.type === 'paths') {
     const wrap = el('span');
     const inp = el('input', { type: 'text', 'data-k': key, id: 'setPaths' });
@@ -524,6 +540,11 @@ function control(key, spec, val) {
   return inp;
 }
 function readControl(key, spec, e) {
+  if (spec.type === 'secret') {
+    const clr = document.querySelector('#setCard [data-clear="' + key + '"]');
+    if (clr && clr.checked) return '';
+    return e.value === '' ? undefined : e.value;   // undefined = unchanged, not sent
+  }
   const v = e.value.trim();
   if (spec.type === 'bool') return v === 'true';
   if (spec.type === 'int') return parseInt(v, 10);
@@ -534,6 +555,7 @@ function readControl(key, spec, e) {
 function fmtDefault(spec) {
   const d = spec.default;
   if (spec.type === 'bool') return d ? 'On' : 'Off';
+  if (d === '' && (spec.type === 'text' || spec.type === 'secret' || spec.type === 'url')) return 'empty';
   if (d === '') return 'Off';
   return typeof d === 'object' ? JSON.stringify(d) : String(d);
 }
@@ -568,7 +590,9 @@ async function saveSettings() {
     for (const e of document.querySelectorAll('#setCard [data-k]')) {
       const k = e.getAttribute('data-k'), spec = settingsDoc.schema[k];
       const v = readControl(k, spec, e);
-      if (JSON.stringify(v) !== JSON.stringify(settingsDoc.settings[k])) body[k] = v;
+      if (v === undefined) continue;
+      if (spec.type === 'secret' ? (v !== '' || settingsDoc.settings[k].set)
+                                 : JSON.stringify(v) !== JSON.stringify(settingsDoc.settings[k])) body[k] = v;
     }
   } catch (e) { return msg('setMsg', 'Invalid value: ' + e.message); }
   if (!Object.keys(body).length) return msg('setMsg', 'Nothing changed.', true);

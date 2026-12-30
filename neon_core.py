@@ -780,13 +780,34 @@ SETTINGS_SCHEMA = {
     "ingest.poll_seconds": {"type": "int", "default": 30, "min": 5, "max": 3600},
     # the library root by default (init_db substitutes the real NEON_CORE_MUSIC)
     "ingest.destination": {"type": "abspath", "default": "/music"},
+    # Soulseek through slskd, brokered by the Core (soulseek.py): the browser never sees the
+    # login, the API key or slskd's session token. Everything is empty/off until an admin sets it.
+    "soulseek.enabled": {"type": "bool", "default": False},
+    "soulseek.server": {"type": "url", "default": ""},
+    "soulseek.username": {"type": "text", "default": "", "max": 256},
+    "soulseek.password": {"type": "secret", "default": "", "max": 1024},
+    "soulseek.api_key": {"type": "secret", "default": "", "max": 1024},
 }
 INGEST_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("ingest."))
 # Changing these re-keys or re-roots the library: the change schedules a scan.
+SOULSEEK_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("soulseek."))
+# Write-only settings: a read returns {"set": bool}, never the value (settings_doc).
+SECRET_KEYS = frozenset(k for k, v in SETTINGS_SCHEMA.items() if v["type"] == "secret")
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
                     "library.ignore_dot_folders": False, "album.pid": True,
                     "analysis.loudness_enabled": False,
                     "analysis.sonic_enabled": False}      # True = full scan
+
+
+def check_soulseek(c):
+    """Cross-setting rule for the resulting soulseek.* values: on needs a server and a credential."""
+    if not c["enabled"]:
+        return
+    if not c["server"]:
+        raise ApiError(0, "Soulseek cannot be turned on without soulseek.server (the slskd address)")
+    if not c["api_key"] and not (c["username"] and c["password"]):
+        raise ApiError(0, "Soulseek cannot be turned on without a credential: set soulseek.api_key, "
+                          "or both soulseek.username and soulseek.password")
 
 
 def validate_setting(key, value):
@@ -837,6 +858,17 @@ def validate_setting(key, value):
         u = urlsplit(value)
         if u.scheme not in ("http", "https") or not u.netloc or any(c in value for c in "\x00\r\n<>\"'` "):
             raise ValueError(f'{key} must be "" or an http(s) URL such as "http://host:8082/"')
+        if "@" in u.netloc:     # no user:password@ in a URL: credentials have their own settings
+            raise ValueError(f"{key} must not contain a user name or password; use the separate settings")
+        return value
+    if t in ("text", "secret"):
+        # The message never quotes the value: for a secret that would put it in a response or a log.
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+        if t == "text":
+            value = value.strip()
+        if len(value) > spec["max"] or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError(f"{key} must be at most {spec['max']} characters, with no control characters")
         return value
     if t == "abspath":
         if not isinstance(value, str) or not os.path.isabs(value) or "\x00" in value:
@@ -1699,6 +1731,8 @@ class App(LibraryMixin):
             users = self.db.execute('SELECT username, name, is_admin FROM "user" '
                                     'ORDER BY username COLLATE NOCASE').fetchall()
         vals = {r["k"]: json.loads(r["v"]) for r in rows if r["k"] in SETTINGS_SCHEMA}
+        for k in SECRET_KEYS:                    # write-only: whether it is set, never the value
+            vals[k] = {"set": bool(vals.get(k))}
         return {"settings": vals,
                 "schema": {k: {kk: vv for kk, vv in v.items()} for k, v in SETTINGS_SCHEMA.items()},
                 "users": [{"username": u["username"], "name": u["name"],
@@ -1718,6 +1752,8 @@ class App(LibraryMixin):
         now = int(time.time())
         with self.db_lock:
             before = {r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT k, v FROM settings")}
+        check_soulseek({k[len("soulseek."):]: clean.get(k, before.get(k, SETTINGS_SCHEMA[k]["default"]))
+                        for k in SOULSEEK_KEYS})
         changed = [k for k in clean if before.get(k) != clean[k]]
         with self.db_lock, self.db:
             for k, v in clean.items():
@@ -1725,7 +1761,7 @@ class App(LibraryMixin):
                                 "ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated=excluded.updated, "
                                 "updated_by=excluded.updated_by",
                                 (k, json.dumps(v), now, admin["username"]))
-        log.info("settings changed by %s: %s", admin["username"], sorted(clean))
+        log.info("settings changed by %s: %s", admin["username"], sorted(clean))   # names only
         # Re-rooting or re-keying the library schedules a scan (SPEC §2.16): tracks of a removed
         # root are marked missing by that scan, an added root is walked, and a re-added root's
         # tracks (missing=1) are re-read regardless of (size, mtime). Visible in getScanStatus

@@ -632,7 +632,8 @@ def read_settings(conn):
     out = dict(DEFAULTS)
     try:
         for k, v in conn.execute("SELECT k, v FROM settings"):
-            out[k] = json.loads(v)
+            if not k.startswith("soulseek."):     # the scanner has no use for the slskd login
+                out[k] = json.loads(v)
     except sqlite3.OperationalError:
         pass
     return out
