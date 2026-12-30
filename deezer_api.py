@@ -26,11 +26,19 @@ Endpoints
                                  {"tracks", "next": int|null, "genre": id|null}
   GET  /api/downloads         -> persisted download state
   GET  /api/arl/status        -> {"status": "missing"|"valid"|"invalid"|"unknown"}
-                                 (no auth; "unknown" = inconclusive check, NOT bad)
+                                 ("unknown" = inconclusive check, NOT bad)
   POST /api/arl               -> body {"arl"} + neon_session cookie + X-Neon-Session: 1
                                  (legacy: {"arl","u","t","s"}) -> {"status": "ok"|"invalid"}
                                  (admin only; 403 otherwise)
   POST /api/deezer-request    -> body {"artist","title","deezer_url"}
+
+Access (Handler._ROUTES is the single dispatch table; anything not in it is denied):
+  /health is open. Every other route needs a valid session: the caller's neon_session cookie
+  is forwarded to the Core ("ping"; legacy Subsonic u/t/s from the query string or JSON body
+  when there is no cookie) -> 401 without one, 503 if the Core cannot be asked. POST /api/arl
+  is admin-only (getScanStatus) -> 403 for a non-admin. Every POST must also send
+  Content-Type: application/json (415 otherwise) and X-Neon-Session: 1 (403 otherwise),
+  which a cross-site form or no-cors fetch cannot do (CSRF).
 
 The ARL is never returned in any response and never logged.
 
@@ -1049,11 +1057,31 @@ _ID_PATH = re.compile(r"^/api/deezer/(artist|album)/(\d{1,20})$")
 _GENRE_PATH = re.compile(r"^/api/deezer/genre/(\d{1,20})/(albums|tracks|curated)$")
 
 
+# Route guards. OPEN: anyone. SESSION: any valid Core session ("ping"). ADMIN: getScanStatus.
+OPEN, SESSION, ADMIN = "open", "session", "admin"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neontune-deezer/1.0"
     store = None      # DownloadStore
     extractor = None  # Extractor
     arl = None        # ArlStore
+
+    # (method, exact path | compiled regex, guard, handler method). The ONLY dispatch table.
+    _ROUTES = (
+        ("GET", "/health", OPEN, "_get_health"),            # compose/ops liveness probe
+        ("GET", "/api/deezer", SESSION, "_get_flat_search"),
+        ("GET", "/api/deezer/search", SESSION, "_get_search"),
+        ("GET", "/api/deezer/similar", SESSION, "_get_similar"),
+        ("GET", "/api/deezer/genres", SESSION, "_get_genres"),
+        ("GET", "/api/deezer/hot", SESSION, "_get_hot"),
+        ("GET", _GENRE_PATH, SESSION, "_get_genre"),
+        ("GET", _ID_PATH, SESSION, "_get_item"),
+        ("GET", "/api/downloads", SESSION, "_get_downloads"),
+        ("GET", "/api/arl/status", SESSION, "_get_arl_status"),
+        ("POST", "/api/deezer-request", SESSION, "_post_deezer_request"),
+        ("POST", "/api/arl", ADMIN, "_post_arl"),
+    )
 
     def _send(self, code, obj):
         body = json.dumps(obj).encode("utf-8")
@@ -1085,94 +1113,187 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log("%s %s" % (self.address_string(), fmt % args))
 
-    def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        q = urllib.parse.parse_qs(parsed.query).get("q", [""])[0].strip()
-        if path == "/health":
-            self._send(200, {"status": "ok"})
-        elif path == "/api/deezer":
-            self._send(200, {"results": search_deezer(q)})
-        elif path == "/api/deezer/search":
-            if len(q) < 2:
-                self._error(400, "q must be at least 2 characters")
-                return
-            self._deezer(deezer_search_all, q)
-        elif path == "/api/deezer/similar":
-            _qs = urllib.parse.parse_qs(parsed.query)
-            _artist = seed_artist(_qs.get("artist", [""])[0])
-            if not _artist:
-                self._error(400, "artist is required")
-                return
-            try:
-                _limit = int(_qs.get("limit", [str(SIMILAR_DEFAULT)])[0].strip() or SIMILAR_DEFAULT)
-            except ValueError:
-                self._error(400, "limit must be an integer")
-                return
-            try:
-                self._send(200, deezer_similar(_artist, _limit))
-            except Exception as e:   # a 3rd-party failure must never 500
-                log("WARN   similar %r: %s" % (_artist, type(e).__name__))
-                self._send(200, {"tracks": [], "seed": {"artist": _artist, "artistId": None},
-                                 "reason": "deezer error: %s" % type(e).__name__})
-        elif path == "/api/deezer/genres":
-            self._deezer(lambda _a: deezer_genres(), None)
-        elif path == "/api/deezer/hot":
-            _qs = urllib.parse.parse_qs(parsed.query)
-            try:
-                _hot = tuple(int(_qs.get(k, [d])[0].strip() or d)
-                             for k, d in (("genre", "0"), ("limit", str(HOT_MAX_LIMIT)), ("index", "0")))
-            except ValueError:
-                self._error(400, "genre, limit and index must be integers")
-                return
-            if _hot[0] < 0:
-                self._error(400, "genre must be a non-negative integer")
-                return
-            self._deezer(lambda a: deezer_hot(*a), _hot)
-        elif _GENRE_PATH.match(path):
-            _gid, _kind = _GENRE_PATH.match(path).groups()
-            try:
-                _dec = parse_decades(urllib.parse.parse_qs(parsed.query).get("decades", [""])[0])
-            except ValueError:
-                self._error(400, "decades must be comma-separated decade start years, e.g. 1990,2000")
-                return
-            if _kind == "curated":
-                self._deezer(lambda a: deezer_genre_curated(a[0], a[1]), (_gid, _dec))
+    # ── Access control ────────────────────────────────────────────────────────
+    # Every route is listed in _ROUTES with its guard; do_GET/do_POST dispatch ONLY through that
+    # table, so there is no second, unguarded dispatcher to drift out of sync. Anything not in the
+    # table, or listed with a guard that is not one of the three below, is denied (fail closed).
+
+    def _caller(self, data):
+        """(label, u, t, s, cookie) for the caller: the neon_session cookie when present (forwarded
+        to the Core, as /api/arl does), else legacy Subsonic u/t/s from the JSON body (POST) or the
+        query string (GET). Legacy u/t/s only work against Navidrome: Neon-Core refuses token auth."""
+        cookie = session_cookie(self.headers)
+        if data is None:
+            data = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+        u, t, s = data.get("u"), data.get("t"), data.get("s")
+        if cookie:
+            return (u if isinstance(u, str) and u else "(session)"), u, t, s, cookie
+        if isinstance(u, str) and u and isinstance(t, str) and t and isinstance(s, str) and s:
+            return u, u, t, s, None
+        return None, None, None, None, None
+
+    def _authorize(self, guard, data):
+        """True if the caller passes `guard`; otherwise sends the denial (and logs it) and returns False."""
+        what = "%s %s" % (self.command, urllib.parse.urlparse(self.path).path)
+        if guard is OPEN:
+            return True
+        if guard not in (SESSION, ADMIN):     # unknown/missing guard: never allowed
+            log("DENY   %s: route has no guard" % what)
+            self._error(403, "forbidden")
+            return False
+        label, u, t, s, cookie = self._caller(data)
+        if label is None:
+            log("DENY   %s: no credentials" % what)
+            self._error(401, "authentication required")
+            return False
+        status, _ = subsonic_call("ping", u, t, s, cookie)
+        if status != "ok":
+            if status == "error":             # Core unreachable / garbled: still denied
+                log("DENY   %s user=%r: music server unavailable" % (what, label))
+                self._error(503, "authentication unavailable")
             else:
-                self._deezer(lambda a: deezer_genre_chart(a[0], a[1], decades=a[2]),
-                             (_gid, _kind, _dec))
-        elif _ID_PATH.match(path):
-            kind, item_id = _ID_PATH.match(path).groups()
-            self._deezer(deezer_artist if kind == "artist" else deezer_album, item_id)
-        elif path == "/api/downloads":
-            state = urllib.parse.parse_qs(parsed.query).get("state", [""])[0]
-            if state and state not in STATES:
-                self._error(400, "unknown state")
-                return
-            self._send(200, {"downloads": self.store.list(state=state or None)})
-        elif path == "/api/arl/status":
-            self._send(200, {"status": self.arl.status(self.extractor)})
+                log("DENY   %s user=%r: invalid session" % (what, label))
+                self._error(401, "authentication required")
+            return False
+        if guard is ADMIN and not is_admin(u, t, s, cookie):
+            log("DENY   %s user=%r: admin required" % (what, label))
+            self._error(403, "admin required")
+            return False
+        return True
+
+    def _route(self, method, path):
+        """(guard, handler_name, match) for a request, or None when it is not in the table."""
+        for m, pattern, guard, name in self._ROUTES:
+            if m != method:
+                continue
+            match = pattern.match(path) if hasattr(pattern, "match") else (path == pattern or None)
+            if match:
+                return guard, name, match
+        return None
+
+    def _dispatch(self, method, data):
+        parsed = urllib.parse.urlparse(self.path)
+        route = self._route(method, parsed.path)
+        if route is None:
+            # Unlisted: authenticate first (so the table cannot be probed anonymously), never dispatch.
+            if self._authorize(SESSION, data):
+                self._error(404, "not found")
+            return
+        guard, name, match = route
+        if not self._authorize(guard, data):
+            return
+        handler = getattr(self, name)
+        if method == "GET":
+            handler(parsed, match)
         else:
-            self._error(404, "not found")
+            handler(data)
+
+    def do_GET(self):
+        self._dispatch("GET", None)
+
+    def do_POST(self):
+        # Cheap, credential-free checks first. A cross-site no-cors "simple request" can neither
+        # send Content-Type: application/json nor a custom header, so these two close CSRF.
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            log("DENY   POST %s: Content-Type %r" % (urllib.parse.urlparse(self.path).path, ctype))
+            self._error(415, "Content-Type must be application/json")
+            return
+        if not csrf_ok(self.headers):
+            log("DENY   POST %s: no X-Neon-Session header" % urllib.parse.urlparse(self.path).path)
+            self._error(403, "X-Neon-Session header required")
+            return
+        data = self._read_json()
+        if data is None:
+            self._error(400, "invalid JSON")
+            return
+        self._dispatch("POST", data)
+
+    # ── GET handlers: (parsed_url, match) ─────────────────────────────────────
+
+    @staticmethod
+    def _q(parsed):
+        return urllib.parse.parse_qs(parsed.query).get("q", [""])[0].strip()
+
+    def _get_health(self, parsed, match):
+        self._send(200, {"status": "ok"})
+
+    def _get_flat_search(self, parsed, match):
+        self._send(200, {"results": search_deezer(self._q(parsed))})
+
+    def _get_search(self, parsed, match):
+        q = self._q(parsed)
+        if len(q) < 2:
+            self._error(400, "q must be at least 2 characters")
+            return
+        self._deezer(deezer_search_all, q)
+
+    def _get_similar(self, parsed, match):
+        _qs = urllib.parse.parse_qs(parsed.query)
+        _artist = seed_artist(_qs.get("artist", [""])[0])
+        if not _artist:
+            self._error(400, "artist is required")
+            return
+        try:
+            _limit = int(_qs.get("limit", [str(SIMILAR_DEFAULT)])[0].strip() or SIMILAR_DEFAULT)
+        except ValueError:
+            self._error(400, "limit must be an integer")
+            return
+        try:
+            self._send(200, deezer_similar(_artist, _limit))
+        except Exception as e:   # a 3rd-party failure must never 500
+            log("WARN   similar %r: %s" % (_artist, type(e).__name__))
+            self._send(200, {"tracks": [], "seed": {"artist": _artist, "artistId": None},
+                             "reason": "deezer error: %s" % type(e).__name__})
+
+    def _get_genres(self, parsed, match):
+        self._deezer(lambda _a: deezer_genres(), None)
+
+    def _get_hot(self, parsed, match):
+        _qs = urllib.parse.parse_qs(parsed.query)
+        try:
+            _hot = tuple(int(_qs.get(k, [d])[0].strip() or d)
+                         for k, d in (("genre", "0"), ("limit", str(HOT_MAX_LIMIT)), ("index", "0")))
+        except ValueError:
+            self._error(400, "genre, limit and index must be integers")
+            return
+        if _hot[0] < 0:
+            self._error(400, "genre must be a non-negative integer")
+            return
+        self._deezer(lambda a: deezer_hot(*a), _hot)
+
+    def _get_genre(self, parsed, match):
+        _gid, _kind = match.groups()
+        try:
+            _dec = parse_decades(urllib.parse.parse_qs(parsed.query).get("decades", [""])[0])
+        except ValueError:
+            self._error(400, "decades must be comma-separated decade start years, e.g. 1990,2000")
+            return
+        if _kind == "curated":
+            self._deezer(lambda a: deezer_genre_curated(a[0], a[1]), (_gid, _dec))
+        else:
+            self._deezer(lambda a: deezer_genre_chart(a[0], a[1], decades=a[2]),
+                         (_gid, _kind, _dec))
+
+    def _get_item(self, parsed, match):
+        kind, item_id = match.groups()
+        self._deezer(deezer_artist if kind == "artist" else deezer_album, item_id)
+
+    def _get_downloads(self, parsed, match):
+        state = urllib.parse.parse_qs(parsed.query).get("state", [""])[0]
+        if state and state not in STATES:
+            self._error(400, "unknown state")
+            return
+        self._send(200, {"downloads": self.store.list(state=state or None)})
+
+    def _get_arl_status(self, parsed, match):
+        self._send(200, {"status": self.arl.status(self.extractor)})
 
     def _deezer(self, fn, arg):
         try:
             self._send(200, fn(arg))
         except DeezerError as e:
             self._error(502, "deezer: %s" % e)
-
-    def do_POST(self):
-        path = urllib.parse.urlparse(self.path).path
-        data = self._read_json()
-        if data is None:
-            self._error(400, "invalid JSON")
-            return
-        if path == "/api/arl":
-            self._post_arl(data)
-        elif path == "/api/deezer-request":
-            self._post_deezer_request(data)
-        else:
-            self._error(404, "not found")
 
     def _post_arl(self, data):
         # Admin first: nothing about the ARL is looked at until the server has
