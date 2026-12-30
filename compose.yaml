@@ -1,6 +1,11 @@
+# Images are built by CI (.github/workflows/build.yml) and pulled from ghcr.io: `latest` tracks
+# master, and every image is also tagged with its commit SHA for rollback (pin `:<sha>`).
+# Building locally is opt-in: the Dockerfiles stay at the repo root (CI uses them), e.g.
+# `docker build -f neon_core.Dockerfile -t ghcr.io/kc8pnd/neon-core:latest .`, or add a
+# `build:` section back to a service.
 services:
   neontune:
-    build: .
+    image: ghcr.io/kc8pnd/neontune:latest
     container_name: neontune
     restart: unless-stopped
     ports:
@@ -12,10 +17,7 @@ services:
 
   # Admin-only track deletion API, proxied by neontune's nginx at /admin-api/
   neontune-admin:
-    build:
-      context: .
-      dockerfile: admin_api.Dockerfile
-    image: neontune-admin:latest
+    image: ghcr.io/kc8pnd/neontune-admin:latest
     container_name: neontune-admin
     restart: unless-stopped
     ports:
@@ -29,10 +31,7 @@ services:
   # (copy config.example.deezer.json there), or from the environment.
   # POST /api/arl persists a new ARL to /data/arl; download state is /data/state.db.
   neontune-deezer:
-    build:
-      context: .
-      dockerfile: deezer_api.Dockerfile
-    image: neontune-deezer:latest
+    image: ghcr.io/kc8pnd/neontune-deezer:latest
     container_name: neontune-deezer
     restart: unless-stopped
     ports:
@@ -63,10 +62,7 @@ services:
   #    or quarantines it). Nothing feeds /staging any more except deemix if its
   #    downloadLocation still points there; it is inert otherwise and removed separately.
   neontune-fp-gate:
-    build:
-      context: .
-      dockerfile: fp_gate.Dockerfile
-    image: neontune-fp-gate:latest
+    image: ghcr.io/kc8pnd/neontune-fp-gate:latest
     container_name: neontune-fp-gate
     restart: unless-stopped
     # Quarantine list + actions API, proxied by neontune's nginx at /fp-api/
@@ -99,10 +95,7 @@ services:
   # Everything Jamendo returns stays on that volume: cache/queries/ (API responses,
   # 7-day TTL), tracks/ (normalized records), waveform/, audio/<id>.mp32.
   neontune-jamendo:
-    build:
-      context: .
-      dockerfile: jamendo_api.Dockerfile
-    image: neontune-jamendo:latest
+    image: ghcr.io/kc8pnd/neontune-jamendo:latest
     container_name: neontune-jamendo
     restart: unless-stopped
     ports:
@@ -120,10 +113,7 @@ services:
   # use the SAME container path as neon-core's (/music): the Core sends its own absolute
   # paths, and anything outside ESSENTIA_LIBRARY_ROOTS is refused.
   neontune-essentia:
-    build:
-      context: .
-      dockerfile: essentia_api.Dockerfile
-    image: neontune-essentia:latest
+    image: ghcr.io/kc8pnd/neontune-essentia:latest
     container_name: neontune-essentia
     restart: unless-stopped
     ports:
@@ -142,10 +132,7 @@ services:
   # sidecars (env var NAVIDROME_URL, name kept for compatibility) and the
   # clients all point at 172.16.16.246:4533.
   neon-core:
-    build:
-      context: .
-      dockerfile: neon_core.Dockerfile
-    image: neon-core:latest
+    image: ghcr.io/kc8pnd/neon-core:latest
     container_name: neon-core
     restart: unless-stopped
     ports:
