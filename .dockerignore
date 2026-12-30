@@ -1,0 +1,30 @@
+# Build-context hygiene.
+#
+# The images COPY named files only (never `COPY . .`), so nothing here would end up inside an
+# image today. This trims what is sent to the build daemon on every build (`.git`, `tests/`,
+# caches) and means a future `COPY . .` cannot sweep test files or secrets into an image.
+#
+# Do NOT add the Dockerfiles themselves: `docker build -f <name>.Dockerfile` needs them in the
+# context.
+
+.git
+.gitignore
+.github
+
+# Tests and caches never belong in an image.
+tests
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Docs, compose and examples are repo-only concerns.
+*.md
+*.example.*
+compose.yaml
+secrets
+.env
+neon-internal.env.example
+*.log
