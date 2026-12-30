@@ -13,6 +13,8 @@ state.db-*
 # neontune-jamendo live config (holds the Jamendo client_id) and its on-disk cache
 config.json
 config.jamendo.json
-# the neon-core <-> fp-gate shared secret (deployed to /opt/neon-core/internal.env, mode 0600)
+# the neon-core <-> fp-gate shared secret: ./neon-core/internal.env beside compose.yaml (relative
+# to it), mode 0700 on the directory and 0600 on the file
 internal.env
+neon-core/
 neon-internal.env

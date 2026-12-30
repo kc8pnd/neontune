@@ -76,9 +76,13 @@ services:
       FP_CRAWL_INTERVAL: "${FP_CRAWL_INTERVAL:-3600}"
       # the only tree POST /api/analyze may read: Neon-Core's arrivals, same container path as in neon-core
       FP_ANALYZE_ROOTS: /incoming
-    # NEON_INTERNAL_TOKEN (shared with neon-core) comes from this file, never from this compose body
+    # NEON_INTERNAL_TOKEN (shared with neon-core) comes from this file, never from this compose body.
+    # Relative on purpose: env_file is resolved by the compose *client*. Dockhand runs its client
+    # inside its own container and mounts only /opt/dockhand/data, so an absolute host path such as
+    # /opt/neon-core/internal.env fails with ENOENT. ./ resolves to this compose file's directory,
+    # which Dockhand can see and which also works for a hand-run `docker compose` in the stack dir.
     env_file:
-      - /opt/neon-core/internal.env
+      - ./neon-core/internal.env
     volumes:
       - /mnt/music/staging:/staging:rw
       - /mnt/music/media:/music:rw
@@ -156,9 +160,11 @@ services:
       # ingest.* (ingest.path /incoming, ingest.settle_seconds 120, ingest.poll_seconds 30,
       # ingest.quarantine_path /incoming/.quarantine, ingest.destination = the library root) are
       # Neon-Core settings stored in its DB, edited on its settings page; the defaults fit these mounts.
-    # NEON_INTERNAL_TOKEN (shared with neontune-fp-gate) comes from this file, never from this compose body
+    # NEON_INTERNAL_TOKEN (shared with neontune-fp-gate) comes from this file, never from this compose
+    # body. Relative for the same reason as the gate's: the compose client resolves env_file, and
+    # Dockhand cannot see absolute host paths. See ./neon-internal.env.example.
     env_file:
-      - /opt/neon-core/internal.env
+      - ./neon-core/internal.env
     volumes:
       # read-write: the ingest pass places the files it approved (scan + stream are reads)
       - /mnt/music/media:/music:rw
