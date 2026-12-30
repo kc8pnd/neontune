@@ -50,6 +50,13 @@ lines:
     start_ms: 23000
   - text: 'look '
     start_ms: 23500
+  - text: on
+    start_ms: 24000
+plain: |
+  When you were here before
+  Couldn't look you in the eye
+
+  # not a comment
 """
 
 
@@ -91,6 +98,16 @@ class TestParseLyricsfile(unittest.TestCase):
         self.assertEqual("".join(w["text"] for w in first["words"]), first["text"])
         self.assertEqual(lines[1]["words"][0]["text"], "Couldn't ")
         self.assertEqual(lines[1]["endMs"], 26000)
+
+    def test_real_lrclib_shape_block_scalar_tail_and_yaml12_words(self):
+        # Real lyricsfiles end with a "plain: |" block scalar (seen live 2026-12-30), and a word
+        # like "on" / "yes" / "no" is a string (YAML 1.2), never a boolean.
+        doc = lyrics.parse_yaml(CREEP_YAML)
+        self.assertEqual(doc["plain"], "When you were here before\nCouldn't look you in the eye\n\n# not a comment\n")
+        lines = lyrics.parse_lyricsfile(CREEP_YAML)
+        self.assertEqual(lines[1]["words"][-1], {"text": "on", "startMs": 24000})
+        self.assertEqual(lyrics.parse_yaml("a: |-\n  x\n\nb: >\n  y\n  z\n"), {"a": "x", "b": "y z\n"})
+        self.assertEqual(lyrics.parse_yaml("l:\n- p: |\n    one\n  q: 3\n"), {"l": [{"p": "one\n", "q": 3}]})
 
     def test_missing_end_ms_uses_next_start(self):
         lines = lyrics.parse_lyricsfile("lines:\n- text: a\n  start_ms: 100\n- text: b\n  start_ms: 900\n  end_ms: 1200\n")

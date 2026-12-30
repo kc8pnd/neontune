@@ -17,8 +17,8 @@ Parsing (both server-side, so the client only ever sees one shape):
 
 The Core image is stdlib only, so the lyricsfile YAML is read by a small block-YAML reader
 (parse_yaml) that covers what LRCLIB emits: block mappings and sequences, plain / single-quoted /
-double-quoted scalars, empty [] / {}. Anything else (anchors, block scalars, flow collections
-with content) makes it give up and return None.
+double-quoted scalars, | and > block scalars (LRCLIB ends the file with "plain: |"), empty
+[] / {}. Anything else (anchors, tags, flow collections with content) makes it give up → None.
 
 An LRCLIB failure (timeout, refused, 5xx, garbage) never raises out of Lyrics.lookup(): it is
 logged and the caller gets {"found": false, "unavailable": true}, cached only briefly.
@@ -112,6 +112,9 @@ def parse_lrc(text, duration_ms=None):
 # ---------------------------------------------------------------------------
 class YamlError(ValueError):
     pass
+
+
+_BLOCK_HEAD = re.compile(r"^([|>])([-+])?(\d)?([-+])?$")     # | |- |+ > >- |2 ...
 
 
 def _strip_comment(s):
@@ -227,20 +230,35 @@ def parse_yaml(text):
     """Block YAML → Python objects; raises YamlError on anything it does not understand."""
     if not isinstance(text, str):
         raise YamlError("not a string")
-    lines = []
-    for raw in text.splitlines():
+    raws = text.splitlines()
+    lines = []                            # [indent, stripped text, index into raws]
+    in_block = None                       # indent of the key that opened a | / > block scalar
+    for n, raw in enumerate(raws):
+        ind = len(raw) - len(raw.lstrip(" "))
+        if in_block is not None:
+            if not raw.strip() or ind > in_block:
+                continue                  # block scalar content: read raw by block_scalar()
+            in_block = None
         if "\t" in raw[:len(raw) - len(raw.lstrip())]:
             raise YamlError("tab indentation")
         body = _strip_comment(raw)
         if not body.strip() or body.strip() in ("---", "..."):
             continue
-        lines.append([len(body) - len(body.lstrip(" ")), body.strip()])
+        lines.append([ind, body.strip(), n])
+        entry, col = body.strip(), ind
+        while entry == "-" or entry.startswith("- "):          # "- key: |": the key's own column
+            rest = entry[1:].lstrip(" ")
+            col += len(entry) - len(rest)
+            entry = rest
+        kv = _split_key(entry) if entry else None
+        if kv and kv[1] is not None and _BLOCK_HEAD.match(kv[1]):
+            in_block = col
     if not lines:
         raise YamlError("empty document")
     pos = [0]
 
     def block(indent):
-        ind, s = lines[pos[0]]
+        ind, s = lines[pos[0]][:2]
         if ind != indent:
             raise YamlError("bad indentation")
         if s == "-" or s.startswith("- "):
@@ -252,12 +270,41 @@ def parse_yaml(text):
             return _scalar(s)
         raise YamlError(f"not a mapping or sequence: {s[:40]!r}")
 
-    def value_after(indent, inline, allow_seq_same_indent):
+    def block_scalar(head, key_indent, raw_idx):
+        """'|' / '>' (+ chomping '-' / '+'): the raw lines below the key, more indented than it."""
+        m = _BLOCK_HEAD.match(head)
+        style, chomp = m.group(1), m.group(2) or m.group(4) or ""
+        body, n = [], raw_idx + 1
+        while n < len(raws) and (not raws[n].strip() or len(raws[n]) - len(raws[n].lstrip(" ")) > key_indent):
+            body.append(raws[n])
+            n += 1
+        if chomp != "+":                  # clip / strip: trailing blank lines are not content
+            while body and not body[-1].strip():
+                body.pop()
+        ind = min((len(b) - len(b.lstrip(" ")) for b in body if b.strip()), default=0)
+        rows = [b[ind:] if b.strip() else "" for b in body]
+        if style == ">":
+            out, para = [], []
+            for r_ in rows:
+                if r_:
+                    para.append(r_)
+                else:
+                    out.append(" ".join(para))
+                    para = []
+            out.append(" ".join(para))
+            txt = "\n".join(out)
+        else:
+            txt = "\n".join(rows)
+        return txt if chomp == "-" else txt + "\n" if txt else txt
+
+    def value_after(indent, inline, allow_seq_same_indent, raw_idx=None):
+        if inline is not None and raw_idx is not None and _BLOCK_HEAD.match(inline):
+            return block_scalar(inline, indent, raw_idx)
         if inline is not None:
             return _scalar(inline)
         if pos[0] >= len(lines):
             return None
-        ind, s = lines[pos[0]]
+        ind, s = lines[pos[0]][:2]
         if ind > indent:
             return block(ind)
         if allow_seq_same_indent and ind == indent and (s == "-" or s.startswith("- ")):
@@ -267,7 +314,7 @@ def parse_yaml(text):
     def mapping(indent):
         out = {}
         while pos[0] < len(lines):
-            ind, s = lines[pos[0]]
+            ind, s = lines[pos[0]][:2]
             if ind < indent:
                 break
             if ind > indent:
@@ -277,14 +324,15 @@ def parse_yaml(text):
             kv = _split_key(s)
             if kv is None:
                 raise YamlError(f"expected 'key: value', got {s[:40]!r}")
+            raw_idx = lines[pos[0]][2]
             pos[0] += 1
-            out[kv[0]] = value_after(indent, kv[1], True)
+            out[kv[0]] = value_after(indent, kv[1], True, raw_idx)
         return out
 
     def seq(indent):
         out = []
         while pos[0] < len(lines):
-            ind, s = lines[pos[0]]
+            ind, s = lines[pos[0]][:2]
             if ind != indent or not (s == "-" or s.startswith("- ")):
                 if ind > indent:
                     raise YamlError("bad indentation in sequence")
@@ -296,7 +344,7 @@ def parse_yaml(text):
                 continue
             col = indent + (len(s) - len(rest))
             if rest.startswith("- ") or _split_key(rest) is not None:
-                lines[pos[0]] = [col, rest]   # "- key: v" opens a mapping at the key's column
+                lines[pos[0]] = [col, rest, lines[pos[0]][2]]   # "- key: v": a mapping at the key's column
                 out.append(block(col))
             else:
                 pos[0] += 1
