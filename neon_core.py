@@ -18,6 +18,8 @@ What is built so far:
     neon_session, valid on /api/ and /rest/; GET /api/session, POST /api/logout;
   * admin JSON API (SPEC §6.7): GET/PUT /api/settings, POST /api/scan,
     GET /api/users, PUT /api/users/<username>, GET /api/processing (per-pass coverage);
+  * synced lyrics for any signed-in user: GET /api/lyrics?path=<library-relative path>, fetched
+    from LRCLIB by the Core (never the browser) and cached in lyrics_cache (lyrics.py);
   * self-service JSON API for any signed-in user (SPEC §6.7): GET/PUT /api/profile (name, email,
     prefs), POST /api/profile/password, POST/DELETE /api/profile/avatar, GET /api/avatar/<user>;
     Subsonic getAvatar and changePassword;
@@ -77,6 +79,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 import ingest
 import library
+import lyrics
 import scanner
 import soulseek
 from library import ApiError, LibraryMixin, Params
@@ -305,6 +308,13 @@ CREATE TABLE IF NOT EXISTS download_job (
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS dj_state ON download_job(state);
 CREATE INDEX IF NOT EXISTS dj_url ON download_job(deezer_url);
+
+-- synced lyrics from LRCLIB (lyrics.py), keyed by the library-relative track path. query = the
+-- artist/title/album/duration the answer was fetched for (a retagged track is a miss); doc = the
+-- /api/lyrics document; negative and failed lookups are cached too, with shorter expiries.
+CREATE TABLE IF NOT EXISTS lyrics_cache (
+  path TEXT PRIMARY KEY, query TEXT NOT NULL, found INTEGER NOT NULL,
+  fetched INTEGER NOT NULL, expires INTEGER NOT NULL, doc TEXT NOT NULL);
 """
 
 
@@ -1219,6 +1229,21 @@ class App(LibraryMixin):
             ingest.GateClient(FP_GATE_URL, os.environ.get("NEON_INTERNAL_TOKEN", "")))
         # Soulseek: the Core signs in to slskd and keeps the token here; the browser never gets it
         self.soulseek = soulseek.Broker(self.soulseek_config)
+        # synced lyrics: the Core asks LRCLIB and caches in lyrics_cache; the browser never calls out
+        self.lyrics = lyrics.Lyrics()
+
+    def lyrics_doc(self, p):
+        """GET /api/lyrics?path=<library-relative path>: any signed-in user. 400 on a malformed
+        path, 404 when it is not a present library track; an LRCLIB failure is NOT an error here
+        (200, found false, unavailable true) so the client just shows nothing."""
+        try:
+            path = lyrics.clean_path(p.get("path"))
+        except ValueError as e:
+            raise ApiError(0, str(e))
+        doc = self.lyrics.lookup(self.db, self.db_lock, path)
+        if doc is None:
+            raise ApiError(70, "no such track in the library")
+        return doc
 
     def soulseek_config(self):
         return {k[len("soulseek."):]: self.setting(k) for k in SOULSEEK_KEYS}
@@ -2208,6 +2233,8 @@ class Handler(BaseHTTPRequestHandler):
             # self-service tier: any signed-in user, acting on their own account only
             if path in SELF_SERVICE_PATHS or path.startswith("/api/avatar/"):
                 return self._self_service(m, path, body, user, tok if via_cookie else None)
+            if path == "/api/lyrics" and m == "GET":     # any signed-in user (lyrics.py)
+                return self._json(200, self.app.lyrics_doc(p), {"Cache-Control": "private, no-store"})
             if not user["is_admin"]:
                 raise ApiError(50, "User not authorized: admin only")
             if path == "/api/browse" and m == "GET":
