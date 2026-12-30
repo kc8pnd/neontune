@@ -1118,6 +1118,43 @@ body.np-wave #np-progress-thumb { display: none; }
 .ql-list .track-row .col-plays { color: var(--primary); }
 .ql-list .deemix-track-row .deemix-dur { width: 64px; }
 
+/* ── Lyrics panel (toggleLyricsPanel; L). A docked panel above the now-playing bar, not an overlay:
+   no backdrop, the page stays usable behind it (this client is used on a phone). Reuses the
+   dup-dialog glass box; JS sets bottom/max-height from the now-playing bar's real top edge. ── */
+#lyrics-panel { position: fixed; right: 16px; bottom: calc(var(--nowplaying-h) + 8px); z-index: 60;
+  width: 420px; max-width: calc(100vw - 32px); padding: 14px 16px 12px; display: none;
+  flex-direction: column; overflow: hidden; }
+#lyrics-panel.open { display: flex; }
+body:not(.has-track) #lyrics-panel { display: none; }
+.ly-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.ly-head h2 { font-size: 0.85rem; letter-spacing: 2px; margin: 0; flex-shrink: 0; }
+.ly-sub { color: var(--text-dim); font-size: 0.7rem; flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.ly-close { background: none; border: none; color: var(--text-dim); font-size: 1.1rem; cursor: pointer;
+  padding: 0 4px; line-height: 1; }
+.ly-close:hover { color: var(--primary); }
+.ly-list { position: relative; overflow-y: auto; flex: 1; min-height: 0; padding: 30% 4px;
+  overscroll-behavior: contain; }
+.ly-msg { color: var(--text-dim); font-size: 0.78rem; letter-spacing: 1px; text-align: center; padding: 18px 0; }
+.ly-plain { white-space: pre-wrap; color: var(--text); font-size: 0.82rem; line-height: 1.7; }
+.ly-line { color: var(--text-dim); font-size: 0.9rem; line-height: 1.5; padding: 5px 0; opacity: 0.55;
+  transition: opacity .25s, color .25s; }
+.ly-line.ly-gap { letter-spacing: 4px; }
+.ly-line.active { color: var(--text); opacity: 1; }
+.ly-line.past { opacity: 0.4; }
+/* exact (word-synced): the current word is lit; words already sung stay bright */
+.ly-line.active .ly-w.done { color: var(--text); }
+.ly-line.active .ly-w.on { color: var(--primary); text-shadow: 0 0 8px rgba(0,240,255,0.55); }
+/* ESTIMATE (line-synced only): a subtle sweep, deliberately quieter than the exact highlight */
+.ly-line.active.ly-est .ly-w { color: var(--text-dim); }
+.ly-line.active.ly-est .ly-w.est { color: var(--text); }
+.ly-foot { color: var(--text-dim); font-size: 0.62rem; letter-spacing: 1px; margin-top: 6px; text-align: right; }
+.np-ly-toggle.on { color: var(--primary); border-color: var(--primary); }
+@media (max-width: 768px) {
+  #lyrics-panel { left: 8px; right: 8px; width: auto; max-width: none; padding: 10px 12px 8px; }
+  .ly-line { font-size: 0.95rem; }
+}
+
 /* ── Duplicate-download dialog (track already in the library) ── */
 .dup-dialog-backdrop {
   position: fixed; inset: 0; z-index: 200;
@@ -1822,6 +1859,18 @@ body.np-wave #np-progress-thumb { display: none; }
   </div>
 </div>
 
+<!-- Lyrics: a docked, toggleable panel above the now-playing bar (toggleLyricsPanel(), key L).
+     Not a modal: no backdrop, no focus trap; playback controls stay usable. -->
+<div class="dup-dialog" id="lyrics-panel" role="region" aria-label="Lyrics">
+  <div class="ly-head">
+    <h2>Lyrics</h2>
+    <span class="ly-sub" id="lyrics-sub"></span>
+    <button class="ly-close" id="lyrics-close" title="Close lyrics (L)" aria-label="Close lyrics">&times;</button>
+  </div>
+  <div class="ly-list" id="lyrics-list"></div>
+  <div class="ly-foot" id="lyrics-foot"></div>
+</div>
+
 <!-- Quick list: Deezer suggestions similar to a library track (openQuickPanel()).
      Before #dup-dialog on purpose: DL on an owned row opens that dialog, which must paint on top. -->
 <div class="dup-dialog-backdrop" id="ql-dialog">
@@ -2225,6 +2274,7 @@ body.np-wave #np-progress-thumb { display: none; }
   </div>
   <div class="np-controls">
     <button class="track-star-btn" id="np-star" title="Add to favorites" disabled>&#9734;</button>
+    <button class="np-rg-toggle np-ly-toggle" id="np-lyrics" title="Lyrics (L)" aria-pressed="false" aria-controls="lyrics-panel">LYR</button>
     <button class="np-btn" id="np-prev" title="Previous">⏮</button>
     <button class="np-btn" id="np-play" title="Play/Pause">▶</button>
     <button class="np-btn" id="np-next" title="Next">⏭</button>
@@ -3441,6 +3491,7 @@ function playCurrent() {
   document.body.classList.add('has-track');
   $('np-title').textContent = track.title;
   npWaveformLoad(track);
+  lyricsTrackChanged();
   // Show the cover only once it has loaded, so a missing one never looks broken
   const cover = $('np-cover');
   cover.hidden = true;
@@ -3903,6 +3954,7 @@ let _autoAdvancing = false; // re-entry guard
 let _timeupdateLastPos = 0;
 function _installTimeupdateCheck(audio) {
   audio.addEventListener('timeupdate', function _tuCheck() {
+    lyricsTick(audio.currentTime); // first: a seek while paused must still move the highlight
     if (!state.isPlaying || _autoAdvancing) return;
     checkPlayed(audio);
     // If playback stalled at the end or currentTime hasn't moved, check if we're done
@@ -3930,6 +3982,207 @@ $('np-play').addEventListener('click', () => {
   else { audio.play(); state.isPlaying = true; $('np-play').textContent = '⏸'; initViz(); }
 });
 $('np-star').addEventListener('click', () => toggleStar($('np-star').dataset.id));
+
+/* ── Lyrics (GET /neon-api/lyrics?path=…: the Core asks LRCLIB and caches; the browser never does) ──
+   Driven by the audio element's existing timeupdate handler (lyricsTick) — no interval of its own.
+   Panel closed: nothing runs. Track change: reset and (if open) fetch. Seek: the active line is
+   recomputed from scratch on every tick, so seeking backwards just re-highlights. Pause: no ticks,
+   so the highlight stays where it was. */
+const LYRICS_USER_SCROLL_MS = 4000;   // after a manual scroll, leave the panel alone this long
+const LYRICS_EST_MAX_LINE_MS = 10000; // longer lines (an instrumental tail) get no word estimate
+const lyr = {
+  open: false, cache: new Map(), key: null, doc: null, loading: null,
+  lineEls: [], wordEls: [],             // per line: the .ly-w spans
+  active: -1, activeWord: -1, scrolledTo: -1, userUntil: 0,
+};
+function lyricsCurrentTrack() {
+  return state.queueIndex >= 0 && state.queueIndex < state.albumQueue.length ? state.albumQueue[state.queueIndex] : null;
+}
+function toggleLyricsPanel() { lyr.open ? closeLyricsPanel() : openLyricsPanel(); }
+function openLyricsPanel() {
+  lyr.open = true;
+  $('lyrics-panel').classList.add('open');
+  $('np-lyrics').classList.add('on');
+  $('np-lyrics').setAttribute('aria-pressed', 'true');
+  placeLyricsPanel();
+  // An explicit open is the only retry for a failed fetch: never on ticks or track changes
+  const t = lyricsCurrentTrack();
+  const k = t && !t.streamUrl && t.path;
+  if (k && lyr.cache.get(k) && lyr.cache.get(k).failed) { lyr.cache.delete(k); lyr.key = null; }
+  lyr.scrolledTo = -2;                   // re-centre on the current line straight away
+  lyricsLoad();
+}
+function closeLyricsPanel() {
+  lyr.open = false;
+  $('lyrics-panel').classList.remove('open');
+  $('np-lyrics').classList.remove('on');
+  $('np-lyrics').setAttribute('aria-pressed', 'false');
+}
+// Sit just above the now-playing bar, whatever its height (it wraps on a phone, grows with the waveform)
+function placeLyricsPanel() {
+  if (!lyr.open) return;
+  const np = $('nowplaying');
+  // (offsetParent is always null for a fixed element: use its boxes to tell if it is shown)
+  const top = np && np.getClientRects().length ? np.getBoundingClientRect().top : window.innerHeight;
+  const panel = $('lyrics-panel');
+  panel.style.bottom = Math.max(8, Math.round(window.innerHeight - top + 8)) + 'px';
+  panel.style.maxHeight = Math.max(140, Math.round(top - 72)) + 'px';
+  panel.style.height = Math.min(Math.max(140, Math.round(top - 72)), Math.round(window.innerHeight * 0.55)) + 'px';
+}
+window.addEventListener('resize', placeLyricsPanel);
+function lyricsTrackChanged() {
+  if (lyr.open) { placeLyricsPanel(); lyricsLoad(); }
+}
+function lyricsReset() {
+  lyr.doc = null; lyr.lineEls = []; lyr.wordEls = [];
+  lyr.active = -1; lyr.activeWord = -1; lyr.scrolledTo = -1; lyr.userUntil = 0;
+}
+function lyricsMessage(msg) {
+  $('lyrics-list').innerHTML = '<p class="ly-msg">' + esc(msg) + '</p>';
+  $('lyrics-foot').textContent = '';
+}
+async function lyricsLoad() {
+  const t = lyricsCurrentTrack();
+  // Only library tracks have a path the Core knows; external previews/streams have no lyrics here
+  const key = t && !t.streamUrl && t.path ? t.path : null;
+  $('lyrics-sub').textContent = t ? (t.title || '') + (t.artist ? ' \u2014 ' + t.artist : '') : '';
+  if (key && key === lyr.key && (lyr.doc || lyr.loading === key)) {   // already showing / fetching it
+    const a = $('np-audio');
+    if (a && lyr.doc) lyricsTick(a.currentTime);
+    return;
+  }
+  lyr.key = key;
+  lyricsReset();
+  if (!key) { lyricsMessage(t ? 'No lyrics for this track.' : 'Nothing playing.'); return; }
+  let doc = lyr.cache.get(key);
+  if (!doc) {
+    lyricsMessage('Loading lyrics\u2026');
+    lyr.loading = key;
+    try {
+      doc = await coreApi('GET', 'lyrics?path=' + encodeURIComponent(key));
+    } catch (e) {
+      doc = { failed: true, status: e.status };
+    }
+    if (lyr.loading === key) lyr.loading = null;
+    lyr.cache.set(key, doc);                                // a failure too: no retry loop
+    if (lyr.key !== key) return;                            // the track changed meanwhile
+  }
+  lyricsRender(doc);
+  const a = $('np-audio');
+  if (a) lyricsTick(a.currentTime);
+}
+// Split a line into word spans. Exact words come from the server (trailing spaces inside the
+// text). Line-only lyrics are split at spaces, each word KEEPING its trailing space, so the line
+// never reflows when a word's class changes.
+function lyricsLineHtml(ln, i) {
+  const words = ln.words && ln.words.length ? ln.words.map(w => w.text)
+    : (ln.text.match(/\S+\s*/g) || []);
+  if (!words.length) return '<div class="ly-line ly-gap" data-i="' + i + '">\u266a</div>';
+  return '<div class="ly-line" data-i="' + i + '">'
+    + words.map(w => '<span class="ly-w">' + esc(w) + '</span>').join('') + '</div>';
+}
+function lyricsRender(doc) {
+  lyr.doc = doc;
+  const list = $('lyrics-list');
+  if (doc.failed) { lyricsMessage(doc.status === 404 ? 'No lyrics for this track.' : 'Couldn\u2019t load lyrics.'); return; }
+  if (doc.unavailable) { lyricsMessage('Lyrics service unavailable right now.'); return; }
+  if (!doc.found) { lyricsMessage('No lyrics found.'); return; }
+  if (doc.instrumental) { lyricsMessage('Instrumental'); return; }
+  const lines = doc.lines || [];
+  if (!lines.length) {
+    list.innerHTML = doc.plainLyrics ? '<div class="ly-plain">' + esc(doc.plainLyrics) + '</div>'
+      : '<p class="ly-msg">No lyrics found.</p>';
+    $('lyrics-foot').textContent = doc.plainLyrics ? 'not synced' : '';
+    list.scrollTop = 0;
+    return;
+  }
+  list.innerHTML = lines.map(lyricsLineHtml).join('');
+  lyr.lineEls = Array.from(list.querySelectorAll('.ly-line'));
+  lyr.wordEls = lyr.lineEls.map(el => Array.from(el.querySelectorAll('.ly-w')));
+  $('lyrics-foot').textContent = doc.hasWordSync ? 'synced by word \u00b7 LRCLIB' : 'synced by line \u00b7 LRCLIB';
+  list.scrollTop = 0;
+}
+// Last index whose startMs <= ms (binary search; arr sorted by startMs), or -1
+function lyricsIndexAt(arr, ms) {
+  let lo = 0, hi = arr.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].startMs <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+function lyricsTick(seconds) {
+  if (!lyr.open || !lyr.doc || !lyr.lineEls.length) return;
+  const lines = lyr.doc.lines, ms = (seconds || 0) * 1000;
+  const i = lyricsIndexAt(lines, ms);
+  if (i !== lyr.active) {
+    const old = lyr.lineEls[lyr.active];
+    if (old) {
+      old.classList.remove('active', 'ly-est');
+      (lyr.wordEls[lyr.active] || []).forEach(w => w.classList.remove('on', 'done', 'est'));
+    }
+    lyr.lineEls.forEach((el, k) => el.classList.toggle('past', k < i));
+    lyr.active = i; lyr.activeWord = -1;
+    if (i >= 0) lyr.lineEls[i].classList.add('active');
+  }
+  if (i >= 0) lyricsWords(lines[i], lyr.wordEls[i] || [], ms);
+  // Scroll only when the line changed (or a suspended scroll is due) and the user isn't scrolling
+  const target = Math.max(0, i);
+  if (target !== lyr.scrolledTo && Date.now() >= lyr.userUntil) {
+    lyricsScrollTo(lyr.lineEls[target]);
+    lyr.scrolledTo = target;
+  }
+}
+function lyricsWords(ln, spans, ms) {
+  if (!spans.length) return;
+  if (ln.words && ln.words.length) {
+    // EXACT: per-word timings from LRCLIB's lyricsfile
+    const w = lyricsIndexAt(ln.words, ms);
+    if (w === lyr.activeWord) return;
+    spans.forEach((s, k) => { s.classList.toggle('on', k === w); s.classList.toggle('done', k < w); });
+    lyr.activeWord = w;
+    return;
+  }
+  // ESTIMATE, not real timing: LRC only says when the line starts and the next one begins, so this
+  // assumes the words are spread evenly by character count across that span. It is drawn more
+  // quietly than the exact highlight, and skipped for long lines (a sung line followed by an
+  // instrumental stretch would otherwise crawl along wrongly) — those get the line highlight only.
+  const el = lyr.lineEls[lyr.active];
+  const dur = (ln.endMs || 0) - ln.startMs;
+  if (!(dur > 0 && dur <= LYRICS_EST_MAX_LINE_MS)) { el.classList.remove('ly-est'); return; }
+  el.classList.add('ly-est');
+  const total = ln.text.length || 1;
+  const pos = Math.max(0, Math.min(1, (ms - ln.startMs) / dur)) * total;
+  let c = 0, w = -1;
+  spans.forEach((s, k) => { if (c <= pos) w = k; c += s.textContent.length; });
+  if (w === lyr.activeWord) return;
+  spans.forEach((s, k) => s.classList.toggle('est', k <= w));
+  lyr.activeWord = w;
+}
+// Centre the line inside the panel's own scroller. Not scrollIntoView: that also scrolls every
+// scrollable ancestor (the page itself on a phone), which would yank the view out from under you.
+function lyricsScrollTo(el) {
+  if (!el) return;
+  const list = $('lyrics-list');
+  const top = el.offsetTop - (list.clientHeight - el.offsetHeight) / 2;
+  list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+}
+// Manual scroll (wheel, touch drag, scrollbar grab, keys): hold auto-scroll off for a few seconds.
+// The 'scroll' event itself can't be used — the smooth auto-scroll fires it too.
+['wheel', 'touchstart', 'touchmove', 'pointerdown', 'keydown'].forEach(ev =>
+  $('lyrics-list').addEventListener(ev, () => { lyr.userUntil = Date.now() + LYRICS_USER_SCROLL_MS; lyr.scrolledTo = -2; },
+    { passive: true }));
+$('np-lyrics').addEventListener('click', toggleLyricsPanel);
+$('lyrics-close').addEventListener('click', closeLyricsPanel);
+// L toggles the panel, unless the key is being typed into a field or used with a modifier
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'l' && e.key !== 'L') return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const el = e.target;
+  if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+  e.preventDefault();
+  toggleLyricsPanel();
+});
 $('np-prev').addEventListener('click', () => {
   if (state.queueIndex > 0) { state.queueIndex--; playCurrent(); }
 });
