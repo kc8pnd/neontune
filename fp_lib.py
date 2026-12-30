@@ -194,8 +194,15 @@ def track_count(conn):
     return conn.execute("SELECT count(*) FROM track").fetchone()[0]
 
 
-def upsert(conn, path, artist, title, info):
-    st = os.stat(path)
+def upsert(conn, path, artist, title, info, size_mtime=None):
+    """Write (or refresh) one track row. `size_mtime` = (size, mtime) for a path that does not
+    exist YET (fp_gate's /api/index: the row is written before the file is moved into place);
+    either may be None. Default: stat the file."""
+    if size_mtime is None:
+        st = os.stat(path)
+        size, mtime = st.st_size, st.st_mtime
+    else:
+        size, mtime = size_mtime
     cur = conn.execute(
         """INSERT INTO track (path, title, artist, duration, size, mtime, peaks, fingerprint, indexed_at)
            VALUES (?,?,?,?,?,?,?,?,strftime('%s','now'))
@@ -203,7 +210,7 @@ def upsert(conn, path, artist, title, info):
              title=excluded.title, artist=excluded.artist, duration=excluded.duration,
              size=excluded.size, mtime=excluded.mtime, peaks=excluded.peaks,
              fingerprint=excluded.fingerprint, indexed_at=excluded.indexed_at""",
-        (path, title, artist, info["duration"], st.st_size, st.st_mtime,
+        (path, title, artist, info["duration"], size, mtime,
          info["peaks"], json.dumps(info["fingerprint"])))
     conn.commit()
     row = conn.execute("SELECT id FROM track WHERE path=?", (path,)).fetchone()

@@ -27,6 +27,20 @@ user can see and resolve what is held (proxied by neontune's nginx at /fp-api/):
     GET  /api/waveform?path=      -> {"peaks": base64, "duration", "buckets"}  (any signed-in user)
     GET  /api/status              -> {"indexed", "withoutPeaks", "paths": [...], "crawl": {...},
                                       "library", "db"}  (any signed-in user; the Core's coverage view)
+    POST /api/analyze             -> body {path}: decode once -> peaks + fingerprint + verdict.
+                                     Pure compute, no state change. `path` must be an existing
+                                     audio file under FP_ANALYZE_ROOTS (default /incoming).
+    POST /api/index               -> body {path, peaks, fingerprint, duration[, artist, title,
+                                     size, mtime]}: write the index row for a FUTURE library path
+                                     (Neon-Core calls it before it moves the file into place, so
+                                     /api/waveform serves it the instant the track appears).
+
+The two compute routes are Neon-Core's ingest calls (ingest.py). The Core calls them from a
+background thread with no user session, so they accept EITHER the shared secret
+NEON_INTERNAL_TOKEN in the X-Neon-Internal header (constant-time compare) OR an admin session
+(neon_session cookie + X-Neon-Session: 1). NEON_INTERNAL_TOKEN unset (or shorter than 16 chars)
+-> both routes answer 503: they never fall back to unauthenticated, and no default token exists.
+The value must come from an env file, never from the compose body or this source.
 
 Scheduled re-crawl: every FP_CRAWL_INTERVAL seconds (default 3600, 0 = off) a background thread
 runs fp_crawl.crawl() over FP_LIBRARY, so files that reach the library without passing through
@@ -47,10 +61,12 @@ session (Subsonic ping) and returns the indexed peaks for one library-relative p
 import argparse
 import base64
 import errno
+import hmac
 import json
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import threading
 import time
@@ -89,6 +105,12 @@ class Config:
         self.navidrome = e("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
         # seconds between scheduled incremental re-crawls of the library; 0 disables them
         self.crawl_interval = float(e("FP_CRAWL_INTERVAL", "3600") or 0)
+        # POST /api/analyze reads only files under these roots (':'-separated): Neon-Core's
+        # /incoming, mounted at the SAME container path in both services
+        self.analyze_roots = [os.path.abspath(p) for p in e("FP_ANALYZE_ROOTS", "/incoming").split(":")
+                              if p.strip()]
+        # shared secret for /api/analyze and /api/index (X-Neon-Internal); no default, ever
+        self.internal_token = (e("NEON_INTERNAL_TOKEN") or "").strip()
 
 
 class Crawler:
@@ -213,20 +235,73 @@ def log(msg):
     print("%s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg), flush=True)
 
 
+class Matcher:
+    """The in-memory hash index, shared by the gate loop (main thread) and the HTTP API's
+    /api/analyze and /api/index (handler threads). Every read or write of the index holds
+    `lock`; no decode ever runs under it. The caller passes its OWN sqlite connection (a
+    connection belongs to the thread that opened it)."""
+
+    def __init__(self):
+        self.index = None
+        self.sig = None
+        self.lock = threading.RLock()
+
+    @staticmethod
+    def sig_of(conn):
+        return conn.execute("SELECT count(*), max(id), max(indexed_at) FROM track").fetchone()
+
+    def reload(self, conn, force=False):
+        """Rebuild the index if the table changed under us (a crawl ran). Returns the row count."""
+        with self.lock:
+            sig = self.sig_of(conn)
+            if force or self.index is None or sig != self.sig:
+                t0 = time.time()
+                self.index = fp_lib.build_index(conn)
+                self.sig = sig
+                log("index loaded: %d tracks, %d hashes (%.1fs)" % (sig[0], len(self.index),
+                                                                    time.time() - t0))
+            return sig[0]
+
+    def best(self, fp, conn):
+        """(top match or None, score). An empty index is no match: (None, 0.0)."""
+        with self.lock:
+            self.reload(conn)
+            matches = fp_lib.lookup(fp, self.index, conn)
+        top = matches[0] if matches else None
+        return top, (top["score"] if top else 0.0)
+
+    def add(self, conn, tid, fp, sig_before=None):
+        """Add one freshly written row's hashes. The signature is advanced only when nothing
+        else changed the table since `sig_before` (else the next reload picks everything up)."""
+        with self.lock:
+            if self.index is None:
+                return
+            fp_lib.add_to_index(self.index, tid, fp)
+            if sig_before is None or sig_before == self.sig:
+                self.sig = self.sig_of(conn)
+
+
 class Gate:
-    def __init__(self, cfg):
+    def __init__(self, cfg, matcher=None):
         self.cfg = cfg
         self.conn = None
-        self.index = None
-        self.index_sig = None
+        self.matcher = matcher or Matcher()
         # path -> {"size", "mtime", "since"}: since = when (size, mtime) was first seen as-is
         self.seen = {}
         # path -> (size, mtime) of a file we failed to even quarantine; skip until it changes
         self.stuck = {}
 
     # ── index ────────────────────────────────────────────────────────────────
+    @property
+    def index(self):
+        return self.matcher.index
+
+    @property
+    def index_sig(self):
+        return self.matcher.sig
+
     def _sig(self):
-        return self.conn.execute("SELECT count(*), max(id), max(indexed_at) FROM track").fetchone()
+        return Matcher.sig_of(self.conn)
 
     def open(self):
         """Open the index. Returns False (and logs loudly) when it is missing or empty."""
@@ -247,13 +322,7 @@ class Gate:
 
     def reload_index(self, force=False):
         """Rebuild the in-memory index if the table changed under us (e.g. a crawl ran)."""
-        sig = self._sig()
-        if force or sig != self.index_sig:
-            t0 = time.time()
-            self.index = fp_lib.build_index(self.conn)
-            self.index_sig = sig
-            log("index loaded: %d tracks, %d hashes (%.1fs)" % (sig[0], len(self.index), time.time() - t0))
-        return sig[0]
+        return self.matcher.reload(self.conn, force=force)
 
     # ── scanning ─────────────────────────────────────────────────────────────
     def candidates(self):
@@ -321,9 +390,7 @@ class Gate:
                 log("RESET   %s changed during analysis; waiting for it to settle again" % rel)
                 self.seen.pop(path, None)
                 return
-            matches = fp_lib.lookup(info["fingerprint"], self.index, self.conn)
-            top = matches[0] if matches else None
-            score = top["score"] if top else 0.0
+            top, score = self.matcher.best(info["fingerprint"], self.conn)
             v = fp_lib.verdict(score, self.cfg.dup, self.cfg.related)
             if v == "DUPLICATE":
                 if self.cfg.delete_duplicates:
@@ -380,8 +447,7 @@ class Gate:
         try:
             artist, title = fp_lib.read_tags(dest)
             tid = fp_lib.upsert(self.conn, dest, artist, title, info)
-            fp_lib.add_to_index(self.index, tid, info["fingerprint"])
-            self.index_sig = self._sig()
+            self.matcher.add(self.conn, tid, info["fingerprint"])
         except Exception as e:
             log("WARN    allowed %s but could not add it to the index: %s" % (dest, e))
 
@@ -608,6 +674,149 @@ def index_status(cfg, crawler=None):
             "crawl": crawl, "library": cfg.library, "db": cfg.db}
 
 
+# ── compute routes for Neon-Core's ingest (POST /api/analyze, POST /api/index) ──────────────
+
+INTERNAL_HEADER = "X-Neon-Internal"
+INTERNAL_TOKEN_MIN = 16
+MAX_PEAKS = 64 * 1024            # PEAK_BUCKETS is 1000; anything near this is not a waveform
+MAX_FP_BYTES = 4 * 1024 * 1024   # ~1M hashes: hours of audio
+
+
+def internal_auth(cfg, headers):
+    """Who may call /api/analyze and /api/index. Returns "token", "session" or raises ApiError.
+
+    Rule: NEON_INTERNAL_TOKEN must be set (>= 16 chars) or both routes answer 503 — there is no
+    unauthenticated fallback and no default token. With it set, a request passes with EITHER
+    X-Neon-Internal equal to it (constant-time compare; a wrong value is a 403, never a
+    fall-through to the cookie) OR an admin neon_session cookie plus X-Neon-Session: 1."""
+    token = cfg.internal_token
+    if not token or len(token) < INTERNAL_TOKEN_MIN:
+        raise ApiError(503, "NEON_INTERNAL_TOKEN is not set on the fp-gate (or is shorter than %d "
+                            "characters): /api/analyze and /api/index are disabled"
+                       % INTERNAL_TOKEN_MIN)
+    sent = headers.get(INTERNAL_HEADER)
+    if sent is not None:
+        if hmac.compare_digest(sent.strip().encode("utf-8"), token.encode("utf-8")):
+            return "token"
+        raise ApiError(403, "invalid %s token" % INTERNAL_HEADER)
+    cookie = session_cookie(headers)
+    if not cookie:
+        raise ApiError(403, "send %s, or sign in as an admin" % INTERNAL_HEADER)
+    if not csrf_ok(headers):
+        raise ApiError(403, "missing X-Neon-Session header")
+    if not is_admin(cfg.navidrome, None, None, None, cookie):
+        raise ApiError(403, "admin required")
+    return "session"
+
+
+def fp_encode(fp):
+    """Chromaprint raw fingerprint (list of uint32) -> base64 of little-endian uint32s."""
+    return base64.b64encode(struct.pack("<%dI" % len(fp), *[h & 0xFFFFFFFF for h in fp])).decode("ascii")
+
+
+def fp_decode(b64):
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (ValueError, TypeError):
+        raise ApiError(400, "fingerprint is not valid base64")
+    if not raw or len(raw) % 4 or len(raw) > MAX_FP_BYTES:
+        raise ApiError(400, "fingerprint must be a non-empty run of 32-bit hashes")
+    return list(struct.unpack("<%dI" % (len(raw) // 4), raw))
+
+
+def analyze_target(cfg, path):
+    """Validate POST /api/analyze's path: absolute, no NUL, resolving (symlinks included) to an
+    existing regular audio file strictly inside one of FP_ANALYZE_ROOTS. Returns the real path.
+    This is what keeps the route from becoming an arbitrary-file-read primitive: only audio
+    under the ingest roots is decoded, and only peaks/fingerprint ever leave the process."""
+    if not isinstance(path, str) or not path or len(path) > 4096 or "\x00" in path \
+            or not os.path.isabs(path):
+        raise ApiError(400, "path must be an absolute path")
+    if not cfg.analyze_roots:
+        raise ApiError(503, "FP_ANALYZE_ROOTS is empty: /api/analyze has nothing it may read")
+    real = os.path.realpath(path)
+    if not any(inside(root, real) for root in cfg.analyze_roots):
+        raise ApiError(403, "path is outside the configured roots (FP_ANALYZE_ROOTS=%s)"
+                       % ":".join(cfg.analyze_roots))
+    if not fp_lib.is_audio(real):
+        raise ApiError(400, "not an audio file: %s" % os.path.basename(real))
+    if not os.path.isfile(real):
+        raise ApiError(404, "no such file")
+    return real
+
+
+def _ro_index(cfg):
+    if not os.path.exists(cfg.db):
+        # missing is NOT empty: never answer ALLOW for an index that is not there at all
+        raise ApiError(503, "fingerprint index %s does not exist" % cfg.db)
+    return sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(cfg.db), uri=True, timeout=30)
+
+
+def api_analyze(cfg, matcher, body):
+    """POST /api/analyze: decode once -> peaks + fingerprint, look the fingerprint up, apply
+    fp_lib.verdict. Writes nothing (read-only index connection)."""
+    real = analyze_target(cfg, body.get("path"))
+    info = fp_lib.analyze(real)
+    conn = _ro_index(cfg)
+    try:
+        top, score = matcher.best(info["fingerprint"], conn)
+    finally:
+        conn.close()
+    v = fp_lib.verdict(score, cfg.dup, cfg.related)
+    return {
+        "peaks": base64.b64encode(info["peaks"]).decode("ascii"),
+        "duration": info["duration"],
+        "fingerprint": fp_encode(info["fingerprint"]),
+        "bestMatch": None if not top else {"path": top["path"], "score": round(score, 4),
+                                           "title": top["title"], "artist": top["artist"]},
+        "verdict": v,
+    }
+
+
+def api_index(cfg, matcher, body):
+    """POST /api/index: write the track row for a (future) library path exactly as the arrival
+    path does (fp_lib.upsert), and add its hashes to the live index, so /api/waveform serves it
+    and the next /api/analyze of a second copy finds it. The file need not exist yet."""
+    full = waveform_path(cfg, body.get("path"))
+    pk = body.get("peaks")
+    try:
+        peaks = base64.b64decode(pk, validate=True) if isinstance(pk, str) else b""
+    except (ValueError, TypeError):
+        raise ApiError(400, "peaks is not valid base64")
+    if not peaks or len(peaks) > MAX_PEAKS:
+        raise ApiError(400, "peaks must be non-empty base64 of at most %d bytes" % MAX_PEAKS)
+    fp = fp_decode(body.get("fingerprint"))
+    dur = body.get("duration")
+    if isinstance(dur, bool) or not isinstance(dur, (int, float)) or dur < 0:
+        raise ApiError(400, "duration must be a non-negative number")
+    size, mtime = body.get("size"), body.get("mtime")
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
+        raise ApiError(400, "size must be a non-negative integer")
+    if mtime is not None and (isinstance(mtime, bool) or not isinstance(mtime, (int, float))):
+        raise ApiError(400, "mtime must be a number")
+    artist, title = body.get("artist"), body.get("title")
+    if not (isinstance(artist, str) and isinstance(title, str) and title):
+        stem = os.path.splitext(os.path.basename(full))[0]
+        a, sep, t = stem.partition(" - ")
+        artist, title = (a.strip(), t.strip()) if sep else ("", stem)
+    info = {"peaks": peaks, "fingerprint": fp, "duration": float(dur)}
+    conn = fp_lib.open_db(cfg.db)
+    try:
+        with matcher.lock:
+            before = Matcher.sig_of(conn)
+            tid = fp_lib.upsert(conn, full, artist[:512], title[:512], info, size_mtime=(size, mtime))
+            matcher.add(conn, tid, fp, sig_before=before)
+        try:
+            fp_lib.log_decision(conn, full, "index", "core-ingest", None, None, dest=full,
+                                message="indexed by Neon-Core before the move")
+        except Exception as e:
+            log("WARN    could not write decision row: %s" % e)
+    finally:
+        conn.close()
+    log("INDEX     core-ingest  %s  (%d hashes, %d peak buckets)" % (full, len(fp), len(peaks)))
+    return {"status": "ok", "path": full, "id": tid}
+
+
 def inside(root, path):
     """True if realpath(path) is strictly inside realpath(root)."""
     r = os.path.realpath(root)
@@ -796,6 +1005,7 @@ class QuarantineHandler(BaseHTTPRequestHandler):
     server_version = "neontune-fp-gate/1.0"
     cfg = None  # set by start_http()
     crawler = None  # set by start_http(); None = no scheduled crawl in this process
+    matcher = None  # set by start_http(); the gate's shared in-memory index
 
     def _send(self, code, obj, cache="no-store"):
         body = json.dumps(obj).encode("utf-8")
@@ -873,7 +1083,11 @@ class QuarantineHandler(BaseHTTPRequestHandler):
                 pass
 
     def _post(self):
-        if self.path.split("?", 1)[0] != "/api/quarantine/action":
+        route = self.path.split("?", 1)[0]
+        if route in ("/api/analyze", "/api/index"):
+            self._compute(route)
+            return
+        if route != "/api/quarantine/action":
             self._error(404, "not found")
             return
         try:
@@ -922,13 +1136,61 @@ class QuarantineHandler(BaseHTTPRequestHandler):
         self._send(200, {"status": "ok", "action": action, "name": name})
 
 
-def start_http(cfg, crawler=None):
+    def _compute(self, route):
+        """POST /api/analyze and /api/index (Neon-Core's ingest). Auth first, body second."""
+        try:
+            who = internal_auth(self.cfg, self.headers)
+        except ApiError as e:
+            log("DENY    %s: %s" % (route, e.msg))
+            self._error(e.code, e.msg)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 2 * MAX_FP_BYTES:
+            self._error(400, "missing or oversized body")
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._error(400, "invalid JSON")
+            return
+        if not isinstance(req, dict):
+            self._error(400, "invalid JSON")
+            return
+        if type(self).matcher is None:
+            type(self).matcher = Matcher()
+        try:
+            if route == "/api/analyze":
+                out = api_analyze(self.cfg, self.matcher, req)
+            else:
+                out = api_index(self.cfg, self.matcher, req)
+        except ApiError as e:
+            log("REJECT  %s (%s) %r: %s" % (route, who, req.get("path"), e.msg))
+            self._error(e.code, e.msg)
+            return
+        except Exception as e:
+            msg = "%s: %s" % (type(e).__name__, e)
+            stderr = getattr(e, "stderr", None)
+            if stderr:
+                msg += " | " + (stderr.decode("utf-8", "replace") if isinstance(stderr, bytes)
+                                else str(stderr)).strip()[-300:]
+            log("ERROR   %s %r: %s" % (route, req.get("path"), msg))
+            # 422: the gate is up but could not process THIS file (undecodable, silent, ...)
+            self._error(422, msg)
+            return
+        self._send(200, out)
+
+
+def start_http(cfg, crawler=None, matcher=None):
     """Start the quarantine API in a daemon thread. Returns the server, or None if disabled or
     the port cannot be bound (the gate keeps running either way)."""
     if cfg.http_port <= 0:
         log("http: disabled (FP_HTTP_PORT=%s)" % cfg.http_port)
         return None
-    handler = type("Handler", (QuarantineHandler,), {"cfg": cfg, "crawler": crawler})
+    handler = type("Handler", (QuarantineHandler,), {"cfg": cfg, "crawler": crawler,
+                                                     "matcher": matcher or Matcher()})
     try:
         server = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), handler)
     except OSError as e:
@@ -937,6 +1199,9 @@ def start_http(cfg, crawler=None):
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, name="fp-http", daemon=True).start()
     log("http: quarantine API listening on :%d (NAVIDROME_URL=%s)" % (cfg.http_port, cfg.navidrome))
+    log("http: /api/analyze + /api/index %s (analyze roots: %s)" % (
+        "enabled" if len(cfg.internal_token) >= INTERNAL_TOKEN_MIN else
+        "DISABLED: NEON_INTERNAL_TOKEN unset", ":".join(cfg.analyze_roots) or "none"))
     return server
 
 
@@ -969,7 +1234,7 @@ def main(argv=None):
         log("once: %d file(s) decided" % n)
         return 0
     crawler = Crawler(cfg)
-    start_http(cfg, crawler)
+    start_http(cfg, crawler, gate.matcher)
     crawler.start()
     while True:
         try:

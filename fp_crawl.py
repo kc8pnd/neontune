@@ -16,6 +16,8 @@ import time
 
 import fp_lib
 
+FRESH_S = 600  # see the stale-row sweep in crawl()
+
 
 def excluded_dirs():
     out = {"/staging"}
@@ -72,8 +74,14 @@ def crawl(root, db_path, rebuild=False, out=None):
 
         seen = set(files)
         prefix = root.rstrip("/") + "/"
+        # fp_gate's /api/index writes a row for a FUTURE library path a moment before Neon-Core
+        # moves the file in; such a row (an "index" decision younger than FRESH_S) is not stale.
+        pending = {r[0] for r in conn.execute(
+            "SELECT path FROM decisions WHERE action='index' AND decided_at >= ?",
+            (time.time() - FRESH_S,))}
         stale = [(tid, p) for tid, p in conn.execute("SELECT id, path FROM track")
-                 if p.startswith(prefix) and p not in seen and not os.path.exists(p)]
+                 if p.startswith(prefix) and p not in seen and not os.path.exists(p)
+                 and p not in pending]
         for tid, _ in stale:
             conn.execute("DELETE FROM track WHERE id=?", (tid,))
         conn.commit()
