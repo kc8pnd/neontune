@@ -8,17 +8,6 @@
   "ARL": "",
   "ARL_FILE": "/data/arl",
 
-  "AZURA_URL": "http://10.0.0.x:8090",
-  "AZURA_API_KEY": "",
-  "AZURA_DB_HOST": "10.0.0.x",
-  "AZURA_DB_PORT": "3306",
-  "AZURA_DB_USER": "azuracast",
-  "AZURA_DB_PASSWORD": "",
-  "AZURA_DB_NAME": "azuracast",
-  "AZURA_STORAGE_LOCATION_ID": "3",
-  "STATION_ID": "1",
-  "STREAM_URL": "http://10.0.0.x:8000/radio.mp3",
-
   "NAVIDROME_URL": "http://10.0.0.x:4533",
 
   "MUSIC_DIR": "/music",
