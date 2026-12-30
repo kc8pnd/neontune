@@ -13,5 +13,6 @@ state.db-*
 # neontune-jamendo live config (holds the Jamendo client_id) and its on-disk cache
 config.json
 config.jamendo.json
-# tools/flatten_incoming.py credential config (deployed to /etc/neontune/ on CT111, mode 0600)
-flatten-incoming.env
+# the neon-core <-> fp-gate shared secret (deployed to /opt/neon-core/internal.env, mode 0600)
+internal.env
+neon-internal.env

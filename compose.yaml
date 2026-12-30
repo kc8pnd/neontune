@@ -50,10 +50,14 @@ services:
       # reach it is by joining this network and using the `azuracast` alias.
       - azuracast
 
-  # Fingerprint arrival gate: watches /staging, fingerprints each landed file and
-  # either moves it into the library or quarantines it. Needs chromaprint+ffmpeg.
-  # Fed by tools/flatten_incoming.py (cron on CT111, not part of this stack) and by
-  # deemix; both must write to the staging ROOT: <staging>/x.mp3 -> /music/x.mp3.
+  # Fingerprint gate. Two jobs, needs chromaprint+ffmpeg:
+  #  - compute service for Neon-Core's ingest: POST /api/analyze (peaks + fingerprint +
+  #    verdict for a file under /incoming) and POST /api/index (waveform row for the
+  #    library path the Core is about to place a file at). Auth: X-Neon-Internal =
+  #    NEON_INTERNAL_TOKEN (or an admin session); token unset -> both routes answer 503.
+  #  - the legacy /staging watcher (fingerprints each landed file, moves it into the library
+  #    or quarantines it). Nothing feeds /staging any more except deemix if its
+  #    downloadLocation still points there; it is inert otherwise and removed separately.
   neontune-fp-gate:
     build:
       context: .
@@ -72,10 +76,17 @@ services:
       FP_HTTP_PORT: 9092
       # seconds between incremental re-crawls of /music, indexing files that skipped /staging (0 = off)
       FP_CRAWL_INTERVAL: "${FP_CRAWL_INTERVAL:-3600}"
+      # the only tree POST /api/analyze may read: Neon-Core's arrivals, same container path as in neon-core
+      FP_ANALYZE_ROOTS: /incoming
+    # NEON_INTERNAL_TOKEN (shared with neon-core) comes from this file, never from this compose body
+    env_file:
+      - /opt/neon-core/internal.env
     volumes:
       - /mnt/music/staging:/staging:rw
       - /mnt/music/media:/music:rw
       - /opt/neontune-deezer:/data:rw
+      # read-only: the gate only decodes arrivals for /api/analyze; Neon-Core moves them
+      - /mnt/music/incoming:/incoming:ro
 
   # Jamendo "Quick list": royalty-free similar tracks, proxied by neontune's nginx
   # at /jamendo-api/. Stdlib only. The client_id is never baked in: it comes from
@@ -150,11 +161,20 @@ services:
       # neontune-essentia (above). Empty = the tempo/style/embedding analysis is off and
       # getSimilarSongs2 / getSonicSimilarTracks have nothing to rank.
       NEON_CORE_ESSENTIA_URL: "${NEON_CORE_ESSENTIA_URL:-http://172.16.16.246:9094}"
-      # neontune-fp-gate, asked (with the caller's session) which tracks have a waveform for /api/processing
+      # neontune-fp-gate: asked (with the caller's session) which tracks have a waveform for
+      # /api/processing, and (with NEON_INTERNAL_TOKEN) for the ingest pass's verdict + waveform
       NEON_CORE_FP_GATE_URL: "${NEON_CORE_FP_GATE_URL:-http://172.16.16.246:9092}"
+      # ingest.* (ingest.path /incoming, ingest.settle_seconds 120, ingest.poll_seconds 30,
+      # ingest.quarantine_path /incoming/.quarantine, ingest.destination = the library root) are
+      # Neon-Core settings stored in its DB, edited on its settings page; the defaults fit these mounts.
+    # NEON_INTERNAL_TOKEN (shared with neontune-fp-gate) comes from this file, never from this compose body
+    env_file:
+      - /opt/neon-core/internal.env
     volumes:
-      # read-only: Neon-Core only reads the library (scan + stream)
-      - /mnt/music/media:/music:ro
+      # read-write: the ingest pass places the files it approved (scan + stream are reads)
+      - /mnt/music/media:/music:rw
+      # read-write: slskd's download tree; ingest moves arrivals out and quarantines into /incoming/.quarantine
+      - /mnt/music/incoming:/incoming:rw
       # its own DB (neon-core.db). Never /mnt/music/navidrome-data — that
       # directory is Navidrome's, untouched, and is the rollback.
       - /mnt/music/neon-core-data:/data:rw

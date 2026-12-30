@@ -51,7 +51,8 @@ of legacy encrypted passwords). Config by environment:
   NEON_CORE_ESSENTIA_TIMEOUT  seconds to wait for one track's analysis (default 900)
   NEON_CORE_FP_GATE_URL   neontune-fp-gate (default http://172.16.16.246:9092): GET /api/processing
                           asks its /api/status which tracks have a waveform, forwarding the caller's
-                          neon_session cookie (no shared secret). Empty = waveform coverage unknown
+                          neon_session cookie; the ingest pass calls /api/analyze + /api/index with
+                          NEON_INTERNAL_TOKEN. Empty = waveform coverage unknown and ingest waits
   NEON_INTERNAL_TOKEN     shared secret sent as X-Neon-Internal to the fp-gate's /api/analyze and
                           /api/index (the ingest pass, ingest.py, has no user session). From an env
                           file, never the compose body; unset = ingest leaves every arrival in place
