@@ -11,7 +11,8 @@ services:
     ports:
       - "8082:80"
     volumes:
-      # the real client config (slskd defaults; see config.example.js), never baked into the
+      # the real client config (optional overrides such as coreUrl; see config.example.js; no
+      # credentials: it is served to every visitor), never baked into the
       # image. Must exist as a FILE before deploy and be world-readable (0644) for nginx.
       - /opt/neontune/config.js:/usr/share/nginx/html/config.js:ro
 

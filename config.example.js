@@ -12,10 +12,9 @@ window.NEONTUNE_CONFIG = {
   // Core; set it only for a Core that is not reachable through that proxy.
   // coreUrl: 'http://your-server:4533',
 
-  // Soulseek / slskd (optional — can also be set from the UI)
-  slskdServer: 'http://your-slskd-server:5030',
-  slskdUser: 'your-username',
-  slskdPass: 'your-password',
+  // Soulseek / slskd: nothing to configure here. The slskd address and login (or
+  // API key) are Neon-Core settings (admin only); the Core signs in to slskd itself
+  // and the browser never receives the credential or slskd's session token.
 
   // Deezer: nothing to configure here. The ARL lives on the neontune-deezer
   // service (set it from the Deezer view) and is never sent to the browser.

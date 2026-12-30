@@ -1,7 +1,8 @@
 FROM nginx:alpine
 
-# Copy the PWA client files. config.js is NOT copied: it is gitignored, can hold the slskd
-# credentials, and this image is published publicly by CI. The image ships an empty default
+# Copy the PWA client files. config.js is NOT copied: it is gitignored, is served to every
+# visitor, and this image is published publicly by CI. It must never hold a credential (the
+# Soulseek login is a Neon-Core setting now). The image ships an empty default
 # instead (the client treats a missing/empty NEONTUNE_CONFIG as "no overrides"); the real
 # config.js is bind-mounted read-only over it at deploy time (compose.yaml).
 COPY index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
