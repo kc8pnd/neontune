@@ -1,7 +1,12 @@
 FROM nginx:alpine
 
-# Copy the PWA client files
-COPY config.js index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
+# Copy the PWA client files. config.js is NOT copied: it is gitignored, can hold the slskd
+# credentials, and this image is published publicly by CI. The image ships an empty default
+# instead (the client treats a missing/empty NEONTUNE_CONFIG as "no overrides"); the real
+# config.js is bind-mounted read-only over it at deploy time (compose.yaml).
+COPY index.html manifest.json sw.js icon-192.png icon-512.png /usr/share/nginx/html/
+RUN printf '%s\n' '// Default: no overrides. Mount a real config.js (see config.example.js) over this file.' \
+      'window.NEONTUNE_CONFIG = {};' > /usr/share/nginx/html/config.js
 
 # Copy the nginx config
 COPY cyberpunk.conf /etc/nginx/conf.d/cyberpunk.conf
