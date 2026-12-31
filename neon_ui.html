@@ -78,6 +78,7 @@ nav { float: right; font-size: 0.75rem; } nav a { color: var(--primary); margin-
 table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 td { padding: 7px 4px; border-bottom: 1px solid rgba(0,240,255,0.08); }
 td.r { text-align: right; white-space: nowrap; }
+.fp { margin-top: 16px; border-top: 1px solid var(--card-border); padding-top: 4px; }
 details.reset { margin-top: 16px; font-size: 0.75rem; color: var(--text-dim); line-height: 1.5; }
 details.reset summary { cursor: pointer; color: var(--primary); }
 details.reset p { margin: 8px 0 4px; }
@@ -154,11 +155,39 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
       <label for="liUser">Username</label><input type="text" id="liUser" autocomplete="username">
       <label for="liPw">Password</label><input type="password" id="liPw" autocomplete="current-password">
       <button id="liGo">SIGN IN</button>
+      <button class="alt" id="fpOpen" type="button">Forgot password?</button>
       <div class="msg" id="liMsg"></div>
+      <!-- signed-out reset by emailed code (SPEC §6.9a): username -> code -> new password.
+           The new-password step is shown only after the server accepted the code; the server
+           itself refuses a new password without the ticket that only a correct code yields. -->
+      <div class="fp hide" id="fpBox">
+        <h3>Reset with an emailed code</h3>
+        <div class="hint">Works when an admin has set up email on this server and your account has an
+          email address. The code is emailed to you; type it here. No link is sent.</div>
+        <div id="fpStep1">
+          <label for="fpUser">Username</label><input type="text" id="fpUser" autocomplete="username">
+          <button id="fpSend" type="button">SEND CODE</button>
+        </div>
+        <div id="fpStep2" class="hide">
+          <label for="fpCode">6-digit code from the email</label>
+          <input type="text" id="fpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7">
+          <button id="fpVerify" type="button">CHECK CODE</button>
+          <button class="alt small" id="fpResend" type="button">send a new code</button>
+        </div>
+        <div id="fpStep3" class="hide">
+          <label for="fpNew">New password (at least 8 characters)</label>
+          <input type="password" id="fpNew" autocomplete="new-password">
+          <label for="fpNew2">Confirm new password</label>
+          <input type="password" id="fpNew2" autocomplete="new-password">
+          <button id="fpSet" type="button">SET NEW PASSWORD</button>
+        </div>
+        <div class="msg" id="fpMsg"></div>
+      </div>
       <!-- reset-directions:start (kept word for word in CUTOVER.md §6; tests check both) -->
       <details class="reset" id="liReset">
         <summary>Forgot the admin password?</summary>
-        <p>This is the only way to reset a password, and it needs access to the Docker host. The web UI cannot reset passwords.</p>
+        <p>If an admin has set up email on this server and your account has an email address, use "Forgot password?" above: a 6-digit code is emailed to you, and the code lets you choose a new password.</p>
+        <p>Without email, the console is the only way to reset a password, and it needs access to the Docker host. It also works when nobody can sign in. The web UI cannot reset a password without an emailed code.</p>
         <p>On the Docker host, run:</p>
         <pre>docker exec neon-core python3 /app/neon_core.py --reset-password admin</pre>
         <p>The new password is printed in the terminal where you ran it. It also appears in the container log:</p>
@@ -233,9 +262,10 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
     <div class="card" id="setCard"></div>
     <div class="card">
       <h2>Users</h2>
-      <div class="hint">Passwords cannot be reset from this page. The only way is on the Docker host: run the
-        command shown for the user. The new password is printed in the terminal where you ran it, and also appears in
-        <b>docker logs --tail 20 neon-core</b>.</div>
+      <div class="hint">An admin cannot reset another user's password from this page. Users with an email
+        address on their profile can reset their own with "Forgot password?" on the sign-in screen once email is set
+        up below. Otherwise, on the Docker host, run the command shown for the user. The new password is printed in
+        the terminal where you ran it, and also appears in <b>docker logs --tail 20 neon-core</b>.</div>
       <table id="usersTbl"></table>
       <div class="msg" id="usMsg"></div>
     </div>
@@ -382,6 +412,43 @@ $('liGo').onclick = async () => {
   }
   route(loginTarget);
 };
+// ── forgot password: emailed code (SPEC §6.9a). Step 3 opens only after /api/reset/verify succeeds. ──
+let fpTicket = null;
+function fpStep(n) { for (const i of [1, 2, 3]) $('fpStep' + i).classList.toggle('hide', i !== n); }
+$('fpOpen').onclick = () => {
+  $('fpBox').classList.toggle('hide');
+  if (!$('fpUser').value) $('fpUser').value = $('liUser').value.trim();
+  fpTicket = null; fpStep(1); msg('fpMsg', '');
+};
+async function fpSendCode() {
+  const u = $('fpUser').value.trim();
+  if (!u) return msg('fpMsg', 'Enter your username.');
+  try { await api('POST', '/api/forgot', { username: u }); }
+  catch (e) { return msg('fpMsg', e.message); }
+  // the server answers the same whether or not the account exists or has an email address
+  fpStep(2); $('fpCode').value = '';
+  msg('fpMsg', 'If that account has an email address and this server can send email, a code is on its way. It expires in 10 minutes.', true);
+}
+$('fpSend').onclick = fpSendCode;
+$('fpResend').onclick = fpSendCode;
+$('fpVerify').onclick = async () => {
+  const code = $('fpCode').value.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(code)) return msg('fpMsg', 'The code is 6 digits.');
+  try { fpTicket = (await api('POST', '/api/reset/verify', { username: $('fpUser').value.trim(), code })).ticket; }
+  catch (e) { return msg('fpMsg', e.message); }
+  fpStep(3); msg('fpMsg', 'Code accepted. Choose a new password.', true);
+};
+$('fpSet').onclick = async () => {
+  const nw = $('fpNew').value, nw2 = $('fpNew2').value;
+  if (!fpTicket) { fpStep(1); return msg('fpMsg', 'Ask for a code first.'); }
+  if (!nw.trim() || nw.length < 8) return msg('fpMsg', 'The new password must be at least 8 characters.');
+  if (nw !== nw2) return msg('fpMsg', 'The new passwords do not match.');
+  try { await api('POST', '/api/reset', { ticket: fpTicket, newPassword: nw }); }
+  catch (e) { return msg('fpMsg', e.message); }
+  fpTicket = null; $('fpNew').value = $('fpNew2').value = '';
+  $('liUser').value = $('fpUser').value.trim(); $('fpBox').classList.add('hide'); fpStep(1);
+  msg('liMsg', 'Password changed. Sign in with the new password. Your other sessions were signed out.', true);
+};
 $('navOut').onclick = async () => {
   try { await api('POST', '/api/logout'); } catch (e) { /* signed out anyway */ }
   saveAuth(null); route();
@@ -489,6 +556,15 @@ const GROUPS = [
     ['soulseek.api_key', 'slskd API key', 'Preferred over the login when set. Write-only: it is never shown again once saved.'],
     ['soulseek.username', 'slskd user name', 'The slskd web login, used when no API key is set.'],
     ['soulseek.password', 'slskd password', 'Write-only: it is never shown again once saved.']]],
+  ['Email', [
+    ['smtp.enabled', 'Send email', 'Lets users who forgot their password get a 6-digit reset code by email (no link is sent, so it works without a public address). Needs the mail server and sender address below. Off: \u201cForgot password?\u201d sends nothing.'],
+    ['smtp.host', 'Mail server', 'Host name of the SMTP server, such as smtp.example.com.'],
+    ['smtp.port', 'Port', 'Usually 587 for STARTTLS, 465 for SSL, 25 for none.'],
+    ['smtp.security', 'Connection security', 'starttls = upgrade a plain connection to TLS; ssl = TLS from the start; none = unencrypted (only for a mail relay on a trusted network).'],
+    ['smtp.username', 'Login user name', 'Leave empty if the server accepts mail without a login.'],
+    ['smtp.password', 'Login password', 'Write-only: it is never shown again once saved.'],
+    ['smtp.from_address', 'Sender address', 'The From address of the email, such as neon@example.com. The test email goes here too.'],
+    ['smtp.from_name', 'Sender name', 'Optional display name for the From address.']]],
   ['Playback', [
     ['transcoding.enabled', 'Transcoding', 'Convert on the fly when a client asks for a lower bitrate or another format.'],
     ['transcoding.default_downsampling_format', 'Default downsampling format', 'Format used when a client asks for a lower bitrate without naming one.'],
@@ -576,7 +652,17 @@ async function renderSettings() {
       el('div', { class: 'ctl' }, control(key, spec, val))));
     if (key === 'library.paths') card.append(el('div', { class: 'browser hide', id: 'setBrowser' }));
   };
-  for (const [g, rows] of GROUPS) { card.append(el('h3', { text: g })); for (const [k, t, d] of rows) addRow(k, t, d); }
+  for (const [g, rows] of GROUPS) {
+    card.append(el('h3', { text: g })); for (const [k, t, d] of rows) addRow(k, t, d);
+    if (g === 'Email') card.append(el('div', { class: 'row' },
+      el('div', { class: 'what' }, el('div', { class: 'desc', text: 'Connects with the saved settings, signs in and sends a message to the sender address. Save changes first.' })),
+      el('div', { class: 'ctl' }, el('button', { class: 'small', text: 'SEND TEST EMAIL', onclick: async (ev) => {
+        ev.target.disabled = true; msg('smtpMsg', 'Sending\u2026', true);
+        try { const d = await api('POST', '/api/smtp/test'); msg('smtpMsg', d.message, true); }
+        catch (e) { msg('smtpMsg', e.message); }
+        ev.target.disabled = false; } }))),
+      el('div', { class: 'msg', id: 'smtpMsg' }));
+  }
   const rest = Object.keys(settingsDoc.schema).filter(k => !seen.has(k));
   if (rest.length) { card.append(el('h3', { text: 'Other' })); for (const k of rest) addRow(k, k, ''); }
   card.append(el('button', { text: 'SAVE', onclick: saveSettings }),

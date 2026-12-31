@@ -305,7 +305,8 @@ class TestResetDirections(HttpBase):
         self.assertIn("<pre>docker logs --tail 20 neon-core</pre>", block)
         self.assertIn("only way to reset a password", block)
         self.assertIn("access to the Docker host", block)
-        self.assertIn("The web UI cannot reset passwords.", block)
+        self.assertIn("The web UI cannot reset a password without an emailed code.", block)
+        self.assertIn('use "Forgot password?" above', block)        # the emailed-code path (SPEC §6.9a)
         # it sits inside the sign-in view
         html = self.call("GET", "/")[2].decode()
         login = html[html.index('<section id="vLogin"'):html.index("</section>", html.index('<section id="vLogin"'))]

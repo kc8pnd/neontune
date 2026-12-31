@@ -143,6 +143,12 @@ a:hover { color: var(--secondary); }
   opacity: 0.4;
   cursor: not-allowed;
 }
+.login-box .login-forgot {
+  margin-top: 14px; background: none; border: none; padding: 4px;
+  color: var(--text-dim); font-family: var(--font); font-size: 0.75rem;
+  letter-spacing: 1px; cursor: pointer; text-decoration: underline;
+}
+.login-box .login-forgot:hover { color: var(--primary); }
 .login-error {
   color: var(--secondary);
   font-size: 0.8rem;
@@ -1088,6 +1094,12 @@ body.np-wave #np-progress-thumb { display: none; }
   font-family: var(--font); font-size: 0.8rem; outline: none;
 }
 .pf-dialog input[type=password]:focus { border-color: var(--primary); }
+.fp-dialog input[type=text] {
+  width: 100%; padding: 9px 12px; margin-bottom: 8px; background: rgba(0,0,0,0.4);
+  border: 1px solid var(--card-border); border-radius: 6px; color: var(--text);
+  font-family: var(--font); font-size: 0.8rem; outline: none;
+}
+.fp-dialog input[type=text]:focus { border-color: var(--primary); }
 .pf-btn { padding: 7px 14px; background: rgba(0,240,255,0.08); border: 1px solid var(--primary); border-radius: 6px;
   color: var(--primary); font-family: var(--font); font-size: 0.75rem; cursor: pointer; margin: 6px 6px 0 0; }
 .pf-btn.alt { border-color: var(--secondary); color: var(--secondary); background: rgba(255,0,170,0.08); }
@@ -1953,7 +1965,44 @@ body:not(.has-track) #lyrics-panel { display: none; }
     <input type="password" id="password" placeholder="Password" autocomplete="current-password">
     <button type="submit" class="btn-primary" id="login-btn" disabled>CONNECT</button>
     <div class="login-error" id="login-error" role="alert"></div>
+    <button type="button" class="login-forgot" id="login-forgot">Forgot password?</button>
   </form>
+</div>
+
+<!-- Forgot password, signed out (the server's /api/forgot + /api/reset/verify, via /neon-api/): the
+     code is emailed; no link is sent, so it works on a LAN without a public address -->
+<div class="pf-dialog-backdrop" id="fp-dialog">
+  <div class="pf-dialog fp-dialog" role="dialog" aria-modal="true" aria-labelledby="fp-dialog-title">
+    <h2 id="fp-dialog-title">Forgot password</h2>
+    <p class="pf-note">Works when an admin has set up email on the server and your account has an email address.
+      Otherwise ask an admin.</p>
+    <div id="fp-step-user">
+      <h3>1. Your username</h3>
+      <input type="text" id="fp-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false">
+      <button class="pf-btn" id="fp-send">Email me a code</button>
+    </div>
+    <div id="fp-step-code" hidden>
+      <h3>2. The code from the email</h3>
+      <input type="text" id="fp-code" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="7">
+      <button class="pf-btn" id="fp-verify">Check code</button><button class="pf-btn alt" id="fp-resend">Send a new code</button>
+    </div>
+    <div class="pf-msg" id="fp-msg"></div>
+    <div class="arl-dialog-actions"><button class="arl-dialog-later" id="fp-close">Close</button></div>
+  </div>
+</div>
+
+<!-- New password: opened ONLY after /api/reset/verify accepted the code (the server also refuses
+     /api/reset without the one-time ticket that only a correct code yields) -->
+<div class="pf-dialog-backdrop" id="fp-new-dialog">
+  <div class="pf-dialog" role="dialog" aria-modal="true" aria-labelledby="fp-new-title">
+    <h2 id="fp-new-title">Choose a new password</h2>
+    <input type="password" id="fp-new" placeholder="New password (at least 8 characters)" autocomplete="new-password">
+    <input type="password" id="fp-new2" placeholder="Confirm new password" autocomplete="new-password">
+    <button class="pf-btn" id="fp-set">Set new password</button>
+    <div class="pf-msg" id="fp-new-msg"></div>
+    <p class="pf-note">This signs you out on every device. The code expires 10 minutes after it was checked.</p>
+    <div class="arl-dialog-actions"><button class="arl-dialog-later" id="fp-new-close">Cancel</button></div>
+  </div>
 </div>
 
 <!-- Main App -->
@@ -2474,7 +2523,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '34';
+const NEONTUNE_BUILD = '35';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2712,6 +2761,87 @@ $('login-form').addEventListener('submit', e => {
 });
 ['username', 'password'].forEach(id => $(id).addEventListener('input', updateLoginBtn));
 $('nav-logout').addEventListener('click', () => signOut());
+
+/* ── Forgot password, signed out: username -> emailed code -> new password ── */
+// The ticket from /neon-api/reset/verify is the only thing that lets /neon-api/reset set a password;
+// it lives in this variable only (never stored) and the new-password dialog opens only once it exists.
+let fpTicket = null;
+function fpMsgSet(id, text, ok) {
+  const m = $(id); m.textContent = text || ''; m.className = 'pf-msg' + (text ? (ok ? ' ok' : ' bad') : '');
+}
+function fpOpen() {
+  fpTicket = null;
+  $('fp-user').value = $('username').value.trim();
+  $('fp-code').value = '';
+  $('fp-step-code').hidden = true;
+  fpMsgSet('fp-msg', '');
+  $('fp-dialog').classList.add('open');
+  $('fp-user').focus();
+}
+function fpClose() { $('fp-dialog').classList.remove('open'); }
+function fpNewClose() {
+  $('fp-new-dialog').classList.remove('open');
+  $('fp-new').value = $('fp-new2').value = '';
+  fpTicket = null;
+}
+async function fpSendCode() {
+  const u = $('fp-user').value.trim();
+  if (!u) return fpMsgSet('fp-msg', 'Enter your username.');
+  $('fp-send').disabled = $('fp-resend').disabled = true;
+  try {
+    await coreApi('POST', 'forgot', { username: u });
+    // the same answer whether or not the account exists or has an email address
+    $('fp-step-code').hidden = false;
+    $('fp-code').value = '';
+    $('fp-code').focus();
+    fpMsgSet('fp-msg', 'If that account has an email address and the server can send email, a code is on its way. It expires in 10 minutes.', true);
+  } catch (e) { fpMsgSet('fp-msg', e.message); }
+  $('fp-send').disabled = $('fp-resend').disabled = false;
+}
+$('login-forgot').addEventListener('click', fpOpen);
+$('fp-send').addEventListener('click', fpSendCode);
+$('fp-resend').addEventListener('click', fpSendCode);
+$('fp-verify').addEventListener('click', async () => {
+  const code = $('fp-code').value.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(code)) return fpMsgSet('fp-msg', 'The code is 6 digits.');
+  $('fp-verify').disabled = true;
+  try {
+    const r = await coreApi('POST', 'reset/verify', { username: $('fp-user').value.trim(), code: code });
+    fpTicket = r.ticket;
+  } catch (e) { fpMsgSet('fp-msg', e.message); }
+  $('fp-verify').disabled = false;
+  if (!fpTicket) return;
+  fpClose();
+  fpMsgSet('fp-new-msg', '');
+  $('fp-new-dialog').classList.add('open');
+  $('fp-new').focus();
+});
+$('fp-set').addEventListener('click', async () => {
+  const nw = $('fp-new').value, nw2 = $('fp-new2').value;
+  if (!fpTicket) return fpNewClose();
+  if (!nw.trim() || nw.length < 8) return fpMsgSet('fp-new-msg', 'The new password must be at least 8 characters.');
+  if (nw !== nw2) return fpMsgSet('fp-new-msg', 'The new passwords do not match.');
+  $('fp-set').disabled = true;
+  try {
+    await coreApi('POST', 'reset', { ticket: fpTicket, newPassword: nw });
+    const u = $('fp-user').value.trim();
+    fpNewClose();
+    $('username').value = u;
+    $('password').value = '';
+    updateLoginBtn();
+    loginError.textContent = 'Password changed. Sign in with the new password.';
+    $('password').focus();
+  } catch (e) { fpMsgSet('fp-new-msg', e.message); }
+  $('fp-set').disabled = false;
+});
+$('fp-close').addEventListener('click', fpClose);
+$('fp-new-close').addEventListener('click', fpNewClose);
+$('fp-dialog').addEventListener('click', e => { if (e.target === $('fp-dialog')) fpClose(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if ($('fp-new-dialog').classList.contains('open')) fpNewClose();
+  else if ($('fp-dialog').classList.contains('open')) fpClose();
+});
 
 (function restoreSession() {
   // Older versions saved the admin password here in plain text

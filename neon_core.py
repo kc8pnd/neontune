@@ -80,6 +80,7 @@ from xml.sax.saxutils import escape, quoteattr
 import ingest
 import library
 import lyrics
+import mailer
 import scanner
 import soulseek
 from library import ApiError, LibraryMixin, Params
@@ -315,6 +316,15 @@ CREATE INDEX IF NOT EXISTS dj_url ON download_job(deezer_url);
 CREATE TABLE IF NOT EXISTS lyrics_cache (
   path TEXT PRIMARY KEY, query TEXT NOT NULL, found INTEGER NOT NULL,
   fetched INTEGER NOT NULL, expires INTEGER NOT NULL, doc TEXT NOT NULL);
+
+-- self-service email-code password reset (one pending reset per user). Only hashes are stored:
+-- code_hash = sha256 of the username-bound code (cleared once the code is used), ticket_hash =
+-- sha256 of the one-time ticket that /api/reset/verify hands out and /api/reset consumes.
+CREATE TABLE IF NOT EXISTS password_reset (
+  username TEXT PRIMARY KEY, code_hash TEXT, expires INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, ticket_hash TEXT, ticket_expires INTEGER,
+  created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS password_reset_ticket ON password_reset(ticket_hash);
 """
 
 
@@ -798,10 +808,21 @@ SETTINGS_SCHEMA = {
     "soulseek.username": {"type": "text", "default": "", "max": 256},
     "soulseek.password": {"type": "secret", "default": "", "max": 1024},
     "soulseek.api_key": {"type": "secret", "default": "", "max": 1024},
+    # Outgoing email (mailer.py), used only for the self-service password-reset code. Off and empty
+    # until an admin sets it; without it "Forgot password?" sends nothing (the answer is the same).
+    "smtp.enabled": {"type": "bool", "default": False},
+    "smtp.host": {"type": "text", "default": "", "max": 253},
+    "smtp.port": {"type": "int", "default": 587, "min": 1, "max": 65535},
+    "smtp.security": {"type": "enum", "default": "starttls", "allowed": ["starttls", "ssl", "none"]},
+    "smtp.username": {"type": "text", "default": "", "max": 256},
+    "smtp.password": {"type": "secret", "default": "", "max": 1024},
+    "smtp.from_address": {"type": "text", "default": "", "max": 254},
+    "smtp.from_name": {"type": "text", "default": "", "max": 128},
 }
 INGEST_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("ingest."))
 # Changing these re-keys or re-roots the library: the change schedules a scan.
 SOULSEEK_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("soulseek."))
+SMTP_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("smtp."))
 # Write-only settings: a read returns {"set": bool}, never the value (settings_doc).
 SECRET_KEYS = frozenset(k for k, v in SETTINGS_SCHEMA.items() if v["type"] == "secret")
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
@@ -819,6 +840,18 @@ def check_soulseek(c):
     if not c["api_key"] and not (c["username"] and c["password"]):
         raise ApiError(0, "Soulseek cannot be turned on without a credential: set soulseek.api_key, "
                           "or both soulseek.username and soulseek.password")
+
+
+def check_smtp(c):
+    """Cross-setting rule for the resulting smtp.* values: on needs a server and a sender address."""
+    if not c["enabled"]:
+        return
+    if not c["host"]:
+        raise ApiError(0, "Email cannot be turned on without smtp.host (the mail server's name)")
+    if not c["from_address"]:
+        raise ApiError(0, "Email cannot be turned on without smtp.from_address (the sender address)")
+    if "@" not in c["from_address"] or any(ch.isspace() for ch in c["from_address"]):
+        raise ApiError(0, 'smtp.from_address must be an email address such as "neon@example.com"')
 
 
 def validate_setting(key, value):
@@ -1022,6 +1055,45 @@ def clear_throttle(username):
     with _fail_lock:
         for k in [k for k in _fails if k[1] == "u:" + username]:
             del _fails[k]
+
+
+# ---------------------------------------------------------------------------
+# Self-service password reset by emailed code (SPEC §6.9a; complements the console reset, §6.9).
+#   POST /api/forgot {username}             -> always 200 {"ok": true}; emails a 6-digit code when
+#                                              SMTP is on and the user exists and has an email
+#   POST /api/reset/verify {username, code} -> {"ok": true, "ticket"}; the only way to get a ticket
+#   POST /api/reset {ticket, newPassword}   -> set_password(); the ticket is single-use
+# Throttles: /api/forgot per client IP through the auth limiter (AUTH_FAIL_LIMIT per
+# AUTH_FAIL_WINDOW_S, key (ip, "forgot")); sends per username at most one per
+# RESET_SEND_INTERVAL_S and RESET_SENDS_PER_HOUR an hour (in memory); wrong codes per IP through
+# the same limiter (key (ip, "reset-verify")) and per code (RESET_MAX_ATTEMPTS, then it is burned).
+# ---------------------------------------------------------------------------
+RESET_CODE_TTL_S = 600
+RESET_TICKET_TTL_S = 600
+RESET_MAX_ATTEMPTS = 5
+RESET_SEND_INTERVAL_S = float(os.environ.get("RESET_SEND_INTERVAL_S", "60"))
+RESET_SENDS_PER_HOUR = int(os.environ.get("RESET_SENDS_PER_HOUR", "5"))
+RESET_BAD_CODE = "That code is wrong or has expired. Ask for a new code if you need one."
+RESET_BAD_TICKET = "This password reset has expired or was already used: start again with \"Forgot password?\"."
+_reset_sends = {}       # username -> [monotonic send times within the last hour]
+
+
+def reset_send_allowed(username):
+    """Check-and-record one reset email for `username` against the per-user limits."""
+    now = time.monotonic()
+    with _fail_lock:
+        lst = [t for t in _reset_sends.get(username, []) if now - t < 3600]
+        if (lst and now - lst[-1] < RESET_SEND_INTERVAL_S) or len(lst) >= RESET_SENDS_PER_HOUR:
+            _reset_sends[username] = lst
+            return False
+        lst.append(now)
+        _reset_sends[username] = lst
+        return True
+
+
+def reset_code_hash(username, code):
+    """sha256 of the code, bound to the username: a stored hash is only good for its own account."""
+    return hashlib.sha256(b"neon-core reset code\0" + username.encode() + b"\0" + code.encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -1231,6 +1303,10 @@ class App(LibraryMixin):
         self.soulseek = soulseek.Broker(self.soulseek_config)
         # synced lyrics: the Core asks LRCLIB and caches in lyrics_cache; the browser never calls out
         self.lyrics = lyrics.Lyrics()
+        # outgoing email (password-reset codes): the send function and how it is run are attributes
+        # so tests can substitute them; a reset code is sent off the request thread
+        self.send_mail = mailer.send_mail
+        self.run_mail = lambda fn: threading.Thread(target=fn, name="mail", daemon=True).start()
 
     def lyrics_doc(self, p):
         """GET /api/lyrics?path=<library-relative path>: any signed-in user. 400 on a malformed
@@ -1527,6 +1603,125 @@ class App(LibraryMixin):
         clear_throttle(username)
         log.info("password of %s changed by %s", username, by)
 
+    # --- self-service reset by emailed code (SPEC §6.9a) -------------------
+    def smtp_config(self):
+        return {k[len("smtp."):]: self.setting(k) for k in SMTP_KEYS}
+
+    def forgot_password(self, body, ip):
+        """POST /api/forgot. The caller always gets the same {"ok": true}: whether the user exists,
+        has an email, SMTP is configured, a limit was hit or the send failed is never revealed. The
+        email goes out on another thread, so the response time does not reveal it either."""
+        if not isinstance(body, dict) or not isinstance(body.get("username"), str):
+            raise ApiError(0, 'body must be {"username": "..."}')
+        username = body["username"]
+        generic = {"ok": True}
+        if not username or len(username) > 256:
+            return generic
+        if _throttled((ip, "forgot")):
+            log.info("reset: forgot-password requests from %s throttled", ip)
+            return generic
+        _record_fail((ip, "forgot"))
+        cfg = self.smtp_config()
+        if not mailer.configured(cfg):
+            return generic
+        row = self._user_row(username)
+        email = (row["email"] or "").strip() if row is not None else ""
+        if not email:
+            return generic
+        if not reset_send_allowed(username):
+            log.info("reset: code for %r not sent again yet (per-user send limit)", username)
+            return generic
+        code = f"{secrets.randbelow(1000000):06d}"
+        now = int(time.time())
+        with self.db_lock, self.db:
+            self.db.execute("DELETE FROM password_reset WHERE expires <= ? AND "
+                            "(ticket_expires IS NULL OR ticket_expires <= ?)", (now, now))
+            self.db.execute("INSERT OR REPLACE INTO password_reset(username, code_hash, expires, attempts, "
+                            "ticket_hash, ticket_expires, created) VALUES (?, ?, ?, 0, NULL, NULL, ?)",
+                            (username, reset_code_hash(username, code), now + RESET_CODE_TTL_S, now))
+        self.run_mail(lambda: self._send_reset_code(cfg, email, username, code))
+        return generic
+
+    def _send_reset_code(self, cfg, email, username, code):
+        try:
+            mailer.send_reset_code(cfg, email, username, code, RESET_CODE_TTL_S // 60, send=self.send_mail)
+            log.info("reset: code emailed to the address of %r", username)     # never the code
+        except Exception as e:          # never surfaces to the caller, who already has {"ok": true}
+            log.warning("reset: could not email the code for %r: %s", username,
+                        e.message if isinstance(e, mailer.MailError) else e)
+
+    def verify_reset_code(self, body, ip):
+        """POST /api/reset/verify: a correct, unexpired code is exchanged (once) for a ticket. Every
+        failure has the same message; RESET_MAX_ATTEMPTS wrong codes burn the pending reset."""
+        if not isinstance(body, dict) or not isinstance(body.get("username"), str) \
+                or not isinstance(body.get("code"), str):
+            raise ApiError(0, 'body must be {"username": "...", "code": "..."}')
+        username = body["username"]
+        code = "".join(body["code"].split())          # "123 456" is accepted as typed
+        if _throttled((ip, "reset-verify")):
+            raise ApiError(0, RESET_BAD_CODE)
+        now = int(time.time())
+        ticket = None
+        with self.db_lock, self.db:
+            r = self.db.execute("SELECT code_hash, expires, attempts FROM password_reset WHERE username = ?",
+                                (username,)).fetchone()
+            if r is not None and r["code_hash"] and r["expires"] > now:
+                if hmac.compare_digest(r["code_hash"], reset_code_hash(username, code)):
+                    ticket = secrets.token_urlsafe(32)
+                    self.db.execute("UPDATE password_reset SET code_hash = NULL, ticket_hash = ?, "
+                                    "ticket_expires = ? WHERE username = ?",
+                                    (_sha256(ticket), now + RESET_TICKET_TTL_S, username))
+                elif r["attempts"] + 1 >= RESET_MAX_ATTEMPTS:
+                    self.db.execute("DELETE FROM password_reset WHERE username = ?", (username,))
+                    log.warning("reset: pending reset for %r burned after %d wrong codes (latest from %s)",
+                                username, RESET_MAX_ATTEMPTS, ip)
+                else:
+                    self.db.execute("UPDATE password_reset SET attempts = attempts + 1 WHERE username = ?",
+                                    (username,))
+            elif r is not None and r["code_hash"]:      # expired: drop it
+                self.db.execute("DELETE FROM password_reset WHERE username = ?", (username,))
+        if ticket is None:
+            _record_fail((ip, "reset-verify"))
+            raise ApiError(0, RESET_BAD_CODE)
+        log.info("reset: code for %r verified from %s", username, ip)
+        return {"ok": True, "ticket": ticket}
+
+    def finish_reset(self, body, ip):
+        """POST /api/reset: the ticket from /api/reset/verify (and nothing else) sets a new password
+        through set_password, which ends every session of the user and clears the throttle. A
+        password the policy refuses leaves the ticket usable, so the user can try again."""
+        if not isinstance(body, dict):
+            raise ApiError(0, 'body must be {"ticket": "...", "newPassword": "..."}')
+        ticket, new = body.get("ticket"), body.get("newPassword")
+        if not isinstance(ticket, str) or not 16 <= len(ticket) <= 128:
+            raise ApiError(0, RESET_BAD_TICKET)
+        h = _sha256(ticket)
+        now = int(time.time())
+        with self.db_lock:
+            r = self.db.execute("SELECT username, ticket_hash, ticket_expires FROM password_reset "
+                                "WHERE ticket_hash = ?", (h,)).fetchone()
+        if r is None or not hmac.compare_digest(r["ticket_hash"], h) or r["ticket_expires"] <= now:
+            raise ApiError(0, RESET_BAD_TICKET)
+        validate_new_password(new)                    # before the ticket is used up
+        with self.db_lock, self.db:                   # consume: exactly one caller wins
+            n = self.db.execute("DELETE FROM password_reset WHERE ticket_hash = ? AND ticket_expires > ?",
+                                (h, now)).rowcount
+        if n != 1:
+            raise ApiError(0, RESET_BAD_TICKET)
+        self.set_password(r["username"], new, by="email-reset", keep_session=None)
+        log.info("reset: password of %r set with an emailed code (from %s)", r["username"], ip)
+        return {"ok": True}
+
+    def smtp_test(self):
+        """POST /api/smtp/test (admin): a live connect + login + send to smtp.from_address, with the
+        saved settings. Works before smtp.enabled is switched on, so it can be checked first."""
+        cfg = self.smtp_config()
+        if not cfg["host"] or not cfg["from_address"]:
+            raise ApiError(0, "Set and save smtp.host and smtp.from_address first")
+        mailer.send_test(cfg, send=self.send_mail)
+        log.info("smtp: test email sent to smtp.from_address")
+        return {"ok": True, "message": f"Test email sent to {cfg['from_address']}"}
+
     def change_own_password(self, user, body, ip, keep_session=None):
         if not isinstance(body, dict):
             raise ApiError(0, 'body must be {"currentPassword": "...", "newPassword": "..."}')
@@ -1785,6 +1980,8 @@ class App(LibraryMixin):
             before = {r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT k, v FROM settings")}
         check_soulseek({k[len("soulseek."):]: clean.get(k, before.get(k, SETTINGS_SCHEMA[k]["default"]))
                         for k in SOULSEEK_KEYS})
+        check_smtp({k[len("smtp."):]: clean.get(k, before.get(k, SETTINGS_SCHEMA[k]["default"]))
+                    for k in SMTP_KEYS})
         changed = [k for k in clean if before.get(k) != clean[k]]
         with self.db_lock, self.db:
             for k, v in clean.items():
@@ -2103,6 +2300,8 @@ CORE_BINARY = {"getAvatar"}
 SELF_SERVICE = {("GET", "/api/profile"), ("PUT", "/api/profile"), ("POST", "/api/profile/password"),
                 ("POST", "/api/profile/avatar"), ("DELETE", "/api/profile/avatar")}
 SELF_SERVICE_PATHS = {pth for _, pth in SELF_SERVICE}
+# Signed-out self-service password reset by emailed code (SPEC §6.9a)
+RESET_PATHS = ("/api/forgot", "/api/reset/verify", "/api/reset")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2221,6 +2420,8 @@ class Handler(BaseHTTPRequestHandler):
                                              "Cache-Control": "no-store"})
             if path in ("/api/login", "/api/logout", "/api/session"):
                 return self._session_route(m, path, body)
+            if path in RESET_PATHS:          # signed-out self-service reset (SPEC §6.9a): no cookie needed
+                return self._reset_route(m, path, body)
             no_users = self.app.user_count() == 0
             if path == "/api/browse" and m == "GET" and no_users:
                 return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
@@ -2248,6 +2449,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scan" and m == "POST":
                 full = bool((body or {}).get("fullScan", False)) if isinstance(body, dict) else False
                 return self._json(200, {"scanStatus": self.app.start_scan(full)["scanStatus"]})
+            if path == "/api/smtp/test" and m == "POST":
+                return self._json(200, self.app.smtp_test(), {"Cache-Control": "no-store"})
             if path == "/api/soulseek" or path.startswith("/api/soulseek/"):
                 return self._soulseek(m, path[len("/api/soulseek"):], body)
             if path == "/api/users" and m == "GET":
@@ -2263,6 +2466,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(e.http, {"error": {"code": e.code, "message": str(e)}})
         except soulseek.SoulseekError as e:      # non-fatal, shown by the client; no secret in it
             return self._json(e.http, {"error": {"code": 0, "message": e.message}})
+        except mailer.MailError as e:            # the SMTP test failed; the message has no password
+            return self._json(502, {"error": {"code": 0, "message": e.message}})
         except ApiError as e:
             return self._json(API_HTTP_STATUS.get(e.code, 400),
                               {"error": {"code": e.code, "message": e.message}})
@@ -2350,6 +2555,20 @@ class Handler(BaseHTTPRequestHandler):
                 log.info("auth: %r signed out (web session)", row["username"])
             return self._json(200, {"ok": True}, {"Set-Cookie": self._session_cookie("", 0), **nostore})
         return self._json(405, {"error": {"code": 0, "message": f"{m} is not allowed on {path}"}})
+
+    def _reset_route(self, m, path, body):
+        """Pre-auth like /api/login, plus X-Neon-Session: 1 is required: a cross-site form cannot
+        send it (no CORS preflight grants it), so another site cannot make this server send mail."""
+        nostore = {"Cache-Control": "no-store"}
+        if m != "POST":
+            return self._json(405, {"error": {"code": 0, "message": f"{m} is not allowed on {path}"}}, nostore)
+        self._require_csrf_header()
+        ip = self.client_address[0]
+        if path == "/api/forgot":
+            return self._json(200, self.app.forgot_password(body, ip), nostore)
+        if path == "/api/reset/verify":
+            return self._json(200, self.app.verify_reset_code(body, ip), nostore)
+        return self._json(200, self.app.finish_reset(body, ip), nostore)
 
     def _self_service(self, m, path, body, user, session_token=None):
         app = self.app

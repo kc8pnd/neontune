@@ -309,14 +309,27 @@ browser, users with make/revoke admin and the console reset command for each use
 
 ## 6. Locked out — reset a password from the Docker host
 
-Password reset is **console-only** (SPEC §6.9). The HTTP endpoint `POST /api/users/<username>/reset-password` was
-removed deliberately: resetting a locked-out admin through it needed an admin login, which is circular. The CLI
-needs no login and covers every user.
+There are two reset paths. They complement each other; neither replaces the other.
+
+1. **Self-service, by emailed code** (SPEC §6.9a). Needs an admin to set up outgoing email first (settings page →
+   Email: `smtp.*`, then **SEND TEST EMAIL**), and the user to have an email address on their profile. On the
+   sign-in screen (neontune and the Neon-Core web UI) the user picks **Forgot password?**, enters their username,
+   types the 6-digit code from the email (valid 10 minutes, single use, 5 tries), and only then gets the
+   new-password form. The server enforces that order: `POST /api/reset` needs a one-time ticket that only
+   `POST /api/reset/verify` issues, and only for a correct code. No link is sent, so it works on a LAN with no public
+   address. `POST /api/forgot` answers `{"ok": true}` whatever happens, so it does not reveal which usernames
+   exist. A successful reset signs the user out everywhere.
+2. **Console** (SPEC §6.9), below. Needs no email and no login and covers every user, so it is the recovery path
+   when email is not set up, the user has no address, or every admin is locked out. The old admin HTTP endpoint
+   `POST /api/users/<username>/reset-password` stays removed: resetting a locked-out admin through it needed an
+   admin login, which is circular. The emailed-code path does not bring it back.
 
 The directions below are the same, word for word, as the "Forgot the admin password?" section on the web UI's
 sign-in page (`tests/test_onboarding.py` checks that they match):
 
-> This is the only way to reset a password, and it needs access to the Docker host. The web UI cannot reset passwords.
+> If an admin has set up email on this server and your account has an email address, use "Forgot password?" above: a 6-digit code is emailed to you, and the code lets you choose a new password.
+>
+> Without email, the console is the only way to reset a password, and it needs access to the Docker host. It also works when nobody can sign in. The web UI cannot reset a password without an emailed code.
 >
 > On the Docker host, run:
 >
@@ -354,12 +367,11 @@ this command with each username filled in; it has no reset button.
 
 The new password is in `docker logs` until the log rotates, and anyone with Docker access on the host can read it.
 That is the deliberate trade-off for a recovery path. If the container is not running, use
-`docker compose run --rm --no-deps neon-core python3 /app/neon_core.py --reset-password admin` from the stack
-directory (`"/opt/dockhand/data/stacks/AMD Downloader/neontune"`); the password then appears only in that command's
-output (not verified on real Docker).
+`docker compose run --rm --no-deps neon-core python3 /app/neon_core.py --reset-password admin` from the directory
+that holds the stack's `compose.yaml`; the password then appears only in that command's output (not verified on
+real Docker).
 
-Neon-Core has no change-password path yet (`changePassword` returns 501), so despite the block's wording the
-printed password stays in use until one exists. Store it in a password manager.
+After signing in with the printed password, change it on the PROFILE page or in the neontune profile panel.
 
 ## 7. Auth v3: passwords become one-way hashes (schema v6)
 
