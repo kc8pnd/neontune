@@ -605,13 +605,6 @@ a:hover { color: var(--secondary); }
 .track-row .col-dur { width: 70px; text-align: right; color: var(--text-dim); font-size: 0.75rem; padding-right: 8px; }
 .track-row .col-plays { width: 52px; text-align: center; color: var(--text-dim); font-size: 0.7rem; padding-right: 4px; }
 .track-row .col-play { width: 44px; text-align: center; }
-.tracklist-header .col-del, .track-row .col-del { width: 40px; text-align: center; }
-.track-del-btn { background: transparent; border: 1px solid var(--card-border);
-  border-radius: 4px; color: var(--secondary); cursor: pointer;
-  font-size: 0.8rem; line-height: 1; padding: 3px 6px; transition: all 0.2s; }
-.track-del-btn:hover { border-color: var(--secondary);
-  box-shadow: 0 0 10px rgba(255,0,170,0.4); }
-.track-del-btn:disabled { opacity: 0.4; cursor: default; }
 #recent-grid, #mp-grid { width: 100%; }
 .col-fav { width: 40px; display: flex; justify-content: center; }
 .track-star-btn {
@@ -1130,6 +1123,33 @@ body.np-wave #np-progress-thumb { display: none; }
 .ql-list .track-row .col-plays { color: var(--primary); }
 .ql-list .deemix-track-row .deemix-dur { width: 64px; }
 
+/* ── Track info panel (openTrackInfo; reuses the dup-dialog glass box) ── */
+.ti-dialog { width: 620px; padding: 24px 24px 20px; }
+.ti-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.ti-cover img, .ti-cover .dup-cover-none { width: 72px; height: 72px; border-radius: 8px; object-fit: cover;
+  border: 1px solid rgba(0,240,255,0.3); display: flex; align-items: center; justify-content: center;
+  color: var(--text-dim); font-size: 1.6rem; }
+.ti-head-text { min-width: 0; }
+.ti-dialog h2 { font-size: 1rem; letter-spacing: 1px; text-transform: none; margin-bottom: 2px; overflow-wrap: anywhere; }
+.ti-sub { color: var(--text-dim); font-size: 0.75rem; overflow-wrap: anywhere; }
+.ti-body .spinner { display: block; }
+.ti-section { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: 10px;
+  background: rgba(0,0,0,0.3); }
+.ti-section h3 { color: var(--primary); font-size: 0.7rem; letter-spacing: 2px; text-transform: uppercase; margin: 0 0 6px; }
+.ti-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 0; }
+.ti-grid dt { color: var(--text-dim); font-size: 0.72rem; }
+.ti-grid dd { margin: 0; overflow-wrap: anywhere; }
+.ti-rg { border-collapse: collapse; font-size: 0.75rem; width: 100%; }
+.ti-rg th, .ti-rg td { padding: 2px 8px 2px 0; text-align: left; }
+.ti-rg th { color: var(--text-dim); font-weight: normal; }
+.ti-msg { color: var(--text-dim); margin: 0 !important; }
+@media (max-width: 768px) {
+  .ti-dialog { padding: 16px 14px 14px; }
+  .ti-cover img, .ti-cover .dup-cover-none { width: 56px; height: 56px; }
+  .ti-grid { grid-template-columns: 1fr; gap: 0; }
+  .ti-grid dt { margin-top: 6px; }
+}
+
 /* ── Lyrics panel (toggleLyricsPanel; L). A docked panel above the now-playing bar, not an overlay:
    no backdrop, the page stays usable behind it (this client is used on a phone). Reuses the
    dup-dialog glass box; JS sets bottom/max-height from the now-playing bar's real top edge. ── */
@@ -1546,12 +1566,6 @@ body:not(.has-track) #lyrics-panel { display: none; }
   color: var(--primary);
   outline: none;
 }
-.track-ctx-menu button.ctx-danger { color: var(--secondary); }
-.track-ctx-menu button.ctx-danger:hover, .track-ctx-menu button.ctx-danger:focus-visible {
-  background: rgba(255,0,170,0.08);
-  border-left-color: var(--secondary);
-  color: var(--secondary);
-}
 
 /* ── Mobile Hamburger ── */
 #hamburger {
@@ -1764,7 +1778,6 @@ body:not(.has-track) #lyrics-panel { display: none; }
   .track-row .col-dur { width: 50px; }
   .track-row .col-plays { display: none; }
   .tracklist-header .col-plays { display: none; }
-  .col-del { display: none; }
   .track-row .col-num { width: 28px; font-size: 0.65rem; }
   .tracklist-header .col-num { width: 28px; }
 
@@ -1912,6 +1925,25 @@ body:not(.has-track) #lyrics-panel { display: none; }
     <p class="ql-count" id="qll-dialog-count"></p>
     <div class="ql-list" id="qll-dialog-list"></div>
     <div class="dup-dialog-actions"><button class="dup-btn-dim" id="qll-dialog-close">Close</button></div>
+  </div>
+</div>
+
+<!-- Track info: everything the server knows about one track (openTrackInfo(), context menu "Info").
+     Read-only for everyone; the ONLY place a track file can be deleted (admins; re-checked server-side). -->
+<div class="dup-dialog-backdrop" id="ti-dialog">
+  <div class="dup-dialog ti-dialog" role="dialog" aria-modal="true" aria-labelledby="ti-dialog-title">
+    <div class="ti-head">
+      <div class="ti-cover" id="ti-cover"></div>
+      <div class="ti-head-text">
+        <h2 id="ti-dialog-title">Track info</h2>
+        <div class="ti-sub" id="ti-sub"></div>
+      </div>
+    </div>
+    <div class="ti-body" id="ti-body"></div>
+    <div class="dup-dialog-actions" id="ti-actions">
+      <button class="dup-btn-danger" id="ti-delete" hidden title="Remove this file from the server (admin)">Delete file</button>
+      <button class="dup-btn-dim" id="ti-close">Close</button>
+    </div>
   </div>
 </div>
 
@@ -2529,7 +2561,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '36';
+const NEONTUNE_BUILD = '37';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3199,7 +3231,7 @@ async function openAlbum(albumId) {
       + '<span class="meta-tag primary">' + songs.length + ' tracks</span>'
       + '</div></div></div>';
     // Tracklist
-    let tl = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">Plays</span><span class="col-play"></span>' + (state.isAdmin ? '<span class="col-del"></span>' : '') + '</div>';
+    let tl = '<div class="tracklist"><div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">Plays</span><span class="col-play"></span></div>';
     songs.forEach((s, i) => {
       const dur = s.duration ? Math.floor(s.duration / 60) + ':' + String(s.duration % 60).padStart(2, '0') : '—';
       const plays = s.playCount || s.userRating || '—';
@@ -3209,7 +3241,6 @@ async function openAlbum(albumId) {
         + '<span class="col-dur">' + dur + '</span>'
         + '<span class="col-plays">' + plays + '</span>'
         + '<span class="col-play"><button class="track-play-btn" data-idx="' + i + '">▶</button></span>'
-        + (state.isAdmin ? '<span class="col-del"><button class="track-del-btn" data-idx="' + i + '" title="Delete file">🗑</button></span>' : '')
         + '</div>';
     });
     tl += '</div>';
@@ -3223,17 +3254,6 @@ async function openAlbum(albumId) {
       row.__song = songs[parseInt(row.dataset.idx)]; // read by the track context menu
       row.addEventListener('click', () => playAlbum(albumId, parseInt(row.dataset.idx)));
     });
-    // Wire admin delete buttons (song objects keep their `path` from getAlbum)
-    Array.from($('album-tracklist').querySelectorAll('.track-del-btn')).forEach(btn => {
-      btn.addEventListener('click', async e => {
-        e.stopPropagation();
-        if (await deleteTrack(songs[parseInt(btn.dataset.idx)], btn)) {
-          const countTag = $('album-detail').querySelector('.meta-tag.primary');
-          const left = $('album-tracklist').querySelectorAll('.track-row').length;
-          if (countTag) countTag.textContent = left + ' tracks';
-        }
-      });
-    });
     if (state.currentView !== 'album-detail') state.albumBackView = state.currentView;
     switchView('album-detail');
   } catch (e) {
@@ -3242,11 +3262,12 @@ async function openAlbum(albumId) {
 }
 
 /* ── Admin: delete track ── */
-// Only shown to admins; the neontune-admin service re-checks admin
-// rights against the server with the caller's session cookie before touching any file.
-// deleteTrackFile is the one delete path (row 🗑 button and the track context menu):
-// checks, confirm, POST, toast. It never touches the DOM; callers remove their own row.
-// onStart runs after the confirm, just before the request (the row button greys out).
+// Only offered to admins, and only from the track info panel (openTrackInfo); the
+// neontune-admin service re-checks admin rights against the server with the caller's
+// session cookie before touching any file.
+// deleteTrackFile is the one delete path: checks, confirm, POST, toast. It never touches
+// the DOM; the caller removes its own row. onStart runs after the confirm, just before
+// the request (the panel greys its button out).
 async function deleteTrackFile(song, onStart) {
   if (!state.isAdmin) return false;
   if (!song || !song.id || !song.path) { toast('Cannot delete: no file path', 'error'); return false; }
@@ -3271,36 +3292,6 @@ async function deleteTrackFile(song, onStart) {
     return false;
   }
 }
-// Row 🗑 button: grey the button while the request runs, drop its row on success
-async function deleteTrack(song, btn) {
-  const ok = await deleteTrackFile(song, () => { btn.disabled = true; btn.textContent = '…'; });
-  if (ok) {
-    const row = btn.closest('.track-row');
-    if (row) row.remove();
-  } else if (btn.disabled) {
-    btn.disabled = false; btn.textContent = '🗑';
-  }
-  return ok;
-}
-// Track context menu: same delete, then drop the row the menu was opened on (if any;
-// song cards carry none) and keep the album view's "N tracks" tag and the search list
-// (row.__onDeleted, set by renderTrackList) in step. The menu is already closed here.
-async function deleteTrackFromMenu(song, row) {
-  if (!(await deleteTrackFile(song))) return false;
-  if (row && row.isConnected) {
-    const inAlbum = !!row.closest('#album-tracklist');
-    const onDeleted = row.__onDeleted;
-    row.remove();
-    if (inAlbum) {
-      const countTag = $('album-detail').querySelector('.meta-tag.primary');
-      const left = $('album-tracklist').querySelectorAll('.track-row').length;
-      if (countTag) countTag.textContent = left + ' tracks';
-    }
-    if (onDeleted) onDeleted(song);
-  }
-  return true;
-}
-
 /* ── Quarantine ──
    Downloads the fingerprint arrival gate (neontune-fp-gate) held back instead of
    moving them into the library. The list (it shows library paths) and every action
@@ -4503,14 +4494,13 @@ function renderRecentlyAddedGrid() {
   $('recent-count').textContent = list.length + ' tracks';
   renderTrackList($('recent-grid'), list, 'No recent tracks.');
 }
-function renderTrackList(container, list, emptyText, opts) {
-  const deletable = !!(opts && opts.deletable && state.isAdmin);
+function renderTrackList(container, list, emptyText) {
   if (list.length === 0) {
     container.innerHTML = '<p style="text-align:center;color:var(--text-dim);padding:20px;">' + emptyText + '</p>';
     return;
   }
   let html = '<div class="tracklist">';
-  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-fav"></span><span class="col-play"></span>' + (deletable ? '<span class="col-del"></span>' : '') + '</div>';
+  html += '<div class="tracklist-header"><span class="col-num">#</span><span class="col-title">Title</span><span class="col-dur">Duration</span><span class="col-plays">plays</span><span class="col-fav"></span><span class="col-play"></span></div>';
   list.forEach((s, i) => {
     html += '<div class="track-row" data-song-index="' + i + '" data-song-id="' + s.id + '">';
     html += '<span class="col-num">' + (i + 1) + '</span>';
@@ -4519,7 +4509,6 @@ function renderTrackList(container, list, emptyText, opts) {
     html += '<span class="col-plays">' + (s.playCount || 0) + '</span>';
     html += '<span class="col-fav"><button class="track-star-btn" data-id="' + s.id + '"></button></span>';
     html += '<span class="col-play"><button class="track-play-btn" title="Play">&#9654;</button></span>';
-    if (deletable) html += '<span class="col-del"><button class="track-del-btn" data-idx="' + i + '" title="Delete file">🗑</button></span>';
     html += '</div>';
   });
   html += '</div>';
@@ -4527,7 +4516,6 @@ function renderTrackList(container, list, emptyText, opts) {
   syncStarButtons();
   container.querySelectorAll('.track-row').forEach(row => {
     row.__song = list[parseInt(row.dataset.songIndex)]; // read by the track context menu
-    if (opts && opts.onDeleted) row.__onDeleted = opts.onDeleted; // menu "Delete file" too
     row.addEventListener('click', function(e) {
       const star = e.target.closest('.track-star-btn');
       if (star) { toggleStar(star.dataset.id); return; }
@@ -4537,15 +4525,6 @@ function renderTrackList(container, list, emptyText, opts) {
       }
     });
   });
-  if (deletable) {
-    container.querySelectorAll('.track-del-btn').forEach(btn => {
-      btn.addEventListener('click', async e => {
-        e.stopPropagation();
-        const song = list[parseInt(btn.dataset.idx)];
-        if (await deleteTrack(song, btn) && opts.onDeleted) opts.onDeleted(song);
-      });
-    });
-  }
 }
 
 function renderPlaylistGrid() {
@@ -4926,8 +4905,8 @@ function trackCtxMenu() {
     + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
     + '<button type="button" role="menuitem" data-act="quick" title="List similar-sounding tracks from your library (nothing plays until you click one)">Quick list</button>'
     + '<button type="button" role="menuitem" data-act="quick-deezer" title="List similar tracks on Deezer (30-second previews), with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>'
-    + '<div class="ctx-sep" role="separator" data-sep="danger"></div>'
-    + '<button type="button" role="menuitem" data-act="delete" class="ctx-danger" title="Remove this file from the server (admin)">Delete file</button>';
+    + '<div class="ctx-sep" role="separator" data-sep="info"></div>'
+    + '<button type="button" role="menuitem" data-act="info" title="Everything known about this track (tags, file, loudness, analysis)">Info</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -4943,9 +4922,9 @@ function trackCtxMenu() {
       if (target.song) quickList(target.song); // opens a list; plays nothing
       return;
     }
-    if (btn.dataset.act === 'delete') {
+    if (btn.dataset.act === 'info') {
       // Menu already closed: works from the captured target alone; plays nothing
-      if (target.song) deleteTrackFromMenu(target.song, target.row || null);
+      if (target.song) openTrackInfo(target.song, target.row || null);
       return;
     }
     const next = btn.dataset.act === 'next';
@@ -4968,11 +4947,9 @@ function openTrackCtxMenu(target, x, y) {
   m.querySelector('[data-act="quick"]').hidden = !target.song;
   m.querySelector('[data-act="quick-deezer"]').hidden = !target.song;
   m.querySelector('[data-sep="quick"]').hidden = !target.song;
-  // Delete file: admins only, and only when deleteTrackFile's own precondition holds
-  // (never on album cards). The admin service re-checks admin rights server-side.
-  const canDelete = !!(state.isAdmin && target.song && target.song.id && target.song.path);
-  m.querySelector('[data-act="delete"]').hidden = !canDelete;
-  m.querySelector('[data-sep="danger"]').hidden = !canDelete;
+  // Info describes one song: not offered on album cards either
+  m.querySelector('[data-act="info"]').hidden = !(target.song && target.song.id);
+  m.querySelector('[data-sep="info"]').hidden = !(target.song && target.song.id);
   m.style.left = '0px'; m.style.top = '0px';
   m.hidden = false;
   const w = m.offsetWidth, h = m.offsetHeight;
@@ -5011,6 +4988,151 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTrackCtxMenu(); });
 window.addEventListener('scroll', closeTrackCtxMenu, true); // capture: inner scroll containers too
 window.addEventListener('resize', closeTrackCtxMenu);
+
+/* ── Track info panel (context menu "Info" → GET /neon-api/track?id=…) ──
+   Shows what the server knows about one track. Read-only for everyone; for admins it also carries
+   the one and only "Delete file" (deleteTrackFile; the admin service re-checks server-side). The
+   row the menu was opened on travels with it so a successful delete can drop that row. */
+let _ti = { song: null, row: null, seq: 0 };
+function tiDate(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  return isNaN(d) ? '' : d.toLocaleString();
+}
+function tiNum(v, digits) {
+  return (typeof v === 'number' && isFinite(v)) ? v.toFixed(digits) : '';
+}
+function tiYesNo(v) { return v ? 'yes' : 'no'; }
+// [label, value] pairs → <dl>; empty / null / 0-as-unknown values are left out by the callers
+function tiSection(title, pairs) {
+  const rows = pairs.filter(p => p[1] !== '' && p[1] !== null && p[1] !== undefined);
+  if (!rows.length) return '';
+  return '<div class="ti-section"><h3>' + esc(title) + '</h3><dl class="ti-grid">'
+    + rows.map(p => '<dt>' + esc(p[0]) + '</dt><dd>' + esc(String(p[1])) + '</dd>').join('')
+    + '</dl></div>';
+}
+function tiRender(doc) {
+  const i = doc.identity || {}, f = doc.file || {}, rg = doc.replayGain || {}, a = doc.analysis, l = doc.library || {};
+  const nz = v => v ? v : '';                       // 0 means "not tagged" for these integers
+  const contributors = (i.contributors || []).map(c => c.name + ' (' + c.role + (c.subRole ? ': ' + c.subRole : '') + ')').join(', ');
+  let html = tiSection('Identity', [
+    ['Title', i.title], ['Subtitle', i.subtitle], ['Artist', i.artist],
+    ['Album', i.album], ['Album artist', i.albumArtist], ['Composer', i.composer],
+    ['Contributors', contributors],
+    ['Track', nz(i.track)], ['Disc', nz(i.disc) ? i.disc + (i.discSubtitle ? ' \u2014 ' + i.discSubtitle : '') : i.discSubtitle],
+    ['Year', nz(i.year)], ['Release date', i.releaseDate], ['Original date', i.originalDate],
+    ['Compilation', i.compilation ? 'yes' : ''], ['Genre', (i.genres || []).join(', ')],
+    ['BPM (tag)', nz(i.bpmTag)], ['Comment', i.comment], ['ISRC', (i.isrc || []).join(', ')],
+    ['Explicit', i.explicitStatus], ['MusicBrainz recording', i.musicBrainzRecordingId],
+    ['MusicBrainz release track', i.musicBrainzReleaseTrackId], ['MusicBrainz album', i.musicBrainzAlbumId],
+    ['Embedded lyrics', tiYesNo(i.hasEmbeddedLyrics)], ['Embedded art', tiYesNo(i.hasEmbeddedArt)],
+  ]);
+  html += tiSection('File', [
+    ['Path', f.path], ['Format', [f.suffix, f.contentType].filter(Boolean).join(' \u00b7 ')], ['Codec', f.codec],
+    ['Duration', f.duration ? fmtDuration(Math.round(f.duration)) : ''],
+    ['Bitrate', nz(f.bitRate) ? f.bitRate + ' kbps' : ''],
+    ['Sample rate', nz(f.sampleRate) ? (f.sampleRate / 1000) + ' kHz' : ''],
+    ['Bit depth', nz(f.bitDepth) ? f.bitDepth + '-bit' : ''], ['Channels', nz(f.channels)],
+    ['Size', f.size ? (f.size / 1048576).toFixed(1) + ' MB' : ''],
+    ['Added', tiDate(f.added)], ['Updated', tiDate(f.updated)],
+    ['Missing', f.missing ? 'yes' + (f.missingSince ? ' (since ' + tiDate(f.missingSince) + ')' : '') : ''],
+  ]);
+  // Replay gain: tag vs computed, side by side; rows where neither is known are left out
+  const tag = rg.tag || {}, comp = rg.computed || {};
+  const rgRows = [['Track gain', 'trackGain', ' dB', 2], ['Track peak', 'trackPeak', '', 4],
+                  ['Album gain', 'albumGain', ' dB', 2], ['Album peak', 'albumPeak', '', 4]]
+    .filter(r => tag[r[1]] != null || comp[r[1]] != null)
+    .map(r => {
+      const cell = v => v != null ? esc(tiNum(v, r[3]) + r[2]) : '\u2014';
+      return '<tr><th>' + r[0] + '</th><td>' + cell(tag[r[1]]) + '</td><td>' + cell(comp[r[1]]) + '</td></tr>';
+    });
+  if (rgRows.length) {
+    html += '<div class="ti-section"><h3>Replay gain</h3><table class="ti-rg"><tr><th></th><th>Tag</th><th>Computed</th></tr>'
+      + rgRows.join('') + '</table></div>';
+  }
+  if (a) {
+    const styles = (a.styles || []).filter(s => s && s.name)
+      .map(s => s.name.replace(/---/g, ' \u203a ') + (typeof s.p === 'number' ? ' (' + Math.round(s.p * 100) + '%)' : '')).join(', ');
+    html += tiSection('Analysis', [
+      ['Integrated loudness', a.loudnessLufs != null ? tiNum(a.loudnessLufs, 1) + ' LUFS' : ''],
+      ['True peak', a.truePeakDbfs != null ? tiNum(a.truePeakDbfs, 1) + ' dBFS' : ''],
+      ['Loudness range', a.loudnessRange != null ? tiNum(a.loudnessRange, 1) + ' LU' : ''],
+      ['BPM', a.bpm ? tiNum(a.bpm, 1) : ''], ['Key', a.key],
+      ['Danceability', a.danceability != null ? Math.round(a.danceability * 100) + '%' : ''],
+      ['Styles', styles],
+      ['Waveform', tiYesNo(a.hasWaveform)], ['Fingerprint', tiYesNo(a.hasFingerprint)],
+      ['Sonic embedding', tiYesNo(a.hasEmbedding)],
+      ['Waveform/fingerprint analysed', tiDate(a.analyzedAt)], ['Loudness measured', tiDate(a.loudnessAt)],
+      ['Tempo/style measured', tiDate(a.sonicAt)],
+      ['Analysis error', a.error], ['Loudness error', a.loudnessError], ['Tempo/style error', a.sonicError],
+    ]);
+  } else {
+    html += '<div class="ti-section"><h3>Analysis</h3><p class="ti-msg">Not analysed yet.</p></div>';
+  }
+  html += tiSection('Library', [
+    ['Plays', String(l.playCount || 0)], ['Last played', tiDate(l.lastPlayed)],
+    ['Starred', l.starred ? tiDate(l.starred) : 'no'],
+    ['Your rating', l.rating ? '\u2605'.repeat(l.rating) : ''], ['Added', tiDate(l.added)],
+  ]);
+  return html;
+}
+async function openTrackInfo(song, row) {
+  if (!song || !song.id) return;
+  const seq = ++_ti.seq;                          // a slower earlier fetch must not paint over this one
+  _ti.song = song; _ti.row = row || null;
+  $('ti-dialog-title').textContent = song.title || 'Track info';
+  $('ti-sub').textContent = [song.artist, song.album].filter(Boolean).join(' \u2014 ');
+  $('ti-cover').innerHTML = song.coverArt ? '<img src="' + esc(coverUrl(song.coverArt)) + '" alt="">' : '<div class="dup-cover-none">\u266a</div>';
+  $('ti-body').innerHTML = spinner();
+  // Delete: admins only, and only when deleteTrackFile's own precondition holds
+  const del = $('ti-delete');
+  del.hidden = !(state.isAdmin && song.path);
+  del.disabled = false; del.textContent = 'Delete file';
+  $('ti-dialog').classList.add('open');
+  $('ti-close').focus();
+  try {
+    const doc = await coreApi('GET', 'track?id=' + encodeURIComponent(song.id));
+    if (seq !== _ti.seq || !$('ti-dialog').classList.contains('open')) return;
+    $('ti-body').innerHTML = tiRender(doc);
+    if (doc.coverArt && doc.coverArt !== song.coverArt) $('ti-cover').innerHTML = '<img src="' + esc(coverUrl(doc.coverArt)) + '" alt="">';
+    if (doc.file && doc.file.missing) del.hidden = true;     // nothing on disk to delete
+  } catch (e) {
+    if (seq !== _ti.seq) return;
+    $('ti-body').innerHTML = '<p class="ti-msg">' + esc(e.status === 404 ? 'This track is no longer in the library.' : 'Could not load track info: ' + e.message) + '</p>';
+  }
+}
+function closeTrackInfo() {
+  if (!$('ti-dialog').classList.contains('open')) return;
+  $('ti-dialog').classList.remove('open');
+  $('ti-body').innerHTML = '';
+  _ti.song = null; _ti.row = null; _ti.seq++;
+}
+async function tiDelete() {
+  const song = _ti.song, row = _ti.row, btn = $('ti-delete');
+  if (!song || !state.isAdmin || !song.path) return;
+  const ok = await deleteTrackFile(song, () => { btn.disabled = true; btn.textContent = 'Deleting\u2026'; });
+  if (!ok) { btn.disabled = false; btn.textContent = 'Delete file'; return; }
+  if (_ti.song === song) closeTrackInfo();
+  // Keep the lists in step so a later re-render cannot bring the song back
+  for (const k of ['searchSongs', 'recentlyAdded', 'mostPlayed']) {
+    if (Array.isArray(state[k])) state[k] = state[k].filter(s => s.id !== song.id);
+  }
+  if (row && row.isConnected) {
+    const inAlbum = !!row.closest('#album-tracklist');
+    row.remove();
+    if (inAlbum) {
+      const countTag = $('album-detail').querySelector('.meta-tag.primary');
+      const left = $('album-tracklist').querySelectorAll('.track-row').length;
+      if (countTag) countTag.textContent = left + ' tracks';
+    }
+  }
+}
+$('ti-close').addEventListener('click', closeTrackInfo);
+$('ti-delete').addEventListener('click', tiDelete);
+$('ti-dialog').addEventListener('click', function(e) { if (e.target === this) closeTrackInfo(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('ti-dialog').classList.contains('open')) closeTrackInfo();
+});
 
 /* ── Most Played & Favorites ── */
 // The Subsonic API can list a user's most played albums but not tracks. Each play
@@ -5104,18 +5226,11 @@ function renderSearchResults(query, result) {
     + (songs.length ? heading('Tracks', songs.length, SEARCH_LIMITS.song) + '<div id="search-tracks"></div>' : '');
   if (songs.length) renderSearchTracks();
 }
-// Search "Tracks" list; admins get a delete button per row
+// Search "Tracks" list (a track deleted from the info panel is dropped from state.searchSongs there)
 function renderSearchTracks() {
   const el = $('search-tracks');
   if (!el) return;
-  renderTrackList(el, state.searchSongs, 'No tracks left.', {
-    deletable: true,
-    // Drop the song from the results so a later re-render can't bring it back
-    onDeleted: song => {
-      state.searchSongs = state.searchSongs.filter(s => s.id !== song.id);
-      renderSearchTracks();
-    },
-  });
+  renderTrackList(el, state.searchSongs, 'No tracks left.');
 }
 $('search-input').addEventListener('input', () => {
   clearTimeout(_searchTimer);

@@ -20,6 +20,8 @@ What is built so far:
     GET /api/users, PUT /api/users/<username>, GET /api/processing (per-pass coverage);
   * synced lyrics for any signed-in user: GET /api/lyrics?path=<library-relative path>, fetched
     from LRCLIB by the Core (never the browser) and cached in lyrics_cache (lyrics.py);
+  * one track's details for any signed-in user: GET /api/track?id=<track id> (tags, file, replay
+    gain tag vs computed, analysis presence — never a blob or the absolute path);
   * self-service JSON API for any signed-in user (SPEC §6.7): GET/PUT /api/profile (name, email,
     prefs), POST /api/profile/password, POST/DELETE /api/profile/avatar, GET /api/avatar/<user>;
     Subsonic getAvatar and changePassword;
@@ -1321,6 +1323,121 @@ class App(LibraryMixin):
             raise ApiError(70, "no such track in the library")
         return doc
 
+    def track_doc(self, p, user):
+        """GET /api/track?id=<track id>: everything known about one track, any signed-in user (it
+        resolves library data, so never open). 404 (70) for an unknown id; a missing track is still
+        described (file.missing = true). Never a blob: peaks / fingerprint / embedding / sonic_code
+        are reported as presence (+ size) only, embedded lyrics as a boolean, the path is the
+        library-relative one."""
+        tid = (p.get("id") or "").strip()
+        if not tid:
+            raise ApiError(0, "Required parameter is missing: id")   # 400, not 10 (→ 401)
+        with self.db_lock:
+            t = self.db.execute(
+                "SELECT t.*, al.art_sha1 AS al_art, al.album_artist_id AS al_artist_id, "
+                "al.name AS al_name FROM track t LEFT JOIN album al ON al.id = t.album_id WHERE t.id = ?",
+                (tid,)).fetchone()
+            if t is None:
+                raise ApiError(70, "Track not found")
+            a = self.db.execute(
+                "SELECT length(peaks) AS peaks_n, buckets, fingerprint IS NOT NULL AND fingerprint != '' "
+                "AS has_fp, length(fingerprint) AS fp_n, fp_duration, length(sonic_code) AS sonic_n, "
+                "analyzed_at, error, loudness_lufs, true_peak_dbfs, loudness_range, loudness_at, "
+                "loudness_error, rg_track_gain_c, rg_track_peak_c, rg_album_gain_c, rg_album_peak_c, bpm, "
+                "musical_key, style, danceability, length(embedding) AS emb_n, sonic_at, sonic_error "
+                "FROM track_analysis WHERE track_id = ?", (tid,)).fetchone()
+            an = self.db.execute(
+                "SELECT starred_at, rating, play_count, play_date FROM annotation "
+                "WHERE user_id = ? AND item_type = 'track' AND item_id = ?", (user["id"], tid)).fetchone()
+            genres = [r[0] for r in self.db.execute(
+                "SELECT g.name FROM track_genre tg JOIN genre g ON g.id = tg.genre_id "
+                "WHERE tg.track_id = ? ORDER BY tg.position", (tid,))]
+            parts = self.db.execute(
+                "SELECT ta.role, ta.sub_role, ta.artist_id, r.name FROM track_artist ta "
+                "JOIN artist r ON r.id = ta.artist_id WHERE ta.track_id = ? ORDER BY ta.role, ta.position",
+                (tid,)).fetchall()
+
+        def ts(v):
+            return library.iso(v) if v else None
+
+        try:
+            isrc = [x for x in json.loads(t["isrc"] or "[]") if x]
+        except ValueError:
+            isrc = []
+        cover = (library.cover_id("mf", tid, t["art_sha1"])
+                 or library.cover_id("al", t["album_id"], t["al_art"]))
+        album_artist = next(({"id": r["artist_id"], "name": r["name"]} for r in parts
+                             if r["role"] == "albumartist"), None)
+        doc = {
+            "id": tid,
+            "coverArt": cover,
+            "identity": {
+                "title": t["title"], "subtitle": t["subtitle"],
+                "artist": t["artist_display"], "artistId": t["artist_id"],
+                "artists": [{"id": r["artist_id"], "name": r["name"]} for r in parts if r["role"] == "artist"],
+                "album": t["album_name"], "albumId": t["album_id"],
+                "albumArtist": t["album_artist_display"],
+                "albumArtistId": album_artist["id"] if album_artist else t["al_artist_id"],
+                "composer": t["composer_display"],
+                "contributors": [dict({"role": r["role"], "id": r["artist_id"], "name": r["name"]},
+                                      **({"subRole": r["sub_role"]} if r["sub_role"] else {}))
+                                 for r in parts if r["role"] not in ("artist", "albumartist")],
+                "track": t["track_no"], "disc": t["disc_no"], "discSubtitle": t["disc_subtitle"],
+                "year": t["year"], "releaseDate": t["release_date"], "originalDate": t["original_date"],
+                "compilation": bool(t["compilation"]), "genres": genres, "bpmTag": t["bpm"],
+                "comment": t["comment"], "isrc": isrc, "explicitStatus": t["explicit_status"],
+                "musicBrainzRecordingId": t["mbz_recording_id"],
+                "musicBrainzReleaseTrackId": t["mbz_release_track_id"],
+                "musicBrainzAlbumId": t["mbz_album_id"],
+                "hasEmbeddedLyrics": bool(t["lyrics_embedded"]),
+                "hasEmbeddedArt": bool(t["has_embedded_art"]),
+            },
+            "file": {
+                "path": t["path"],            # library-relative, as stored; never the server path
+                "suffix": t["suffix"], "contentType": t["content_type"], "codec": t["codec"],
+                "duration": t["duration"], "bitRate": t["bit_rate"], "sampleRate": t["sample_rate"],
+                "bitDepth": t["bit_depth"], "channels": t["channels"], "size": t["size"],
+                "added": ts(t["birth"]), "updated": ts(t["updated"]),
+                "missing": bool(t["missing"]), "missingSince": ts(t["missing_since"]),
+            },
+            "replayGain": {
+                "tag": {"trackGain": t["rg_track_gain"], "trackPeak": t["rg_track_peak"],
+                        "albumGain": t["rg_album_gain"], "albumPeak": t["rg_album_peak"]},
+                "computed": {k2: (a[k] if a else None) for k, k2 in (
+                    ("rg_track_gain_c", "trackGain"), ("rg_track_peak_c", "trackPeak"),
+                    ("rg_album_gain_c", "albumGain"), ("rg_album_peak_c", "albumPeak"))},
+            },
+            "analysis": None,
+            "library": {
+                "added": ts(t["birth"]),
+                "playCount": an["play_count"] if an else 0,
+                "lastPlayed": ts(an["play_date"]) if an else None,
+                "starred": ts(an["starred_at"]) if an else None,
+                "rating": an["rating"] if an else 0,
+            },
+        }
+        if a is not None:
+            try:
+                styles = [{"name": s.get("name"), "p": s.get("p")}
+                          for s in json.loads(a["style"] or "[]") if isinstance(s, dict)]
+            except ValueError:
+                styles = []
+            doc["analysis"] = {
+                "loudnessLufs": a["loudness_lufs"], "truePeakDbfs": a["true_peak_dbfs"],
+                "loudnessRange": a["loudness_range"], "loudnessAt": ts(a["loudness_at"]),
+                "loudnessError": a["loudness_error"],
+                "bpm": a["bpm"], "key": a["musical_key"], "danceability": a["danceability"],
+                "styles": styles, "sonicAt": ts(a["sonic_at"]), "sonicError": a["sonic_error"],
+                "hasWaveform": bool(a["peaks_n"]), "waveformBytes": a["peaks_n"] or 0,
+                "waveformBuckets": a["buckets"] if a["peaks_n"] else None,
+                "hasFingerprint": bool(a["has_fp"]), "fingerprintBytes": a["fp_n"] or 0,
+                "fingerprintDuration": a["fp_duration"],
+                "hasSonicCode": bool(a["sonic_n"]),
+                "hasEmbedding": bool(a["emb_n"]), "embeddingBytes": a["emb_n"] or 0,
+                "analyzedAt": ts(a["analyzed_at"]), "error": a["error"],
+            }
+        return doc
+
     def soulseek_config(self):
         return {k[len("soulseek."):]: self.setting(k) for k in SOULSEEK_KEYS}
 
@@ -2436,6 +2553,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._self_service(m, path, body, user, tok if via_cookie else None)
             if path == "/api/lyrics" and m == "GET":     # any signed-in user (lyrics.py)
                 return self._json(200, self.app.lyrics_doc(p), {"Cache-Control": "private, no-store"})
+            if path == "/api/track" and m == "GET":      # any signed-in user: one track's details
+                return self._json(200, self.app.track_doc(p, user), {"Cache-Control": "private, no-store"})
             if not user["is_admin"]:
                 raise ApiError(50, "User not authorized: admin only")
             if path == "/api/browse" and m == "GET":
