@@ -45,6 +45,9 @@ of legacy encrypted passwords). Config by environment:
   NEON_CORE_MUSIC         library root           (default /music)
   NEON_CORE_DATA          data dir               (default /data)
   NEON_CORE_PORT          listen port            (default 4533 — the container port, always)
+  NEON_CORE_CLIENT_PORT   public host port the neontune web client is published on (default 8082,
+                          compose.yaml "8082:80"). With ui.client_url unset, the "Music client link"
+                          is the address the admin is using, with this port instead of the Core's
   NEON_CORE_PASSWORD_KEY  LEGACY: only to migrate pre-v6 encrypted passwords once (else
                           $NEON_CORE_DATA/password.key if present; never created any more)
   AUTH_FAIL_LIMIT / AUTH_FAIL_WINDOW_S                per-(IP, user) throttle (default 5 / 20 s)
@@ -379,6 +382,10 @@ def init_db(db_path, music_dir="/music"):
                 os.path.normpath(music_dir) if k == "ingest.destination" else spec["default"]
             conn.execute("INSERT OR IGNORE INTO settings(k, v, updated, updated_by) VALUES (?, ?, ?, '')",
                          (k, json.dumps(default), now))
+        # ui.client_url used to be seeded with one fixed address. A row no admin ever saved
+        # (updated_by '') still holds that seed, so it becomes "" = automatic; a pinned URL is kept.
+        conn.execute("UPDATE settings SET v = ? WHERE k = 'ui.client_url' AND updated_by = '' AND v <> ?",
+                     (json.dumps(""), json.dumps("")))
     return conn
 
 
@@ -764,9 +771,29 @@ def reset_password(conn, username=None):
 # ---------------------------------------------------------------------------
 _DURATION_RE = __import__("re").compile(r"^(\d+[smhd])+$")
 
-# The neontune web client as served by its nginx (cyberpunk.conf, host port 8082). An admin can
-# change or clear it in the settings page; "" hides the link.
-DEFAULT_CLIENT_URL = "http://172.16.16.246:8082/"
+# ui.client_url: "" (the default) = automatic, derived per request from the Host the admin used
+# (derived_client_url); "off" hides the link; anything else is a pinned http(s) URL.
+DEFAULT_CLIENT_URL = ""
+CLIENT_URL_OFF = "off"
+_HOST_RE = __import__("re").compile(r"^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?$")
+
+
+def derived_client_url(scheme, host):
+    """The neontune web client's address as seen from a browser: the request's Host (port dropped,
+    IPv6 "[..]:port" handled) with NEON_CORE_CLIENT_PORT (default 8082). The port is omitted when it
+    is the scheme's default. "" when the Host is absent or not a plain host name / IP literal (the
+    header is client-controlled, so nothing else is ever echoed into the link)."""
+    m = _HOST_RE.match((host or "").strip())
+    if not m:
+        return ""
+    scheme = "https" if scheme == "https" else "http"
+    port = (os.environ.get("NEON_CORE_CLIENT_PORT") or "8082").strip()
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        port = "8082"
+    port = str(int(port))
+    default = "443" if scheme == "https" else "80"
+    return f"{scheme}://{m.group(1)}{'' if port == default else ':' + port}/"
+
 
 SETTINGS_SCHEMA = {
     "scan.schedule": {"type": "duration", "default": "1h"},
@@ -901,6 +928,8 @@ def validate_setting(key, value):
         value = value.strip()
         if value == "":
             return ""
+        if key == "ui.client_url" and value.lower() == CLIENT_URL_OFF:   # this key only: hide the link
+            return CLIENT_URL_OFF
         u = urlsplit(value)
         if u.scheme not in ("http", "https") or not u.netloc or any(c in value for c in "\x00\r\n<>\"'` "):
             raise ValueError(f'{key} must be "" or an http(s) URL such as "http://host:8082/"')
@@ -2068,7 +2097,9 @@ class App(LibraryMixin):
                 "offset": offset, "limit": limit}
 
     # --- admin JSON API (SPEC §6.7) ------------------------------------
-    def settings_doc(self):
+    def settings_doc(self, auto=None):
+        """`auto`: values derived from the request for settings whose empty value means "automatic"
+        (ui.client_url), shown by the settings page as the field's placeholder."""
         with self.db_lock:
             rows = self.db.execute("SELECT k, v FROM settings").fetchall()
             users = self.db.execute('SELECT username, name, is_admin FROM "user" '
@@ -2081,9 +2112,10 @@ class App(LibraryMixin):
                 "users": [{"username": u["username"], "name": u["name"],
                            "isAdmin": bool(u["is_admin"])} for u in users],
                 "rescanOnChange": {k: ("full" if v else "quick") for k, v in RESCAN_ON_CHANGE.items()},
-                "scan": self.scan_status()["scanStatus"]}
+                "scan": self.scan_status()["scanStatus"],
+                "auto": dict(auto or {})}
 
-    def put_settings(self, body, admin):
+    def put_settings(self, body, admin, auto=None):
         if not isinstance(body, dict) or not body:
             raise ApiError(0, "body must be a non-empty JSON object {key: value}")
         clean = {}
@@ -2117,7 +2149,7 @@ class App(LibraryMixin):
         if rescan:
             self.scanner.request(full=any(RESCAN_ON_CHANGE[k] for k in rescan),
                                  reason="settings: " + ", ".join(sorted(rescan)))
-        return self.settings_doc()
+        return self.settings_doc(auto)
 
     @staticmethod
     def _user_json(r):
@@ -2320,15 +2352,23 @@ def ui_html():
     return _UI_CACHE["data"]
 
 
-def client_link_html(app, prefix=""):
+def client_link_html(app, prefix="", scheme="http", host=""):
     """The link to the music client (setting ui.client_url), rendered into the page by the server.
-    Unset, or before onboarding: nothing at all (no dead link). Served under a proxy prefix, the
-    client is the site root of the same origin, so link "/" (survives a tunnel hostname)."""
-    url = app.setting("ui.client_url") if app.user_count() else ""
-    if not url:
+    Before onboarding, or set to "off": nothing at all (no dead link). Served under a proxy prefix,
+    the client is the site root of the same origin, so link "/" (survives a tunnel hostname).
+    Otherwise unset ("") = automatic: derived_client_url(scheme, host) from the request; any other
+    value is a pinned URL and is used as is."""
+    if not app.user_count():
+        return ""
+    url = app.setting("ui.client_url")
+    if url == CLIENT_URL_OFF:
         return ""
     if prefix:
         url = "/"
+    elif not url:
+        url = derived_client_url(scheme, host)
+    if not url:
+        return ""
     return (f'<div class="clientlink" id="clientLink"><a href={quoteattr(url)} rel="noopener noreferrer">'
             f'Open the music client &#8594;</a> <span class="hint">{escape(url)}</span></div>')
 
@@ -2560,9 +2600,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/browse" and m == "GET":
                 return self._json(200, scanner.browse(self.app.browse_root(), p.get("path", "")))
             if path == "/api/settings" and m == "GET":
-                return self._json(200, self.app.settings_doc())
+                return self._json(200, self.app.settings_doc(self._settings_auto()))
             if path == "/api/settings" and m == "PUT":
-                return self._json(200, self.app.put_settings(body, user))
+                return self._json(200, self.app.put_settings(body, user, self._settings_auto()))
             if path == "/api/scan" and m == "GET":     # the web UI's progress poll, works with /rest/ off
                 return self._json(200, {"scanStatus": self.app.scan_status()["scanStatus"]})
             if path == "/api/scan" and m == "POST":
@@ -2634,6 +2674,14 @@ class Handler(BaseHTTPRequestHandler):
     def _is_tls(self):
         proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return proto == "https" or hasattr(self.connection, "getpeercert")
+
+    def _scheme(self):
+        return "https" if self._is_tls() else "http"
+
+    def _settings_auto(self):
+        """What the "automatic" settings resolve to for this request (the settings page placeholder)."""
+        url = "/" if self.url_prefix() else derived_client_url(self._scheme(), self.headers.get("Host"))
+        return {"ui.client_url": url}
 
     def _session_cookie(self, value, max_age):
         parts = [f"{SESSION_COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/", f"Max-Age={int(max_age)}"]
@@ -2713,7 +2761,8 @@ class Handler(BaseHTTPRequestHandler):
     def _ui(self):
         prefix = self.url_prefix()
         data = (ui_html().replace(b"<!--base-->", base_script(prefix).encode("utf-8"))
-                .replace(b"<!--client-link-->", client_link_html(self.app, prefix).encode("utf-8")))
+                .replace(b"<!--client-link-->", client_link_html(self.app, prefix, self._scheme(),
+                                                                 self.headers.get("Host") or "").encode("utf-8")))
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))

@@ -21,6 +21,7 @@ import neon_core  # noqa: E402
 from test_onboarding import HttpBase, cred  # noqa: E402
 from test_profile import PNG, b64  # noqa: E402
 
+PINNED = "https://music.example/"
 HOSTILE = ['/core"*/<script>', "//evil.example", "../../x", "http://evil.example",
            "/core/../evil.example", "/core evil.example", "/" + "a" * 64, "/..", "/core/x"]
 
@@ -30,6 +31,7 @@ class PrefixBase(HttpBase):
         super().setUp()
         self.add_user("boss", "boss-password", admin=True)
         self.add_user("kid", "kid-password-1")
+        self.app.put_settings({"ui.client_url": PINNED}, {"username": "boss"})   # a configured link
 
     def hcall(self, method, path, prefix=None, body=None, q=None):
         url = self.base + path + ("?" + urllib.parse.urlencode(q) if q else "")
@@ -86,7 +88,7 @@ class TestWithPrefix(PrefixBase):
     def test_client_link_is_site_root(self):
         html = self.page("/core")
         self.assertIn('<a href="/" rel="noopener noreferrer">', html)
-        self.assertNotIn(f'<a href="{neon_core.DEFAULT_CLIENT_URL}"', html)
+        self.assertNotIn(f'<a href="{PINNED}"', html)
 
     def test_avatar_url_is_prefixed(self):
         self.assertEqual(self.profile("/core")["avatarUrl"], "")      # no avatar: nothing to prefix
@@ -109,11 +111,26 @@ class TestWithPrefix(PrefixBase):
         self.assertTrue(json.loads(raw)["avatarUrl"].startswith("/core/api/avatar/"))
 
 
+class TestClientLinkAuto(PrefixBase):
+    """ui.client_url unset = automatic; with a prefix the link stays "/"."""
+    def setUp(self):
+        super().setUp()
+        self.app.put_settings({"ui.client_url": ""}, {"username": "boss"})
+
+    def test_prefix_still_site_root_when_unset(self):
+        html = self.page("/core")
+        self.assertIn('<a href="/" rel="noopener noreferrer">', html)
+
+    def test_off_hides_link_even_with_prefix(self):
+        self.app.put_settings({"ui.client_url": "off"}, {"username": "boss"})
+        self.assertNotIn('id="clientLink"', self.page("/core"))
+
+
 class TestNoPrefixRegression(PrefixBase):
     def test_page_base_is_empty(self):
         html = self.page()
         self.assertIn('<script>window.NEON_BASE = "";</script>', html)
-        self.assertIn(f'<a href="{neon_core.DEFAULT_CLIENT_URL}"', html)   # configured absolute link kept
+        self.assertIn(f'<a href="{PINNED}"', html)   # configured absolute link kept
 
     def test_avatar_url_unchanged(self):
         self.give_avatar()
@@ -127,7 +144,7 @@ class TestHostilePrefix(PrefixBase):
             html = self.page(bad)
             self.assertIn('<script>window.NEON_BASE = "";</script>', html, bad)
             self.assertNotIn("evil.example", html, bad)
-            self.assertIn(f'<a href="{neon_core.DEFAULT_CLIENT_URL}"', html, bad)
+            self.assertIn(f'<a href="{PINNED}"', html, bad)
             doc = self.profile(bad)
             self.assertTrue(doc["avatarUrl"].startswith("/api/avatar/kid?v="), (bad, doc["avatarUrl"]))
             self.assertNotIn("evil.example", json.dumps(doc), bad)
