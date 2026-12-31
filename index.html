@@ -1546,6 +1546,12 @@ body:not(.has-track) #lyrics-panel { display: none; }
   color: var(--primary);
   outline: none;
 }
+.track-ctx-menu button.ctx-danger { color: var(--secondary); }
+.track-ctx-menu button.ctx-danger:hover, .track-ctx-menu button.ctx-danger:focus-visible {
+  background: rgba(255,0,170,0.08);
+  border-left-color: var(--secondary);
+  color: var(--secondary);
+}
 
 /* ── Mobile Hamburger ── */
 #hamburger {
@@ -2523,7 +2529,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '35';
+const NEONTUNE_BUILD = '36';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -3238,12 +3244,15 @@ async function openAlbum(albumId) {
 /* ── Admin: delete track ── */
 // Only shown to admins; the neontune-admin service re-checks admin
 // rights against the server with the caller's session cookie before touching any file.
-async function deleteTrack(song, btn) {
+// deleteTrackFile is the one delete path (row 🗑 button and the track context menu):
+// checks, confirm, POST, toast. It never touches the DOM; callers remove their own row.
+// onStart runs after the confirm, just before the request (the row button greys out).
+async function deleteTrackFile(song, onStart) {
   if (!state.isAdmin) return false;
   if (!song || !song.id || !song.path) { toast('Cannot delete: no file path', 'error'); return false; }
   if (!confirm('Delete "' + song.title + '" by ' + song.artist + '?\n\n' +
                'This removes the file from the server. This cannot be undone.')) return false;
-  btn.disabled = true; btn.textContent = '…';
+  if (onStart) onStart();
   try {
     const res = await fetch('/admin-api/api/delete', {
       method: 'POST',
@@ -3256,14 +3265,40 @@ async function deleteTrack(song, btn) {
                       data.error || ('HTTP ' + res.status));
     }
     toast('Deleted: ' + song.title, 'success');
-    const row = btn.closest('.track-row');
-    if (row) row.remove();
     return true;
   } catch (e) {
     toast('Delete failed: ' + e.message, 'error');
-    btn.disabled = false; btn.textContent = '🗑';
     return false;
   }
+}
+// Row 🗑 button: grey the button while the request runs, drop its row on success
+async function deleteTrack(song, btn) {
+  const ok = await deleteTrackFile(song, () => { btn.disabled = true; btn.textContent = '…'; });
+  if (ok) {
+    const row = btn.closest('.track-row');
+    if (row) row.remove();
+  } else if (btn.disabled) {
+    btn.disabled = false; btn.textContent = '🗑';
+  }
+  return ok;
+}
+// Track context menu: same delete, then drop the row the menu was opened on (if any;
+// song cards carry none) and keep the album view's "N tracks" tag and the search list
+// (row.__onDeleted, set by renderTrackList) in step. The menu is already closed here.
+async function deleteTrackFromMenu(song, row) {
+  if (!(await deleteTrackFile(song))) return false;
+  if (row && row.isConnected) {
+    const inAlbum = !!row.closest('#album-tracklist');
+    const onDeleted = row.__onDeleted;
+    row.remove();
+    if (inAlbum) {
+      const countTag = $('album-detail').querySelector('.meta-tag.primary');
+      const left = $('album-tracklist').querySelectorAll('.track-row').length;
+      if (countTag) countTag.textContent = left + ' tracks';
+    }
+    if (onDeleted) onDeleted(song);
+  }
+  return true;
 }
 
 /* ── Quarantine ──
@@ -4492,6 +4527,7 @@ function renderTrackList(container, list, emptyText, opts) {
   syncStarButtons();
   container.querySelectorAll('.track-row').forEach(row => {
     row.__song = list[parseInt(row.dataset.songIndex)]; // read by the track context menu
+    if (opts && opts.onDeleted) row.__onDeleted = opts.onDeleted; // menu "Delete file" too
     row.addEventListener('click', function(e) {
       const star = e.target.closest('.track-star-btn');
       if (star) { toggleStar(star.dataset.id); return; }
@@ -4810,7 +4846,7 @@ function playQuickListTrack(song) {
   playCurrent();
 }
 
-/* ── Track context menu: Play next / Add to queue / Quick list (library) / Quick list (Deezer) ──
+/* ── Track context menu: Play next / Add to queue / Quick list (library) / Quick list (Deezer) / Delete file (admin) ──
    Library track rows get it: each library renderer sets row.__song on the rows it
    builds. Remote rows (Soulseek results, Deezer previews) never do, so they keep the
    browser's own menu and never touch the queue. Cover-art cards (renderAlbumCards) get
@@ -4878,7 +4914,7 @@ function cardSong(id) {
   return null;
 }
 let _trackCtxMenu = null;
-let _trackCtxTarget = null; // { song } for a track, or { albumId } for an album card
+let _trackCtxTarget = null; // { song, row } for a track row, { song } for a song card, or { albumId } for an album card
 function trackCtxMenu() {
   if (_trackCtxMenu) return _trackCtxMenu;
   const m = document.createElement('div');
@@ -4889,7 +4925,9 @@ function trackCtxMenu() {
     + '<button type="button" role="menuitem" data-act="queue">Add to queue</button>'
     + '<div class="ctx-sep" role="separator" data-sep="quick"></div>'
     + '<button type="button" role="menuitem" data-act="quick" title="List similar-sounding tracks from your library (nothing plays until you click one)">Quick list</button>'
-    + '<button type="button" role="menuitem" data-act="quick-deezer" title="List similar tracks on Deezer (30-second previews), with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>';
+    + '<button type="button" role="menuitem" data-act="quick-deezer" title="List similar tracks on Deezer (30-second previews), with DL for the ones you do not have">Quick list \u2014 find on Deezer</button>'
+    + '<div class="ctx-sep" role="separator" data-sep="danger"></div>'
+    + '<button type="button" role="menuitem" data-act="delete" class="ctx-danger" title="Remove this file from the server (admin)">Delete file</button>';
   m.addEventListener('click', e => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
@@ -4903,6 +4941,11 @@ function trackCtxMenu() {
     }
     if (btn.dataset.act === 'quick-deezer') {
       if (target.song) quickList(target.song); // opens a list; plays nothing
+      return;
+    }
+    if (btn.dataset.act === 'delete') {
+      // Menu already closed: works from the captured target alone; plays nothing
+      if (target.song) deleteTrackFromMenu(target.song, target.row || null);
       return;
     }
     const next = btn.dataset.act === 'next';
@@ -4925,6 +4968,11 @@ function openTrackCtxMenu(target, x, y) {
   m.querySelector('[data-act="quick"]').hidden = !target.song;
   m.querySelector('[data-act="quick-deezer"]').hidden = !target.song;
   m.querySelector('[data-sep="quick"]').hidden = !target.song;
+  // Delete file: admins only, and only when deleteTrackFile's own precondition holds
+  // (never on album cards). The admin service re-checks admin rights server-side.
+  const canDelete = !!(state.isAdmin && target.song && target.song.id && target.song.path);
+  m.querySelector('[data-act="delete"]').hidden = !canDelete;
+  m.querySelector('[data-sep="danger"]').hidden = !canDelete;
   m.style.left = '0px'; m.style.top = '0px';
   m.hidden = false;
   const w = m.offsetWidth, h = m.offsetHeight;
@@ -4940,7 +4988,7 @@ document.addEventListener('contextmenu', e => {
   if (!e.target.closest) { closeTrackCtxMenu(); return; }
   let target = null;
   const row = e.target.closest('.track-row');
-  if (row && row.__song) target = { song: row.__song };
+  if (row && row.__song) target = { song: row.__song, row };
   else {
     const card = e.target.closest('.album-card');
     const id = card && card.dataset.id;
