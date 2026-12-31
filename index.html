@@ -2561,7 +2561,7 @@ switchView = function(name) {
 
 /* ── Build marker ── bump with VERSION in sw.js on every deploy. Shown in the
    sidebar footer and on <html data-build>, so a stale client is visible. */
-const NEONTUNE_BUILD = '37';
+const NEONTUNE_BUILD = '38';
 document.documentElement.dataset.build = NEONTUNE_BUILD;
 $('nav-build').textContent = 'build ' + NEONTUNE_BUILD;
 
@@ -2926,21 +2926,7 @@ async function refreshLibrary() {
         if (scan && !scan.scanning) break;
       } catch (e) { /* retry */ }
     }
-    // Reload all data
-    await loadAlbums();
-    await loadArtists();
-    await loadMostPlayed();
-    await loadFavorites();
-    await loadRecentlyAdded();
-    await loadPlaylists();
-    renderHome();
-    renderAlbumGrid();
-    renderArtistIndex();
-    renderMostPlayedGrid();
-    renderFavoritesGrid();
-    renderRecentlyAddedGrid();
-    renderLatestArtists();
-    renderPlaylistGrid();
+    await reloadLibraryViews();
     toast('Library refreshed (' + (state.albums.length) + ' albums)', 'success');
   } catch (e) { toast('Refresh failed: ' + e.message, 'error'); }
   finally {
@@ -2949,6 +2935,24 @@ async function refreshLibrary() {
   }
 }
 $('nav-refresh').addEventListener('click', refreshLibrary);
+// Reload every list the app keeps in memory and re-render it (no scan; refreshLibrary and the
+// post-delete refresh both use this)
+async function reloadLibraryViews() {
+  await loadAlbums();
+  await loadArtists();
+  await loadMostPlayed();
+  await loadFavorites();
+  await loadRecentlyAdded();
+  await loadPlaylists();
+  renderHome();
+  renderAlbumGrid();
+  renderArtistIndex();
+  renderMostPlayedGrid();
+  renderFavoritesGrid();
+  renderRecentlyAddedGrid();
+  renderLatestArtists();
+  renderPlaylistGrid();
+}
 
 /* ── Load Data ── */
 async function loadAlbums() {
@@ -3212,7 +3216,8 @@ async function openArtist(artistId) {
 }
 
 /* ── Album Detail ── */
-async function openAlbum(albumId) {
+// quiet: on failure return false without a toast (the post-delete refresh handles a gone album itself)
+async function openAlbum(albumId, quiet) {
   state.albumDetailId = albumId;
   try {
     const data = await navFetch('getAlbum?id=' + albumId);
@@ -3256,8 +3261,10 @@ async function openAlbum(albumId) {
     });
     if (state.currentView !== 'album-detail') state.albumBackView = state.currentView;
     switchView('album-detail');
+    return true;
   } catch (e) {
-    toast('Failed to load album: ' + e.message, 'error');
+    if (!quiet) toast('Failed to load album: ' + e.message, 'error');
+    return false;
   }
 }
 
@@ -5117,8 +5124,9 @@ async function tiDelete() {
   for (const k of ['searchSongs', 'recentlyAdded', 'mostPlayed']) {
     if (Array.isArray(state[k])) state[k] = state[k].filter(s => s.id !== song.id);
   }
+  const inAlbum = !!(row && row.isConnected && row.closest('#album-tracklist'));
+  const albumId = song.albumId || (inAlbum ? state.albumDetailId : null);
   if (row && row.isConnected) {
-    const inAlbum = !!row.closest('#album-tracklist');
     row.remove();
     if (inAlbum) {
       const countTag = $('album-detail').querySelector('.meta-tag.primary');
@@ -5126,6 +5134,26 @@ async function tiDelete() {
       if (countTag) countTag.textContent = left + ' tracks';
     }
   }
+  afterTrackDeleted(song, albumId);   // not awaited: it finishes whichever view the user moves to
+}
+// The pruning above fixes the view in front of the user; this fixes everything behind it. The
+// server lists the track until its folder watcher marks the row missing (a moment after the file
+// goes), so wait for getSong to report it gone (bounded), then drop the service worker's cached
+// /rest/ responses (it falls back to them) and reload every list. If the user is looking at the
+// track's album, re-open it; when the delete emptied it, the server reports it gone: show the grid.
+async function afterTrackDeleted(song, albumId) {
+  try {
+    for (let i = 0; i < 15; i++) {
+      try { await navFetch('getSong?id=' + encodeURIComponent(song.id)); }
+      catch (e) { if (e.code === 70) break; }   // 70 = not found: the server has dropped it
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    await clearUserApiCache();
+    await reloadLibraryViews();
+    if (albumId && state.currentView === 'album-detail' && state.albumDetailId === albumId) {
+      if (!await openAlbum(albumId, true) && state.currentView === 'album-detail') switchView('albums');
+    }
+  } catch (e) { console.error('afterTrackDeleted', e); }
 }
 $('ti-close').addEventListener('click', closeTrackInfo);
 $('ti-delete').addEventListener('click', tiDelete);
