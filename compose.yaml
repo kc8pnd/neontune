@@ -21,8 +21,10 @@ services:
     image: ghcr.io/kc8pnd/neontune-admin:latest
     container_name: neontune-admin
     restart: unless-stopped
-    ports:
-      - "9099:9099"
+    # No host port: reachable only on this stack's network, by neontune's nginx
+    # (http://neontune-admin:9099), like neontune-deezer.
+    expose:
+      - "9099"
     volumes:
       - /mnt/music/media:/music:rw
 
@@ -63,9 +65,10 @@ services:
     image: ghcr.io/kc8pnd/neontune-fp-gate:latest
     container_name: neontune-fp-gate
     restart: unless-stopped
-    # Quarantine list + actions API, proxied by neontune's nginx at /fp-api/
-    ports:
-      - "9092:9092"
+    # Quarantine list + actions API, proxied by neontune's nginx at /fp-api/. No host port: nginx
+    # and neon-core reach it by name on this stack's network (http://neontune-fp-gate:9092).
+    expose:
+      - "9092"
     environment:
       FP_STAGING: /staging
       FP_LIBRARY: /music
@@ -100,8 +103,9 @@ services:
     image: ghcr.io/kc8pnd/neontune-jamendo:latest
     container_name: neontune-jamendo
     restart: unless-stopped
-    ports:
-      - "9093:9093"
+    # No host port: reached by nginx as http://neontune-jamendo:9093 on this stack's network.
+    expose:
+      - "9093"
     environment:
       NEONTUNE_JAMENDO_DATA: /data
     volumes:
@@ -110,18 +114,25 @@ services:
   # Essentia analysis sidecar (essentia_api.py): BPM, key, Discogs styles and the 1280-d
   # style embedding per track, for Neon-Core's similarity endpoints. Neon-Core calls
   # POST /analyze from its background analysis pass (~10 s/track, one at a time);
-  # nginx exposes only GET /essentia-api/health and /status. The models are baked into
-  # the image at build time, so no model cache volume is needed. The library mount must
+  # nginx passes only GET /essentia-api/health and /status (the latter needs the token, so a
+  # browser gets 403). The models are baked into the image at build time, so no model cache
+  # volume is needed. The library mount must
   # use the SAME container path as neon-core's (/music): the Core sends its own absolute
-  # paths, and anything outside ESSENTIA_LIBRARY_ROOTS is refused.
+  # paths, and anything outside ESSENTIA_LIBRARY_ROOTS is refused. /status and /analyze need
+  # X-Neon-Internal = NEON_INTERNAL_TOKEN (the Core sends it); unset here = both answer 503 and the
+  # tempo/style analysis stops. No host port: neon-core and nginx reach it by name on this network
+  # (http://neontune-essentia:9094).
   neontune-essentia:
     image: ghcr.io/kc8pnd/neontune-essentia:latest
     container_name: neontune-essentia
     restart: unless-stopped
-    ports:
-      - "9094:9094"
+    expose:
+      - "9094"
     environment:
       ESSENTIA_LIBRARY_ROOTS: /music
+    # NEON_INTERNAL_TOKEN: the same file, and the same relative-path reason, as neon-core and the gate.
+    env_file:
+      - ./neon-core/internal.env
     volumes:
       - /mnt/music/media:/music:ro
 
@@ -130,9 +141,8 @@ services:
   # listens on 4533; only the host side varies. The host port defaults to
   # 4533, the live port, so a stack with NEON_CORE_PORT unset serves the
   # live server. To run a second instance side by side, set
-  # NEON_CORE_PORT=4534 explicitly. nginx (/rest/, /neon-api/), the
-  # sidecars (env var NAVIDROME_URL, name kept for compatibility) and the
-  # clients all point at 172.16.16.246:4533.
+  # NEON_CORE_PORT=4534 explicitly. nginx (/rest/, /neon-api/, /core/) reaches
+  # it by name (http://neon-core:4533); LAN clients use the published host port.
   neon-core:
     image: ghcr.io/kc8pnd/neon-core:latest
     container_name: neon-core
@@ -153,15 +163,15 @@ services:
       NEON_CORE_PASSWORD_KEY: "${NEON_CORE_PASSWORD_KEY:-}"
       # neontune-essentia (above). Empty = the tempo/style/embedding analysis is off and
       # getSimilarSongs2 / getSonicSimilarTracks have nothing to rank.
-      NEON_CORE_ESSENTIA_URL: "${NEON_CORE_ESSENTIA_URL:-http://172.16.16.246:9094}"
+      NEON_CORE_ESSENTIA_URL: "${NEON_CORE_ESSENTIA_URL:-http://neontune-essentia:9094}"
       # neontune-fp-gate: asked (with the caller's session) which tracks have a waveform for
       # /api/processing, and (with NEON_INTERNAL_TOKEN) for the ingest pass's verdict + waveform
-      NEON_CORE_FP_GATE_URL: "${NEON_CORE_FP_GATE_URL:-http://172.16.16.246:9092}"
+      NEON_CORE_FP_GATE_URL: "${NEON_CORE_FP_GATE_URL:-http://neontune-fp-gate:9092}"
       # ingest.* (ingest.path /incoming, ingest.settle_seconds 120, ingest.poll_seconds 30,
       # ingest.quarantine_path /incoming/.quarantine, ingest.destination = the library root) are
       # Neon-Core settings stored in its DB, edited on its settings page; the defaults fit these mounts.
-    # NEON_INTERNAL_TOKEN (shared with neontune-fp-gate) comes from this file, never from this compose
-    # body. Relative for the same reason as the gate's: the compose client resolves env_file, and
+    # NEON_INTERNAL_TOKEN (shared with neontune-fp-gate and neontune-essentia) comes from this file,
+    # never from this compose body. Relative for the same reason as the gate's: the compose client resolves env_file, and
     # Dockhand cannot see absolute host paths. See ./neon-internal.env.example.
     env_file:
       - ./neon-core/internal.env

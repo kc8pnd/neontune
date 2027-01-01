@@ -13,6 +13,7 @@ import secrets
 import sys
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import neon_core  # noqa: E402
+import soulseek  # noqa: E402
 from neon_core import ApiError  # noqa: E402
 from test_auth import SessionBase  # noqa: E402
 
@@ -167,6 +169,11 @@ class StubSlskd:
 class TestBroker(SessionBase):
     def setUp(self):
         super().setUp()
+        # The stub can only listen on loopback here, which soulseek._base refuses in production
+        # (TestBaseUrl covers that rule unpatched); these tests exercise everything after it.
+        patcher = mock.patch.object(soulseek, "_local_host", lambda host: False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.user, self.pw = "u-" + secrets.token_hex(4), rnd()
         self.slskd = StubSlskd(self.user, self.pw)
         self.cookie = self.login("dad", "dad-password")[0]
@@ -286,7 +293,10 @@ class TestBroker(SessionBase):
     def test_settings_change_drops_the_token(self):
         self.configure()
         self.api("POST", "/api/soulseek/connect", {})
-        self.api("PUT", "/api/settings", {"soulseek.server": self.slskd.url + "/"})
+        # a new address needs its credential again in the same save (TestSecretFollowsAddress)
+        st, raw = self.api("PUT", "/api/settings", {"soulseek.server": self.slskd.url + "/",
+                                                    "soulseek.password": self.pw})
+        self.assertEqual(st, 200, raw)
         self.assertFalse(json.loads(self.api("GET", "/api/soulseek")[1])["connected"])
 
     def test_unreachable_slskd_is_a_clean_502(self):

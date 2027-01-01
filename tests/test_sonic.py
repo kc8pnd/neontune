@@ -199,6 +199,41 @@ class TestParseAndClient(unittest.TestCase):
         with self.assertRaises(scanner.SonicUnavailable):
             scanner.essentia_analyze("/m/ok.mp3", url="")
 
+    def test_http_client_sends_internal_token(self):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(self.headers.get("X-Neon-Internal"))
+                ok = self.headers.get("X-Neon-Internal") == "tok-" + "9" * 16
+                code, doc = (200, sidecar_reply("ok")) if ok else (403, {"status": "error", "error": "invalid"})
+                data = json.dumps(doc).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = "http://127.0.0.1:%d" % srv.server_address[1]
+        try:
+            self.assertEqual(scanner.essentia_analyze("/m/ok.mp3", url=url, token="tok-" + "9" * 16)
+                             ["musical_key"], "A minor")
+            # a refused token is a configuration problem, not this track's failure: the pass
+            # stops (SonicUnavailable) instead of marking every track as failed
+            with self.assertRaises(scanner.SonicUnavailable):
+                scanner.essentia_analyze("/m/ok.mp3", url=url, token="wrong")
+            with self.assertRaises(scanner.SonicUnavailable):
+                scanner.essentia_analyze("/m/ok.mp3", url=url, token="")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(seen, ["tok-" + "9" * 16, "wrong", None])
+        self.assertEqual(scanner.INTERNAL_HEADER, "X-Neon-Internal")
+
 
 class TestSongExtension(SonicBase):
     def test_song_carries_bpm_and_styles(self):

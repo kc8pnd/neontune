@@ -22,6 +22,10 @@ files, so nothing else is opened. The models are baked into the image at build t
 (`python3 essentia_api.py --fetch-models DIR`) and loaded ONCE at process start; analyses run one
 at a time (TensorFlow sessions are not shared across threads here, and the box has other work).
 
+Auth: /status and /analyze need X-Neon-Internal equal to NEON_INTERNAL_TOKEN (the same shared
+secret and rule as the fp-gate: at least 16 characters, no default; unset or shorter = both routes
+answer 503, a wrong value 403). Neon-Core sends it. /health stays open.
+
 Config by environment:
   ESSENTIA_API_PORT       listen port                    (default 9094)
   ESSENTIA_LIBRARY_ROOTS  allowed roots, ':'-separated    (default /music) — must mirror the paths
@@ -29,8 +33,10 @@ Config by environment:
   ESSENTIA_MODELS         model directory                (default /models)
   ESSENTIA_MAX_SECONDS    analyse at most this much audio per track (default 900; longer files
                           are analysed from the start, so a 2-hour mix cannot pin the CPU for long)
+  NEON_INTERNAL_TOKEN     shared secret with Neon-Core (see Auth above)
 """
 import base64
+import hmac
 import json
 import os
 import sys
@@ -44,6 +50,9 @@ ROOTS = [r for r in (os.environ.get("ESSENTIA_LIBRARY_ROOTS") or "/music").split
 MODELS_DIR = os.environ.get("ESSENTIA_MODELS") or "/models"
 MAX_SECONDS = float(os.environ.get("ESSENTIA_MAX_SECONDS") or "900")
 MAX_BODY = 64 * 1024
+INTERNAL_HEADER = "X-Neon-Internal"       # same header, token and minimum as fp_gate.py
+INTERNAL_TOKEN_MIN = 16
+INTERNAL_TOKEN = (os.environ.get("NEON_INTERNAL_TOKEN") or "").strip()
 VERSION = 1
 TOP_STYLES = 5
 
@@ -266,18 +275,39 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log("%s %s" % (self.address_string(), fmt % args))
 
+    def _internal_ok(self):
+        """fp_gate.internal_auth's token rule (no session alternative here): NEON_INTERNAL_TOKEN
+        must be set (>= 16 chars) or the route answers 503 — never an open fallback, no default;
+        X-Neon-Internal must equal it (constant-time) or 403. False = already answered (and the
+        connection closed: a refused POST's body is never read)."""
+        token = INTERNAL_TOKEN
+        if not token or len(token) < INTERNAL_TOKEN_MIN:
+            self.close_connection = True
+            self._error(503, "NEON_INTERNAL_TOKEN is not set on neontune-essentia (or is shorter than "
+                             "%d characters): /status and /analyze are disabled" % INTERNAL_TOKEN_MIN)
+            return False
+        sent = self.headers.get(INTERNAL_HEADER)
+        if sent is None or not hmac.compare_digest(sent.strip().encode("utf-8"), token.encode("utf-8")):
+            self.close_connection = True
+            self._error(403, "invalid or missing %s token" % INTERNAL_HEADER)
+            return False
+        return True
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/health":
             self._send(200, {"status": "ok", "models": _models is not None})
         elif path == "/status":
-            self._send(200, status_doc())
+            if self._internal_ok():
+                self._send(200, status_doc())
         else:
             self._error(404, "not found")
 
     def do_POST(self):
         if self.path.split("?", 1)[0] != "/analyze":
             self._error(404, "not found")
+            return
+        if not self._internal_ok():
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

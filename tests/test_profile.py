@@ -78,7 +78,8 @@ class TestProfileApi(ProfileBase):
 
     def test_put_profile_name_email_prefs(self):
         st, doc = self.kid("PUT", "/api/profile", {"name": "  Kiddo ", "email": "kid@example.org",
-                                                   "prefs": {"max_bitrate": 192, "replaygain": False}})
+                                                   "prefs": {"max_bitrate": 192, "replaygain": False},
+                                                   "currentPassword": "kid-password-1"})
         self.assertEqual(st, 200, doc)
         self.assertEqual((doc["name"], doc["email"]), ("Kiddo", "kid@example.org"))
         self.assertEqual(doc["prefs"], {"max_bitrate": 192, "replaygain": False, "private_listening": False})
@@ -86,7 +87,7 @@ class TestProfileApi(ProfileBase):
         st, doc = self.kid("PUT", "/api/profile", {"prefs": {"private_listening": True}})
         self.assertEqual(doc["prefs"], {"max_bitrate": 192, "replaygain": False, "private_listening": True})
         self.assertEqual(doc["name"], "Kiddo")
-        st, doc = self.kid("PUT", "/api/profile", {"email": ""})
+        st, doc = self.kid("PUT", "/api/profile", {"email": "", "currentPassword": "kid-password-1"})
         self.assertEqual((st, doc["email"]), (200, ""))
         # only the caller's own row changed
         st, boss = self.as_("boss", "boss-password", "GET", "/api/profile")

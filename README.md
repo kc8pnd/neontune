@@ -93,7 +93,7 @@ Admins see a 🗑 button on each track in an album's tracklist and in the **Trac
 
 Admin status comes from the server at every sign-in and is never saved in the browser. The delete service checks it again against the server (admin-only `getScanStatus`) with the user's own session cookie before it touches any file, and refuses any path outside the music folder. The same holds for the quarantine actions and the Deezer ARL update.
 
-Deleting needs a second container, `neontune-admin` (`admin_api.py`, Python standard library only), listening on port 9099 with the music library mounted read-write at `/music`. The neontune nginx forwards `/admin-api/` to it (`http://172.16.16.246:9099/`, see `cyberpunk.conf`).
+Deleting needs a second container, `neontune-admin` (`admin_api.py`, Python standard library only), listening on port 9099 with the music library mounted read-write at `/music`. The neontune nginx forwards `/admin-api/` to it by container name on the compose network (`http://neontune-admin:9099/`, see `cyberpunk.conf`); the port is not published on the host.
 
 ```bash
 docker build -t neontune-admin:latest -f admin_api.Dockerfile .

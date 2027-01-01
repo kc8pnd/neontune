@@ -233,6 +233,7 @@ input[type=email], input[type=number] { width: 100%; padding: 9px 10px; backgrou
       <div class="msg" id="pfAvMsg"></div>
       <label for="pfName">Display name</label><input type="text" id="pfName" maxlength="128" autocomplete="name">
       <label for="pfEmail">Email</label><input type="email" id="pfEmail" maxlength="254" autocomplete="email">
+      <label for="pfEmailPw">Current password (only needed to change the email)</label><input type="password" id="pfEmailPw" autocomplete="current-password">
       <h3>Preferences</h3>
       <div class="row"><div class="what"><div class="name">Maximum streaming bitrate</div>
         <div class="desc">kbps the player asks for; 0 = original quality.  Default: 0.</div></div>
@@ -483,9 +484,17 @@ $('pfSave').onclick = async () => {
   if (email && (!email.includes('@') || email.length > 254)) return msg('pfMsg', 'Enter a valid email address, or leave it empty.');
   const br = Number($('pfMaxBr').value || 0);
   if (!Number.isInteger(br) || br < 0 || br > 3000) return msg('pfMsg', 'Maximum bitrate must be a whole number from 0 to 3000.');
+  const body = { name: $('pfName').value.trim(), email: email,
+    prefs: { max_bitrate: br, replaygain: $('pfRg').value === 'true', private_listening: $('pfPriv').value === 'true' } };
+  // reset codes go to this address, so the server asks for the password when it changes
+  if (email !== ((profileDoc && profileDoc.email) || '')) {
+    const cur = $('pfEmailPw').value;
+    if (!cur) return msg('pfMsg', 'Enter your current password to change the email address.');
+    body.currentPassword = cur;
+  }
   try {
-    const d = await api('PUT', '/api/profile', { name: $('pfName').value.trim(), email: email,
-      prefs: { max_bitrate: br, replaygain: $('pfRg').value === 'true', private_listening: $('pfPriv').value === 'true' } });
+    const d = await api('PUT', '/api/profile', body);
+    $('pfEmailPw').value = '';
     profileDoc = d; renderAvatar(d); msg('pfMsg', 'Profile saved.', true);
   } catch (e) { msg('pfMsg', e.message); }
 };

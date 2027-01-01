@@ -53,6 +53,9 @@ class TestEssentiaApi(unittest.TestCase):
         essentia_api.ROOTS = [cls.root]
         cls.models = StubModels()
         essentia_api._models = cls.models
+        cls._token = essentia_api.INTERNAL_TOKEN
+        cls.token = "tok-" + os.urandom(12).hex()          # made at run time, >= 16 chars
+        essentia_api.INTERNAL_TOKEN = cls.token
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), essentia_api.Handler)
         cls.srv.daemon_threads = True
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -64,12 +67,17 @@ class TestEssentiaApi(unittest.TestCase):
         cls.srv.server_close()
         essentia_api.ROOTS = cls._roots
         essentia_api._models = None
+        essentia_api.INTERNAL_TOKEN = cls._token
         cls.tmp.cleanup()
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, token=True):
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if token is True:
+            headers["X-Neon-Internal"] = self.token
+        elif token:
+            headers["X-Neon-Internal"] = token
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read())
@@ -120,6 +128,47 @@ class TestEssentiaApi(unittest.TestCase):
             self.assertEqual(st, 503)
         finally:
             essentia_api._models = self.models
+
+
+    # ── auth: fp_gate's X-Neon-Internal rule ────────────────────────────────────────────────
+    def test_analyze_and_status_refuse_without_or_with_wrong_token(self):
+        before = len(self.models.calls)
+        song = {"path": os.path.join(self.root, "a/song.mp3")}
+        for token in (None, "", "wrong-token-value-123", self.token + "x", self.token[:-1]):
+            st, d = self.call("POST", "/analyze", song, token=token or False)
+            self.assertEqual((st, d["status"]), (403, "error"), token)
+            st, d = self.call("GET", "/status", token=token or False)
+            self.assertEqual((st, d["status"]), (403, "error"), token)
+        self.assertEqual(len(self.models.calls), before)              # nothing was analysed
+        self.assertEqual(self.call("GET", "/health", token=False)[0], 200)   # health stays open
+
+    def test_unset_or_short_token_is_503_never_open(self):
+        saved = essentia_api.INTERNAL_TOKEN
+        try:
+            for configured in ("", "short-15-chars!"):
+                essentia_api.INTERNAL_TOKEN = configured
+                for sent in (False, configured or False):
+                    st, d = self.call("POST", "/analyze", {"path": os.path.join(self.root, "a/song.mp3")},
+                                      token=sent)
+                    self.assertEqual(st, 503, (configured, sent))
+                    self.assertIn("NEON_INTERNAL_TOKEN", d["error"])
+                    self.assertEqual(self.call("GET", "/status", token=sent)[0], 503)
+        finally:
+            essentia_api.INTERNAL_TOKEN = saved
+
+    def test_no_default_token(self):
+        import importlib
+        env = dict(os.environ)
+        os.environ.pop("NEON_INTERNAL_TOKEN", None)
+        try:
+            fresh = importlib.reload(essentia_api)
+            self.assertEqual(fresh.INTERNAL_TOKEN, "")
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+            importlib.reload(essentia_api)
+            essentia_api.ROOTS, essentia_api._models = [self.root], self.models
+            essentia_api.INTERNAL_TOKEN = self.token
 
 
 if __name__ == "__main__":

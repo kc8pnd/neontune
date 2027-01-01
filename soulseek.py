@@ -13,6 +13,7 @@ Restrictions on the pass-through (it must not become an open proxy):
   * every outbound call has a timeout; slskd's error bodies are never passed on (they could echo
     a credential), only "slskd answered HTTP <n>".
 """
+import ipaddress
 import json
 import logging
 import re
@@ -60,10 +61,39 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None          # urllib then raises HTTPError(3xx): reported, never followed
 
 
+def _local_host(host):
+    """True for a loopback / link-local / unspecified literal, or the name localhost: from inside
+    the Core's container none of these is a slskd on the LAN, and link-local includes cloud
+    metadata services (169.254.169.254). A LAN (RFC1918) address stays allowed."""
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        try:                 # shorthand IPv4 the resolver still accepts: 127.1, 2130706433, 0x7f.1
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_link_local or ip.is_unspecified
+
+
 def _base(server):
     u = urlsplit(server)
     if u.scheme not in ("http", "https") or not u.netloc or "@" in u.netloc or u.query or u.fragment:
         raise SoulseekError(503, NOT_CONFIGURED)
+    if u.path not in ("", "/"):
+        raise SoulseekError(503, "soulseek.server must be just the slskd address (scheme, host, "
+                                 "port), without a path")
+    try:
+        host = u.hostname
+    except ValueError:
+        host = None
+    if not host or _local_host(host):
+        raise SoulseekError(503, "soulseek.server must not be a loopback or link-local address: "
+                                 "use the slskd host's LAN address or name")
     return server.rstrip("/")
 
 

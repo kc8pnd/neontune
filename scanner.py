@@ -70,6 +70,9 @@ SAFETY_MIN_RATIO = 0.5   # SPEC §3.2 safety valve, per root
 # neontune-essentia sidecar (essentia_api.py). Unset = the tempo/style pass is off.
 ESSENTIA_URL = os.environ.get("NEON_CORE_ESSENTIA_URL", "").strip().rstrip("/")
 ESSENTIA_TIMEOUT = float(os.environ.get("NEON_CORE_ESSENTIA_TIMEOUT", "900"))
+# the sidecar's /analyze and /status need X-Neon-Internal = NEON_INTERNAL_TOKEN (the fp-gate's secret)
+INTERNAL_HEADER = "X-Neon-Internal"
+ESSENTIA_TOKEN = os.environ.get("NEON_INTERNAL_TOKEN", "").strip()
 EMBED_DIMS = 1280
 SONIC_FIELDS = ("bpm", "musical_key", "style", "danceability", "embedding")   # parse_sonic() keys
 SONIC_UNREACHABLE = "unreachable: "   # sonic_error prefix: retried by every pass, not only full
@@ -587,15 +590,21 @@ def parse_sonic(doc):
             "embedding": emb}
 
 
-def essentia_analyze(path, url=None, timeout=None):
-    """POST {path} to the sidecar's /analyze. Returns parse_sonic(reply).
-    SonicUnavailable: cannot connect, or 502/503/504 (models not loaded, proxy down).
-    ValueError: this track failed (bad file, 4xx/422, timeout reading the reply, bad reply)."""
+def essentia_analyze(path, url=None, timeout=None, token=None):
+    """POST {path} to the sidecar's /analyze with X-Neon-Internal = token (default ESSENTIA_TOKEN).
+    Returns parse_sonic(reply).
+    SonicUnavailable: cannot connect, 401/403 (token missing or wrong: a configuration problem,
+    not this track's), or 502/503/504 (models not loaded, token unset on the sidecar, proxy down).
+    ValueError: this track failed (bad file, other 4xx/422, timeout reading the reply, bad reply)."""
     base = (url if url is not None else ESSENTIA_URL).rstrip("/")
     if not base:
         raise SonicUnavailable("NEON_CORE_ESSENTIA_URL is not set")
+    headers = {"Content-Type": "application/json"}
+    token = ESSENTIA_TOKEN if token is None else token
+    if token:
+        headers[INTERNAL_HEADER] = token
     req = urllib.request.Request(base + "/analyze", data=json.dumps({"path": path}).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout or ESSENTIA_TIMEOUT) as r:
             body = r.read()
@@ -604,7 +613,7 @@ def essentia_analyze(path, url=None, timeout=None):
             msg = json.loads(e.read().decode("utf-8", "replace")).get("error") or e.reason
         except (ValueError, AttributeError, OSError):
             msg = e.reason
-        if e.code in (502, 503, 504):
+        if e.code in (401, 403, 502, 503, 504):
             raise SonicUnavailable(f"HTTP {e.code}: {msg}")
         raise ValueError(f"HTTP {e.code}: {msg}")
     except TimeoutError:

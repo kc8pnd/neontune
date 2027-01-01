@@ -53,16 +53,18 @@ of legacy encrypted passwords). Config by environment:
   AUTH_FAIL_LIMIT / AUTH_FAIL_WINDOW_S                per-(IP, user) throttle (default 5 / 20 s)
   AUTH_ACCOUNT_FAIL_LIMIT / AUTH_ACCOUNT_FAIL_WINDOW_S / AUTH_LOCKOUT_S
                           per-account lockout, any IP (default 10 / 300 s → 60 s)
-  NEON_CORE_ESSENTIA_URL  neontune-essentia sidecar (e.g. http://172.16.16.246:9094) for the tempo/
+  NEON_CORE_ESSENTIA_URL  neontune-essentia sidecar (e.g. http://neontune-essentia:9094) for the tempo/
                           style/embedding analysis; unset = that part of the analysis pass is off
   NEON_CORE_ESSENTIA_TIMEOUT  seconds to wait for one track's analysis (default 900)
-  NEON_CORE_FP_GATE_URL   neontune-fp-gate (default http://172.16.16.246:9092): GET /api/processing
+  NEON_CORE_FP_GATE_URL   neontune-fp-gate (default http://neontune-fp-gate:9092): GET /api/processing
                           asks its /api/status which tracks have a waveform, forwarding the caller's
                           neon_session cookie; the ingest pass calls /api/analyze + /api/index with
                           NEON_INTERNAL_TOKEN. Empty = waveform coverage unknown and ingest waits
   NEON_INTERNAL_TOKEN     shared secret sent as X-Neon-Internal to the fp-gate's /api/analyze and
-                          /api/index (the ingest pass, ingest.py, has no user session). From an env
-                          file, never the compose body; unset = ingest leaves every arrival in place
+                          /api/index (the ingest pass, ingest.py, has no user session) and to
+                          neontune-essentia's /analyze and /status. From an env file, never the
+                          compose body; unset = ingest leaves every arrival in place and the
+                          tempo/style analysis stops (the sidecar answers 503)
   NEONCORE_USERNAME       first-start admin name (default admin)
   NEONCORE_PASSWORD       first-start admin password (only used when the user table is empty)
 """
@@ -853,6 +855,9 @@ INGEST_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("ingest."))
 SOULSEEK_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("soulseek."))
 SMTP_KEYS = tuple(k for k in SETTINGS_SCHEMA if k.startswith("smtp."))
 # Write-only settings: a read returns {"set": bool}, never the value (settings_doc).
+# address setting -> the secrets entered for it, cleared when the address changes (put_settings)
+SECRET_OWNER = {"soulseek.server": ("soulseek.password", "soulseek.api_key"),
+                "smtp.host": ("smtp.password",)}
 SECRET_KEYS = frozenset(k for k, v in SETTINGS_SCHEMA.items() if v["type"] == "secret")
 RESCAN_ON_CHANGE = {"library.paths": False, "library.follow_symlinks": False,
                     "library.ignore_dot_folders": False, "album.pid": True,
@@ -868,7 +873,8 @@ def check_soulseek(c):
         raise ApiError(0, "Soulseek cannot be turned on without soulseek.server (the slskd address)")
     if not c["api_key"] and not (c["username"] and c["password"]):
         raise ApiError(0, "Soulseek cannot be turned on without a credential: set soulseek.api_key, "
-                          "or both soulseek.username and soulseek.password")
+                          "or both soulseek.username and soulseek.password (a stored one is cleared "
+                          "when soulseek.server changes: enter it again with the new address)")
 
 
 def check_smtp(c):
@@ -1227,7 +1233,7 @@ def validate_new_password(pw):
 # ---------------------------------------------------------------------------
 # Processing coverage (GET /api/processing): the fp-gate's waveform index + Essentia's queue
 # ---------------------------------------------------------------------------
-FP_GATE_URL = os.environ.get("NEON_CORE_FP_GATE_URL", "http://172.16.16.246:9092").strip().rstrip("/")
+FP_GATE_URL = os.environ.get("NEON_CORE_FP_GATE_URL", "http://neontune-fp-gate:9092").strip().rstrip("/")
 REMOTE_TIMEOUT_S = 3          # a dead sidecar must not stall the admin view
 GATE_TTL_S = 60               # the gate's path set (~60 KB): a table scroll must not refetch it
 GATE_TTL_CRAWLING_S = 10      # ...but follow a running crawl more closely
@@ -1258,9 +1264,12 @@ class RemoteStatus:
     (unreachable, refused, not configured, or no cookie to forward and nothing cached).
     essentia(): the sidecar's /status, cached ESSENTIA_TTL_S."""
 
-    def __init__(self, gate_url=None, essentia_url=None, fetch=None, clock=time.monotonic):
+    def __init__(self, gate_url=None, essentia_url=None, fetch=None, clock=time.monotonic,
+                 essentia_token=None):
         self.gate_url = FP_GATE_URL if gate_url is None else gate_url
         self.essentia_url = scanner.ESSENTIA_URL if essentia_url is None else essentia_url
+        # the sidecar's /status needs X-Neon-Internal (NEON_INTERNAL_TOKEN), like /analyze
+        self.essentia_token = scanner.ESSENTIA_TOKEN if essentia_token is None else essentia_token
         self.fetch = fetch or _get_json
         self.clock = clock
         self._lock = threading.Lock()
@@ -1297,7 +1306,8 @@ class RemoteStatus:
         with self._lock:
             expires, doc = self._ess
             if self.clock() >= expires:
-                doc = self.fetch(self.essentia_url + "/status")
+                doc = self.fetch(self.essentia_url + "/status",
+                                 {scanner.INTERNAL_HEADER: self.essentia_token} if self.essentia_token else None)
                 self._ess = (self.clock() + (ESSENTIA_TTL_S if doc else REMOTE_FAIL_TTL_S), doc)
         if not doc:
             return {"configured": True, "reachable": False, "queue": None, "busy": None}
@@ -1698,10 +1708,15 @@ class App(LibraryMixin):
                 "isAdmin": bool(r["is_admin"]), "hasAvatar": bool(r["avatar_sha1"]),
                 "avatarUrl": url, "prefs": self.user_prefs(r)}
 
-    def put_profile(self, user, body, prefix=""):
-        """Partial update of name / email / prefs. Validates everything first (all or nothing)."""
+    def put_profile(self, user, body, prefix="", ip=None):
+        """Partial update of name / email / prefs. Validates everything first (all or nothing).
+        Changing the email needs "currentPassword" too: reset codes go to that address, so a
+        borrowed session must not be able to redirect them (same check and throttle as
+        change_own_password). An unchanged email, name and prefs need no password."""
         if not isinstance(body, dict) or not body:
             raise ApiError(0, 'body must be a JSON object with any of "name", "email", "prefs"')
+        body = dict(body)
+        current = body.pop("currentPassword", None)
         unknown = set(body) - {"name", "email", "prefs"}
         if unknown:
             raise ApiError(0, f"unknown profile field(s): {', '.join(sorted(unknown))}")
@@ -1718,6 +1733,15 @@ class App(LibraryMixin):
             email = email.strip()
             if email and ("@" not in email or len(email) > EMAIL_MAX or any(ord(c) < 33 for c in email)):
                 raise ApiError(0, f'email must contain "@" and be at most {EMAIL_MAX} characters, or be ""')
+            row = self._user_row(user["username"])
+            if row is not None and email != (row["email"] or ""):
+                if not isinstance(current, str) or not current:
+                    raise ApiError(50, "currentPassword is required to change the email address")
+                if login_blocked(user["username"], ip):
+                    raise ApiError(40, "Wrong username or password")
+                if not self.password_matches(row, current):
+                    login_failed(user["username"], ip)   # same throttle and lockout as a failed login
+                    raise ApiError(50, "current password is incorrect")
             sets["email"] = email
         if "prefs" in body:
             if not isinstance(body["prefs"], dict):
@@ -2127,6 +2151,14 @@ class App(LibraryMixin):
         now = int(time.time())
         with self.db_lock:
             before = {r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT k, v FROM settings")}
+        # A stored secret belongs to the address it was entered for: when that address changes, the
+        # old secret is cleared (unless this same PUT supplies a new one), so the Core never sends it
+        # to a host an admin just chose. The slskd token goes with soulseek.reset() below.
+        for addr, secrets_ in SECRET_OWNER.items():
+            if addr in clean and clean[addr] != before.get(addr, SETTINGS_SCHEMA[addr]["default"]):
+                for k in secrets_:
+                    if k not in clean and before.get(k):
+                        clean[k] = ""
         check_soulseek({k[len("soulseek."):]: clean.get(k, before.get(k, SETTINGS_SCHEMA[k]["default"]))
                         for k in SOULSEEK_KEYS})
         check_smtp({k[len("smtp."):]: clean.get(k, before.get(k, SETTINGS_SCHEMA[k]["default"]))
@@ -2287,6 +2319,10 @@ SESSION_COOKIE = "neon_session"
 SESSION_TTL_S = 30 * 86400          # sliding: refreshed on use
 SESSION_MAX_S = 90 * 86400          # absolute cap from creation
 CSRF_HEADER = "X-Neon-Session"      # required (value "1") on cookie-authenticated state changes
+# Subsonic endpoints a session cookie does not stand in for: they change a credential, so a borrowed
+# or stolen session must not be enough. Subsonic apps send u/p (or an apiKey) anyway; the web
+# clients change passwords through /api/profile/password, which asks for the current one.
+REST_NO_COOKIE = {"changePassword"}
 # Subsonic endpoints that change state: with cookie auth they need CSRF_HEADER like /api/ writes.
 REST_WRITES = {"star", "unstar", "setRating", "scrobble", "changePassword", "startScan",
                "createPlaylist", "updatePlaylist", "deletePlaylist", "savePlayQueue",
@@ -2522,6 +2558,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_api()
         self._status_only(405)
 
+    def _body_length(self):
+        """The request's Content-Length, parsed once for every route that reads a body, BEFORE any
+        authentication: (n, None) with n >= 0, or (None, (status, message)) — 400 when the header is
+        not a non-negative decimal integer (int() alone would accept "-1", "+5" and "1_0", and a
+        negative n would read to EOF), 411 when POST/PUT carry none. The body cannot be framed
+        after a refusal, so the connection is closed."""
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            if self.command in ("POST", "PUT"):
+                self.close_connection = True
+                return None, (411, "Content-Length is required")
+            return 0, None
+        raw = raw.strip()
+        if not raw.isdigit() or not raw.isascii() or len(raw) > 18:
+            self.close_connection = True
+            return None, (400, "invalid Content-Length")
+        return int(raw), None
+
     def _drain(self, n, limit=32 * 1024 * 1024):
         """Read and discard an oversized body so the client sees the 413 instead of a reset
         (up to `limit`; beyond that the connection is closed)."""
@@ -2551,7 +2605,9 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path.rstrip("/")
         p = dict(parse_qsl(url.query, keep_blank_values=True))
         body = None
-        n = int(self.headers.get("Content-Length") or 0)
+        n, bad = self._body_length()
+        if bad:
+            return self._json(bad[0], {"error": {"code": 0, "message": bad[1]}})
         cap = AVATAR_MAX_BODY if path == "/api/profile/avatar" else 1024 * 1024
         if n > cap:
             self._drain(n)
@@ -2751,7 +2807,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/profile":
             if m == "GET":
                 return self._json(200, app.profile_doc(user["username"], self.url_prefix()))
-            return self._json(200, app.put_profile(user, body, self.url_prefix()))
+            return self._json(200, app.put_profile(user, body, self.url_prefix(), self.client_address[0]))
         if path == "/api/profile/password":   # keeps the session that made the change, ends the others
             return self._json(200, app.change_own_password(user, body, self.client_address[0], session_token))
         if m == "POST":
@@ -2787,7 +2843,9 @@ class Handler(BaseHTTPRequestHandler):
             name = name[:-5]
         pairs = parse_qsl(url.query, keep_blank_values=True)
         if self.command == "POST":
-            n = int(self.headers.get("Content-Length") or 0)
+            n, bad = self._body_length()
+            if bad:
+                return self._status_only(bad[0])
             if n > 10 * 1024 * 1024:
                 return self._status_only(413)
             raw = self.rfile.read(n) if n else b""
@@ -2813,8 +2871,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(10, f"Required parameter is missing: {req}")
             if name in TIER_C:  # status before credentials (SPEC §4.6)
                 return self._status_only(TIER_C[name])
-            # a valid neon_session cookie (the first-party web client) stands in for u/p (SPEC §6.11)
-            user, via_cookie = self.app.authenticate_request(p, self.client_address[0], self._cookie_token())
+            # a valid neon_session cookie (the first-party web client) stands in for u/p (SPEC §6.11),
+            # except on REST_NO_COOKIE: there the cookie is ignored and only u/p or apiKey count
+            tok = self._cookie_token()
+            if name in REST_NO_COOKIE:
+                if not any(k in p for k in ("u", "apiKey")):
+                    raise ApiError(10, f"{name} needs the account's credentials in the request (u and p, "
+                                       "or apiKey): a signed-in session is not enough")
+                tok = None
+            user, via_cookie = self.app.authenticate_request(p, self.client_address[0], tok)
             if via_cookie and name in REST_WRITES:
                 self._require_csrf_header()
             if name in DISABLED or name in NOT_YET:
