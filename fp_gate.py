@@ -100,7 +100,7 @@ class Config:
         self.poll = float(e("FP_POLL", "5"))
         self.delete_duplicates = env_bool("FP_DELETE_DUPLICATES", False)
         self.http_port = int(e("FP_HTTP_PORT", "9092"))
-        self.navidrome = e("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
+        self.navidrome = e("NAVIDROME_URL", "http://neon-core:4533").rstrip("/")
         # seconds between scheduled incremental re-crawls of the library; 0 disables them
         self.crawl_interval = float(e("FP_CRAWL_INTERVAL", "3600") or 0)
         # POST /api/analyze reads only files under these roots (':'-separated): Neon-Core's

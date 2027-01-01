@@ -165,7 +165,9 @@ class TestParsers(unittest.TestCase):
 
 # ── shipped defaults carry no private address (CLAUDE.md: no user-specific values) ─────────────
 
-SHIPPED = ("compose.yaml", "cyberpunk.conf", "neon_core.py", "scanner.py", "neon_ui.html", "index.html")
+SHIPPED = ("compose.yaml", "cyberpunk.conf", "neon_core.py", "scanner.py", "neon_ui.html", "index.html",
+           "admin_api.py", "fp_gate.py", "deezer_api.py", "jamendo_api.py", "essentia_api.py",
+           "soulseek.py", "mailer.py", "ingest.py", "library.py", "README.md")
 RFC1918 = re.compile(r"(?<![\d.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}(?![\d.])")
 # The one known exception: /deemix-api/ proxies a separate stack (deemix-dl) that is not a service
 # of this compose file, so there is no name to use. Pinned here so it cannot spread.

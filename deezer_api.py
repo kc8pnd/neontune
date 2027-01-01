@@ -116,7 +116,7 @@ DEEZER_API_BASE = cfg("DEEZER_API_BASE", "https://api.deezer.com").rstrip("/")
 DEEZER_CACHE_TTL = int(cfg("DEEZER_CACHE_TTL", "300"))
 SYNC_INTERVAL = int(cfg("SYNC_INTERVAL", "5"))
 STALE_AFTER = int(cfg("STALE_AFTER", "1800"))
-NAVIDROME_URL = cfg("NAVIDROME_URL", "http://172.16.16.246:4533").rstrip("/")
+NAVIDROME_URL = cfg("NAVIDROME_URL", "http://neon-core:4533").rstrip("/")
 ARL_STATUS_TTL = int(cfg("ARL_STATUS_TTL", "60"))
 DEEZER_GW_URL = cfg("DEEZER_GW_URL", "https://www.deezer.com/ajax/gw-light.php")
 
