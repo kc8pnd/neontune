@@ -101,7 +101,7 @@ docker run -d --name neontune-admin --restart unless-stopped -p 9099:9099 \
   -v /mnt/music/media:/music:rw neontune-admin:latest
 ```
 
-Settings (environment variables): `ADMIN_API_PORT` (default `9099`), `MUSIC_ROOT` (default `/music`), `NAVIDROME_URL` (the music server's address; the variable keeps its old name, default `http://172.16.16.246:4533`). Each deletion is logged with its path; see `docker logs neontune-admin`.
+Settings (environment variables): `ADMIN_API_PORT` (default `9099`), `MUSIC_ROOT` (default `/music`), `NAVIDROME_URL` (the music server's address; the variable keeps its old name, default `http://neon-core:4533`, this stack's service name — set it to your server's address). Each deletion is logged with its path; see `docker logs neontune-admin`.
 
 ## Configuration (optional)
 
@@ -124,13 +124,37 @@ Every request is made as the signed-in user by the session cookie. Requests that
 send the header `X-Neon-Session: 1`; the server refuses cookie-authenticated changes without it (CSRF guard).
 Streams and cover art (`<audio>`, `<img>`) need nothing but the cookie.
 
-## Theme
+## Themes
 
-- `#0a0a1a` → `#1a1a2e` gradient background
-- JetBrains Mono font (Google Fonts CDN)
-- Neon cyan (`#00f0ff`), magenta (`#ff00aa`), amber (`#ffaa00`)
-- Glassmorphism cards, scanline overlay, custom scrollbar
-- Animated neon glow on hero title
+Four selectable palettes, switched from the **Theme** row in the sidebar footer — each swatch shows its own
+accent colour, and the choice is remembered per device (it applies before first paint, so there is no flash).
+
+| Theme | Palette |
+|---|---|
+| **neon** (default) | cyan `#00f0ff`, magenta `#ff00aa`, amber `#ffaa00` on `#0a0a1a` |
+| **amber** | amber CRT — `#ffb000`, `#ff7a00`, `#ffe066` on `#0d0a05` |
+| **synthwave** | magenta `#ff2fd0`, cyan `#00e5ff`, yellow `#ffd400` on `#12001f` |
+| **matrix** | green phosphor — `#33ff77`, `#00c853`, `#b6ff00` on `#04120a` |
+
+Every colour is a CSS custom property (`--primary`, `--secondary`, `--accent`, `--text`, … plus their `-rgb`
+triplets for the translucent tints), so a theme is one `html[data-theme="…"]` block. JetBrains Mono
+throughout (Google Fonts CDN), glassmorphism cards, scanline overlay, custom scrollbar, animated neon glow on
+the hero title.
+
+## Built with AI agents
+
+This project is written by a two-model workflow. The human owner sets direction and makes the calls; two AI
+agents do the work:
+
+| Role | Agent | Model |
+|---|---|---|
+| Orchestration — specs, review, deployment, verification | Hermes Agent ("Giga") | `deepseek/deepseek-v4.1-flash` (OpenRouter) |
+| Implementation — application code, tests, refactors | Claude Code 2.1.351 (headless CLI, LXC container) | `claude-opus-5-5` |
+
+The loop is deliberately not "ask a model to write code". The orchestrator writes a written spec, the
+implementer changes the code **and its tests**, and the orchestrator then reviews the diff, runs the full test
+suite and verifies the result against the running deployment before anything is committed. A claim is not
+accepted because a model made it — it is checked with a test run, a `grep`, a real request or a browser.
 
 ## License
 
