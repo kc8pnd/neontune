@@ -148,7 +148,7 @@ agents do the work:
 
 | Role | Agent | Model |
 |---|---|---|
-| Orchestration — specs, review, deployment, verification | Hermes Agent ("Giga") | `deepseek/deepseek-v4.1-flash` (OpenRouter) |
+| Orchestration — specs, review, deployment, verification | Hermes Agent | `deepseek/deepseek-v4.1-flash` |
 | Implementation — application code, tests, refactors | Claude Code 2.1.351 (headless CLI, LXC container) | `claude-opus-5-5` |
 
 The loop is deliberately not "ask a model to write code". The orchestrator writes a written spec, the
